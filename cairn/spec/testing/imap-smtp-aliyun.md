@@ -19,8 +19,8 @@ listing only, on a live account.
 - account: `doopai`: IMAP `imaps://imap.mxhichina.com:993`, SMTP
   `smtps://smtp.mxhichina.com:465`, SASL LOGIN
 - date: 2026-11-30
-- server: Aliyun front, the 59.82.x family; the stock `+rustls-ring`
-  binaries (2.2.1, 3.0.0) cannot connect at all, see below
+- server: the Aliyun enterprise front, the 59.82.x family; the stock
+  `+rustls-ring` binaries (2.2.1, 3.0.0) cannot connect at all, see below
 
 > ⚠️ **Three quirks confirmed.** The Aliyun front (1) drops a TLS 1.3
 > handshake whose key share is a classic group — the ClientHello must
@@ -30,6 +30,25 @@ listing only, on a live account.
 > uses `imap.sasl.login`; and (3) locks the account out for tens of
 > minutes after a run of failed logins, answering `NO LOGIN failed.` to
 > correct credentials in that window — space the attempts when probing.
+
+## Scope: it is not one hostname
+
+The enterprise fronts are one server family: `imap.mxhichina.com` (the
+front every Aliyun-hosted domain reaches) and `imap.qiye.aliyun.com`
+(the platform's default enterprise front) resolve to the same four
+addresses (59.82.13.252, 59.82.44.41, 59.82.8.66, 59.82.9.180 on
+2026-11-30), and both drop the classic-only hello the same way.
+
+| front | addresses (2026-11-30) | classic-only hello | `AUTHENTICATE` |
+|---|---|---|---|
+| `imap.mxhichina.com` (any Aliyun-hosted domain) | the four above | dropped | BAD |
+| `imap.qiye.aliyun.com` (default enterprise) | the same four | dropped | BAD |
+| `imap.aliyun.com` (personal) | 59.82.43.123 | accepted (spot check) | BAD |
+
+The personal front keeps the family's SASL quirk without the TLS gate:
+a stock binary fails it at the credential step instead of the
+handshake. Every Aliyun front fails a stock binary, each in its own
+layer.
 
 ## TLS key exchange bisect
 

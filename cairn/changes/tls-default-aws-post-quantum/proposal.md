@@ -9,7 +9,7 @@ created: 2026-11-30
 
 ## Why
 
-Aliyun Mail (the mxhichina.com front behind every Aliyun-hosted domain, `imap.mxhichina.com` here) drops the TLS handshake before the IMAP greeting unless the ClientHello offers `X25519MLKEM768` as its key share. Both himalaya 2.2.1 and 3.0.0 fail it with `unexpected end of file`, before a single IMAP byte travels. Bisecting the group list with `openssl s_client` pins it down (all four 59.82.x front IPs agree):
+Aliyun Mail (the enterprise fronts — `imap.mxhichina.com`, the one every Aliyun-hosted domain reaches, and `imap.qiye.aliyun.com`, the platform's default, both resolving to the same four 59.82.x addresses) drops the TLS handshake before the IMAP greeting unless the ClientHello offers `X25519MLKEM768` as its key share. Both himalaya 2.2.1 and 3.0.0 fail it with `unexpected end of file`, before a single IMAP byte travels. Bisecting the group list with `openssl s_client` pins it down (all four front IPs agree):
 
 | key exchange groups offered | handshake |
 |---|---|
@@ -25,6 +25,8 @@ The official binaries cannot reach such a server under any configuration:
 - rustls-aws builds could, but rustls 0.23.46 orders its default aws-lc-rs groups `[X25519, SECP256R1, SECP384R1, X25519MLKEM768]` without the `prefer-post-quantum` feature, so the offered key share stays classic X25519 and the handshake dies the same way. rustls itself puts `prefer-post-quantum` in its own default features; pimalaya-stream opts out of rustls's defaults and re-adds `logging,std,tls12`, which drops it.
 
 Verified locally on v3.0.0: a `+rustls-aws` build without the feature still fails (`unexpected end of file`); the same build with `prefer-post-quantum` unified in connects (SASL LOGIN, envelope listing, report at cairn/spec/testing/imap-smtp-aliyun.md). 163 Mail (Coremail) connects either way.
+
+Scope, spot-checked 2026-11-30: the personal front `imap.aliyun.com` (a different 59.82.x address) accepted a classic-only hello, but keeps the family's SASL quirk — every `AUTHENTICATE` form is `BAD` — so a stock binary fails there too, at the credential step instead of the handshake.
 
 ## What
 
