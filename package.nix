@@ -5,6 +5,7 @@
   buildFeatures ? [ ],
   buildNoDefaultFeatures ? false,
   buildPackages,
+  cmake,
   fetchFromGitHub,
   installManPages ? stdenv.buildPlatform.canExecute stdenv.hostPlatform,
   installShellCompletions ? stdenv.buildPlatform.canExecute stdenv.hostPlatform,
@@ -20,6 +21,9 @@
 
 let
   nativeTls = builtins.elem "native-tls" buildFeatures;
+
+  # aws-lc-sys builds its C library through CMake
+  awsLc = builtins.elem "rustls-aws" buildFeatures;
 
   # NOTE: nixpkgs' mingw sqlite fails its pthread probe and compiles
   # single-threaded, defining no sqlite3_mutex_* rusqlite links against
@@ -67,7 +71,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
   nativeBuildInputs = [
     pkg-config
     installShellFiles
-  ];
+  ]
+  ++ lib.optional awsLc cmake;
 
   buildInputs = lib.optional systemSqlite sqlite' ++ lib.optional nativeTls openssl;
 

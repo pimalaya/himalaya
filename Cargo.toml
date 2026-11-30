@@ -12,9 +12,9 @@ homepage = "https://pimalaya.org"
 repository = "https://github.com/pimalaya/himalaya"
 
 [features]
-default = ["rustls-ring", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir", "mbox", "sieve", "pimdir", "vendored"]
+default = ["rustls-aws", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir", "mbox", "sieve", "pimdir", "vendored"]
 native-tls = ["pimalaya-stream/native-tls", "io-imap?/native-tls", "io-jmap?/native-tls", "io-gmail?/native-tls", "io-msgraph?/native-tls", "io-smtp?/native-tls", "io-managesieve?/native-tls"]
-rustls-aws = ["pimalaya-stream/rustls-aws", "io-imap?/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws", "io-smtp?/rustls-aws", "io-managesieve?/rustls-aws"]
+rustls-aws = ["pimalaya-stream/rustls-aws", "rustls/prefer-post-quantum", "io-imap?/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws", "io-smtp?/rustls-aws", "io-managesieve?/rustls-aws"]
 rustls-ring = ["pimalaya-stream/rustls-ring", "io-imap?/rustls-ring", "io-jmap?/rustls-ring", "io-gmail?/rustls-ring", "io-msgraph?/rustls-ring", "io-smtp?/rustls-ring", "io-managesieve?/rustls-ring"]
 imap = ["dep:io-imap", "dep:mime-rs", "io-imap/std", "io-imap/scram"]
 smtp = ["dep:io-smtp", "dep:mime-rs", "io-smtp/std", "io-smtp/scram"]
@@ -71,6 +71,10 @@ percent-encoding = { version = "2", default-features = false }
 pimalaya-cli = { version = "0.8.1", default-features = false, features = ["mcp", "repl", "terminal"] }
 pimalaya-config = { version = "0.6.0", default-features = false, features = ["toml", "secret"] }
 pimalaya-stream = { version = "0.4.1", default-features = false, features = ["std"] }
+# Not used for code: an optional carrier that lets the `rustls-aws` feature
+# forward rustls's `prefer-post-quantum` through feature unification, until
+# pimalaya-stream forwards it itself.
+rustls = { version = "0.23", default-features = false, optional = true }
 schemars = { version = "1", default-features = false, features = ["chrono04", "derive", "std"] }
 secrecy = { version = "0.10", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }

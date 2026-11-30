@@ -75,6 +75,7 @@ jobs:
             ""
             "--all-features"
             "--no-default-features --features rustls-ring"
+            "--no-default-features --features rustls-aws"
             "--no-default-features --features native-tls,jmap"
             "--no-default-features --features rustls-ring,maildir,mbox,pimdir"
           )
