@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Changed the default TLS provider from `rustls-ring` to `rustls-aws`, and forwarded rustls's `prefer-post-quantum` for `rustls-aws` builds, so the default binary offers the `X25519MLKEM768` hybrid key exchange first, as rustls, Chrome and OpenSSL 3.5+ do. Providers that require the hybrid group (Aliyun Mail) connect; the ones tested live (163 Mail, Gmail, Fastmail, Microsoft) are unaffected. `rustls-ring` stays a build-time choice, and `tls.rustls.crypto = "ring"` needs a build that carries it. The Nix derivation gains CMake for aws-lc-sys.
+
 ## [3.0.0] - 2026-11-26
 
 Himalaya 3 is a low-level CLI over a unified mail API: the same commands on every backend, the protocol-specific ones beside them, plain text for a glance and `--json` for scripts, frontends and AI agents. Daily-mail comfort (tables, colours, relative dates, rich composition) moves to frontends such as himalaya-tui and to mml, and the offline side to the pimdir store Neverest syncs, which Himalaya reads and queues its writes into.

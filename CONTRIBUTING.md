@@ -23,7 +23,7 @@ The clap, printer, plain text layout (columns and fields), prompt, first-run wel
 
 ## Feature matrix
 
-Himalaya is a binary, not a layered library, so it has no coroutine/client split. Its cargo features gate the backends (`imap`, `smtp`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox` and `pimdir`, all on by default), the ManageSieve service protocol (`sieve`, on by default), the bundled SQLite (`vendored`), and the TLS provider (`rustls-ring` default, `rustls-aws`, `native-tls`). Build a reduced set to check the feature gates still hold when touching them:
+Himalaya is a binary, not a layered library, so it has no coroutine/client split. Its cargo features gate the backends (`imap`, `smtp`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox` and `pimdir`, all on by default), the ManageSieve service protocol (`sieve`, on by default), the bundled SQLite (`vendored`), and the TLS provider (`rustls-aws` default, `rustls-ring`, `native-tls`). Build a reduced set to check the feature gates still hold when touching them:
 
 ```sh
 cargo build --no-default-features --features imap,smtp,rustls-ring

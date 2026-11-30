@@ -800,6 +800,7 @@ dependencies = [
  "pimalaya-config",
  "pimalaya-stream",
  "rusqlite",
+ "rustls",
  "schemars",
  "secrecy",
  "serde",
