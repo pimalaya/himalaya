@@ -58,6 +58,7 @@ $ himalaya envelope search --json --sort newest-first from:alice date:2026-11-02
   - [Outlook](#outlook)
   - [Posteo](#posteo)
   - [iCloud Mail](#icloud-mail)
+  - [Postyard](#postyard)
 - [Usage](#usage)
 - [Alternatives](#alternatives)
 - [AI policy](https://github.com/pimalaya/.github/blob/master/AI_POLICY.md)
@@ -313,6 +314,22 @@ smtp.sasl.plain.username = "johnappleseed@icloud.com"
 smtp.sasl.plain.password.command = "pass show icloud"
 
 mailbox.alias.sent = "Sent Messages"
+```
+
+### Postyard
+
+Standard IMAP and SMTP on your own domain, with an app password from the mailbox's page in the Postyard app. The login is the mailbox's primary address.
+
+```toml
+[accounts.postyard]
+
+imap.server = "imaps://mail.postyard.dev:993"
+imap.sasl.plain.username = "you@example.com"
+imap.sasl.plain.password.command = "pass show postyard"
+
+smtp.server = "smtps://mail.postyard.dev:465"
+smtp.sasl.plain.username = "you@example.com"
+smtp.sasl.plain.password.command = "pass show postyard"
 ```
 
 ## Usage
