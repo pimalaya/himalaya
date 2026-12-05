@@ -82,7 +82,7 @@ simd-cpu = { version = "0.1", default-features = false, features = ["std"] }
 url = { version = "2.5", default-features = false }
 
 [patch.crates-io]
-io-free.git = "https://github.com/pimalaya/io-free"
+io-free = { git = "https://github.com/pimalaya/io-free", branch = "coroutine-v2" }
 io-pim.git = "https://github.com/pimalaya/io-pim"
 io-smtp = { git = "https://github.com/pimalaya/io-smtp", branch = "coroutine-v2" }
 pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "coroutine-v2" }

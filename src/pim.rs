@@ -11,7 +11,12 @@
 use std::{error::Error, fmt, future::Future, io, net::Ipv4Addr, pin::pin, sync::Arc};
 
 use anyhow::Result;
-use io_free::{buffer::ReadBuffers, process::ProcessExec, pump::Pump, vocab};
+use io_free::{
+    buffer::ReadBuffers,
+    process::ProcessExec,
+    pump::{Pump, PumpState},
+    vocab,
+};
 use io_pim::{
     error::{PimError, PimSource},
     mail::send::{PimMailSendParams, pim_mail_send},
@@ -42,7 +47,7 @@ use crate::{
 };
 
 vocab! {
-    HimalayaPim, HimalayaPimYield, HimalayaPimReply {
+    HimalayaPim, HimalayaPimYield, HimalayaPimOutput {
         Net(group io_free::net_group),
         Exec(ProcessExec),
     }
@@ -202,16 +207,20 @@ impl<'r> PimHost<'r> {
         let coroutine = pin!(coroutine);
         let mut pump = Pump::<HimalayaPim, _, _>::new(coroutine, &mut self.buffers);
 
-        while let Some((ask, answer)) = pump.resume() {
-            match ask {
-                HimalayaPimYield::Net(ask) => self.net.answer(ask, answer),
-                HimalayaPimYield::Exec(command) => {
-                    answer.reply(HimalayaPimReply::Exec(self.process.exec(command)));
-                }
+        loop {
+            match pump.resume() {
+                PumpState::Yielded {
+                    request: ask,
+                    answer,
+                } => match ask {
+                    HimalayaPimYield::Net(ask) => self.net.answer(ask, answer),
+                    HimalayaPimYield::Exec(command) => {
+                        answer.reply(HimalayaPimOutput::Exec(self.process.exec(command)));
+                    }
+                },
+                PumpState::Complete(output) => break output,
             }
         }
-
-        pump.output()
     }
 
     /// The failure of a submission as Himalaya reports it.
