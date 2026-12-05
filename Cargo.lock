@@ -993,12 +993,13 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#0f2ebe2606f1913cbc5a318e4cb373d80226e239"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#3c806bff942589aa3ccf0a2c26367d3935cd73d6"
 dependencies = [
  "base64-codec",
  "chrono",
  "imap-codec",
  "io-free",
+ "io-pim",
  "io-sasl",
  "log",
  "mime-rs",
@@ -1112,7 +1113,7 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim#5b4ed70485f309cd3e83fb6e580a45f0d5b1685e"
+source = "git+https://github.com/pimalaya/io-pim#8218bdd6880a3acacee604975dcfd6b5e3ee2e36"
 dependencies = [
  "io-free",
  "log",

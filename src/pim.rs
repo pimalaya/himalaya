@@ -4,22 +4,36 @@
 //! backends it compiles in, the conversion of its configuration into
 //! them, and the host answering their network requests and program runs.
 //!
-//! Only `mail.submit` over SMTP goes through it for now: the storage
-//! backends that send themselves keep their own path until their
-//! protocol crates move to io-free.
+//! `mail.submit` goes through SMTP. With an IMAP store, the send runs on
+//! the host of the storage's session and files its copy there through
+//! `mail.message.add`, SMTP connecting with a network profile of its own.
+//! The other stores keep their own path until they serve that capability.
 
+#[cfg(not(feature = "imap"))]
+use std::marker::PhantomData;
 use std::{error::Error, fmt, future::Future, io, net::Ipv4Addr, pin::pin, sync::Arc};
 
 use anyhow::Result;
+#[cfg(feature = "imap")]
+use io_free::net::{NetRead, NetYield};
 use io_free::{
     buffer::ReadBuffers,
+    net::NetProfile,
     process::ProcessExec,
     pump::{Pump, PumpState},
     vocab,
 };
+#[cfg(feature = "imap")]
+use io_imap::{
+    client::ImapClient as _,
+    coroutine::ImapTagNext,
+    pim::{ImapPimBackend, ImapPimConfig},
+    session::ImapSessionOpenOptions,
+    types::core::TagGenerator,
+};
 use io_pim::{
     error::{PimError, PimSource},
-    mail::send::{PimMailSendParams, pim_mail_send},
+    mail::send::{PimMailSendCopy, PimMailSendOutput, PimMailSendParams, pim_mail_send},
     pim::Pim,
     pim_backend, pim_secret,
     secret::{
@@ -38,8 +52,10 @@ use pimalaya_config::{
     command::CommandConfig,
     secret::{Secret, SecretError, SecretResolver},
 };
-use pimalaya_stream::{net::NetHost, process::ProcessHost};
+use pimalaya_stream::{net::NetHost, process::ProcessHost, proxy::Proxy, tls::Tls};
 
+#[cfg(feature = "imap")]
+use crate::imap::host::ImapHost;
 use crate::{
     config::{proxy::ProxyConfig, sasl::SaslConfig, smtp::SmtpConfig},
     smtp::{backend::recipient_refused, client::parse_smtp_server},
@@ -50,6 +66,8 @@ vocab! {
     HimalayaPim, HimalayaPimYield, HimalayaPimOutput {
         Net(group io_free::net_group),
         Exec(ProcessExec),
+        #[cfg(feature = "imap")]
+        Tag(ImapTagNext),
     }
 }
 
@@ -65,39 +83,86 @@ pim_backend! {
     /// The io-pim backends this build compiles in.
     pub enum HimalayaBackend {
         Smtp(SmtpPimBackend<HimalayaSecret, HimalayaPim>),
+        #[cfg(feature = "imap")]
+        Imap(ImapPimBackend<HimalayaSecret, HimalayaPim>),
     }
 }
 
+/// The network profile the `smtp` block connects with; the IMAP session
+/// connects with the default one, the `imap` block's.
+const SMTP_PROFILE: NetProfile = NetProfile(1);
+
 /// The host of one account sending through its `smtp` block.
 ///
-/// It holds the sockets, their read buffers, and the memo of its secret
-/// commands, shared with the resolver its other backends use.
+/// It holds the network it runs on, the program runner, and the memo of
+/// its secret commands, shared with the resolver its other backends use.
 pub struct PimHost<'r> {
     smtp: SmtpConfig,
     resolver: &'r mut SecretResolver,
     memo: Arc<PimSecretMemo>,
     commands: Vec<CommandConfig>,
-    net: NetHost,
+    net: PimNet<'r>,
     process: ProcessHost,
-    buffers: ReadBuffers,
+}
+
+/// The network a send runs on.
+enum PimNet<'h> {
+    /// Sockets of its own, the storage having no session to share.
+    Own {
+        net: NetHost,
+        buffers: ReadBuffers,
+        #[cfg(feature = "imap")]
+        tags: TagGenerator,
+        #[cfg(not(feature = "imap"))]
+        host: PhantomData<&'h mut ()>,
+    },
+    /// The host of the IMAP session the storage opened.
+    #[cfg(feature = "imap")]
+    Imap(&'h mut ImapHost),
 }
 
 impl<'r> PimHost<'r> {
-    /// Builds the host of an account sending through `smtp`, its TLS and
-    /// proxy taken from that block.
+    /// Builds the host of an account sending through `smtp` on sockets of
+    /// its own, its TLS and proxy taken from that block.
     pub fn new(smtp: SmtpConfig, resolver: &'r mut SecretResolver) -> Result<Self> {
-        let tls = smtp.tls.clone().into_tls(Vec::new())?;
-        let proxy = ProxyConfig::resolve(smtp.proxy.clone(), resolver)?;
+        let mut net = NetHost::new(Tls::default(), Proxy::None);
+        let (tls, proxy) = smtp_network(&smtp, resolver)?;
+        net.set_profile(SMTP_PROFILE, tls, proxy);
 
-        Ok(Self {
+        let net = PimNet::Own {
+            net,
+            buffers: ReadBuffers::new(4096, 128 * 1024),
+            #[cfg(feature = "imap")]
+            tags: TagGenerator::new(),
+            #[cfg(not(feature = "imap"))]
+            host: PhantomData,
+        };
+
+        Ok(Self::with_net(smtp, resolver, net))
+    }
+
+    /// Builds the host of an account sending through `smtp` on the host
+    /// of its IMAP session, which files the copy.
+    #[cfg(feature = "imap")]
+    pub fn with_imap(
+        smtp: SmtpConfig,
+        resolver: &'r mut SecretResolver,
+        imap: &'r mut ImapHost,
+    ) -> Result<Self> {
+        let (tls, proxy) = smtp_network(&smtp, resolver)?;
+        imap.net.set_profile(SMTP_PROFILE, tls, proxy);
+        Ok(Self::with_net(smtp, resolver, PimNet::Imap(imap)))
+    }
+
+    fn with_net(smtp: SmtpConfig, resolver: &'r mut SecretResolver, net: PimNet<'r>) -> Self {
+        Self {
             smtp,
             resolver,
             memo: Arc::default(),
             commands: Vec::new(),
-            net: NetHost::new(tls, proxy),
+            net,
             process: ProcessHost { terminal: true },
-            buffers: ReadBuffers::new(4096, 128 * 1024),
-        })
+        }
     }
 
     /// Submits `raw` through the `smtp` block, then ends the session.
@@ -105,25 +170,65 @@ impl<'r> PimHost<'r> {
     /// A credential command the account's other backends already ran is
     /// not run again, and one this send ran is handed back to them.
     pub fn send_message(&mut self, raw: Vec<u8>) -> Result<()> {
-        let envelope = SubmissionEnvelope::parse(&raw)?;
         let config = self.smtp_config()?;
-        let mut sender = HimalayaBackend::Smtp(SmtpPimBackend::new(config));
+        let mut backends = [HimalayaBackend::Smtp(SmtpPimBackend::new(config))];
+        let params = submission(raw, None)?;
 
+        self.send(&mut backends, &params).map(drop)
+    }
+
+    /// Submits `raw` through the `smtp` block, then adds its copy to
+    /// `collection` with `flags` on the IMAP session the host belongs to.
+    ///
+    /// Fails only when the submission fails: a copy the server refused is
+    /// [`PimMailSendOutput::Unfiled`].
+    #[cfg(feature = "imap")]
+    pub fn send_and_file(
+        &mut self,
+        raw: Vec<u8>,
+        collection: String,
+        flags: Vec<String>,
+    ) -> Result<PimMailSendOutput> {
+        let PimNet::Imap(imap) = &self.net else {
+            anyhow::bail!("Cannot file a sent copy without an IMAP session");
+        };
+
+        let store = ImapPimConfig {
+            transport: imap.transport.clone(),
+            session: ImapSessionOpenOptions::default(),
+            sasl: None,
+        };
+        let store = ImapPimBackend::with_session(store, imap.handle());
+        let config = self.smtp_config()?;
+
+        let mut backends = [
+            HimalayaBackend::Smtp(SmtpPimBackend::new(config)),
+            HimalayaBackend::Imap(store),
+        ];
+        let copy = PimMailSendCopy { collection, flags };
+        let params = submission(raw, Some(copy))?;
+
+        self.send(&mut backends, &params)
+    }
+
+    /// Sends `params` through `backends`, closes them, and bridges the
+    /// credentials the send ran with the account's resolver.
+    fn send(
+        &mut self,
+        backends: &mut [HimalayaBackend],
+        params: &PimMailSendParams,
+    ) -> Result<PimMailSendOutput> {
         for command in &self.commands {
             if let Some(value) = self.resolver.get(command) {
                 self.memo.insert(command.argv(), value);
             }
         }
 
-        let params = PimMailSendParams {
-            from: envelope.from,
-            rcpts: envelope.rcpts,
-            message: raw,
-            copy: None,
-        };
+        let sent = self.run(pim_mail_send(backends, params));
 
-        let sent = self.run(pim_mail_send(&mut sender, &mut (), &params));
-        self.run(sender.close());
+        for backend in backends.iter_mut() {
+            self.run(backend.close());
+        }
 
         for command in &self.commands {
             if let Some(value) = self.memo.get(&command.argv()) {
@@ -131,7 +236,7 @@ impl<'r> PimHost<'r> {
             }
         }
 
-        sent.map(drop).map_err(|err| self.pim_error(err))
+        sent.map_err(|err| self.pim_error(err))
     }
 
     /// The SMTP backend's view of the `smtp` block, its secrets left to
@@ -152,6 +257,7 @@ impl<'r> PimHost<'r> {
             session: SmtpSessionOpenOptions {
                 starttls: self.smtp.starttls,
                 alpn: self.smtp.alpn.clone(),
+                profile: SMTP_PROFILE,
                 ..Default::default()
             },
             sasl,
@@ -203,9 +309,28 @@ impl<'r> PimHost<'r> {
     }
 
     /// Runs `coroutine`, answering each of its requests.
+    ///
+    /// On an IMAP session's host, a read of the session asking no deadline
+    /// waits the session's own, as its commands do.
     fn run<F: Future>(&mut self, coroutine: F) -> F::Output {
         let coroutine = pin!(coroutine);
-        let mut pump = Pump::<HimalayaPim, _, _>::new(coroutine, &mut self.buffers);
+        let process = &mut self.process;
+
+        #[cfg(feature = "imap")]
+        let (net, buffers, tags, session) = match &mut self.net {
+            PimNet::Own { net, buffers, tags } => (net, buffers, tags, None),
+            PimNet::Imap(imap) => {
+                let session = (imap.handle(), imap.read_timeout);
+                let ImapHost {
+                    net, buffers, tags, ..
+                } = &mut **imap;
+                (net, buffers, tags, Some(session))
+            }
+        };
+        #[cfg(not(feature = "imap"))]
+        let PimNet::Own { net, buffers, .. } = &mut self.net;
+
+        let mut pump = Pump::<HimalayaPim, _, _>::new(coroutine, buffers);
 
         loop {
             match pump.resume() {
@@ -213,9 +338,29 @@ impl<'r> PimHost<'r> {
                     request: ask,
                     answer,
                 } => match ask {
-                    HimalayaPimYield::Net(ask) => self.net.answer(ask, answer),
+                    #[cfg(feature = "imap")]
+                    HimalayaPimYield::Net(NetYield::Read((handle, None)))
+                        if session.is_some_and(|(session, _)| session == handle) =>
+                    {
+                        let mut answer = answer;
+                        let timeout = session.and_then(|(_, timeout)| timeout);
+                        let read = match answer.spare(handle) {
+                            Ok(spare) => net.read(handle, spare, timeout),
+                            Err(err) => Err(err.into()),
+                        };
+
+                        match read {
+                            Ok(n) => answer.filled(handle, n),
+                            Err(err) => answer.fail::<NetRead>(err),
+                        }
+                    }
+                    HimalayaPimYield::Net(ask) => net.answer(ask, answer),
                     HimalayaPimYield::Exec(command) => {
-                        answer.reply(HimalayaPimOutput::Exec(self.process.exec(command)));
+                        answer.reply(HimalayaPimOutput::Exec(process.exec(command)));
+                    }
+                    #[cfg(feature = "imap")]
+                    HimalayaPimYield::Tag(()) => {
+                        answer.reply(HimalayaPimOutput::Tag(tags.generate()));
                     }
                 },
                 PumpState::Complete(output) => break output,
@@ -280,6 +425,26 @@ impl<'r> PimHost<'r> {
 
         Some(SecretError::Output { command, reason })
     }
+}
+
+/// The TLS and proxy of the `smtp` block.
+fn smtp_network(smtp: &SmtpConfig, resolver: &mut SecretResolver) -> Result<(Tls, Proxy)> {
+    let tls = smtp.tls.clone().into_tls(Vec::new())?;
+    let proxy = ProxyConfig::resolve(smtp.proxy.clone(), resolver)?;
+    Ok((tls, proxy))
+}
+
+/// The submission of `raw`, its envelope read from its headers, with the
+/// copy asked, if any.
+fn submission(raw: Vec<u8>, copy: Option<PimMailSendCopy>) -> Result<PimMailSendParams> {
+    let envelope = SubmissionEnvelope::parse(&raw)?;
+
+    Ok(PimMailSendParams {
+        from: envelope.from,
+        rcpts: envelope.rcpts,
+        message: raw,
+        copy,
+    })
 }
 
 /// A backend's error, carried into anyhow with its causes.

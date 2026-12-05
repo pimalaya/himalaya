@@ -4,13 +4,15 @@
 //! [`NetHost`] for the network, the handle of the session's stream, the
 //! buffer its responses are read in, and the generator of its command tags.
 //!
-//! It implements io-imap's [`ImapClient`], whose commands all run through
-//! [`ImapClient::run`], so the adapter calls them as methods.
+//! It implements io-imap's [`ImapClient`], so the adapter calls the commands
+//! as methods. The session connects with network profile 0, the `imap`
+//! block's settings; a send runs on the same host (see [`crate::pim`]),
+//! filing its copy on this session.
 
 use std::{pin::pin, time::Duration};
 
 use io_free::{
-    buffer::ReadBuffer,
+    buffer::ReadBuffers,
     io::Io,
     net::{Handle, NetConnect, NetConnectTo, NetRead, NetTlsUpgrade},
     pump::{Pump, PumpState},
@@ -35,11 +37,13 @@ const READ_BUFFER_LIMIT: usize = 2 * IMAP_MAX_MESSAGE_LEN;
 
 /// One IMAP session over Himalaya's own host.
 pub struct ImapHost {
-    net: NetHost,
+    pub(crate) net: NetHost,
+    pub(crate) buffers: ReadBuffers,
+    pub(crate) tags: TagGenerator,
+    pub(crate) read_timeout: Option<Duration>,
+    #[cfg(feature = "smtp")]
+    pub(crate) transport: ImapSessionTransport,
     handle: Handle,
-    buffer: ReadBuffer,
-    tags: TagGenerator,
-    read_timeout: Option<Duration>,
 }
 
 impl ImapHost {
@@ -64,10 +68,12 @@ impl ImapHost {
 
         let mut host = Self {
             net: NetHost::new(tls, proxy),
-            handle: Handle(0),
-            buffer: ReadBuffer::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT),
+            buffers: ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT),
             tags: TagGenerator::new(),
             read_timeout: Some(IMAP_READ_TIMEOUT),
+            #[cfg(feature = "smtp")]
+            transport: transport.clone(),
+            handle: Handle(0),
         };
 
         let open = imap_session_open(Io::<Imap>::new(), &transport, sasl, session);
@@ -85,7 +91,7 @@ impl ImapClient for ImapHost {
         ImapClientError: From<E>,
     {
         let coroutine = pin!(coroutine);
-        let mut pump = Pump::<Imap, _, _>::new(coroutine, &mut self.buffer);
+        let mut pump = Pump::<Imap, _, _>::new(coroutine, &mut self.buffers);
 
         let output = loop {
             match pump.resume() {

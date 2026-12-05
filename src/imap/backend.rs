@@ -19,7 +19,7 @@ use chrono::{DateTime, FixedOffset};
 use io_imap::{
     client::ImapClientError,
     rfc3501::{
-        append::ImapMessageAppendOptions,
+        append::{ImapMessageAppendError, ImapMessageAppendOptions},
         copy::{ImapCopyUid, ImapMessageCopyOptions},
         fetch::ImapMessageFetchOptions,
         search::ImapMessageSearchOptions,
@@ -519,7 +519,15 @@ impl ImapClient {
             return Ok(Some(uid.to_string()));
         }
 
-        let message_id = header::parse_headers(&raw)
+        self.appended_uid(mailbox, &raw)
+    }
+
+    /// The UID of `raw`, just appended to `mailbox` with no `APPENDUID`.
+    ///
+    /// A `SELECT`, then a UID `SEARCH` on its `Message-ID`, the highest
+    /// match; `None` without a `Message-ID` or a match.
+    pub fn appended_uid(&mut self, mailbox: &str, raw: &[u8]) -> Result<Option<String>> {
+        let message_id = header::parse_headers(raw)
             .root
             .header::<MESSAGE_ID>()
             .and_then(|ids| ids.into_iter().next())
@@ -541,6 +549,12 @@ impl ImapClient {
         }
 
         Ok(uid)
+    }
+
+    /// A failed APPEND to `mailbox`, explained as [`Self::add_message`]
+    /// explains its own: no such mailbox is `mailbox-not-found`.
+    pub fn explain_append(&mut self, mailbox: &str, err: ImapMessageAppendError) -> anyhow::Error {
+        self.explain(mailbox, ImapClientError::MessageAppend(err), None)
     }
 
     /// Copies a UID set between two mailboxes, a UID not copied being an
@@ -1137,7 +1151,7 @@ fn part_has_attachment(structure: &BodyStructure<'_>, is_protocol_part: bool) ->
 ///
 /// An IANA flag becomes the matching system flag, and a custom keyword a
 /// Keyword atom, sanitised when it is not atom-safe.
-fn flag_from(flag: &Flag) -> ImapFlag<'static> {
+pub(crate) fn flag_from(flag: &Flag) -> ImapFlag<'static> {
     match flag.iana() {
         Some(IanaFlag::Seen) => ImapFlag::Seen,
         Some(IanaFlag::Answered) => ImapFlag::Answered,
@@ -1220,7 +1234,7 @@ fn same_mailbox(a: &str, b: &str) -> bool {
 }
 
 /// Parses a unified mailbox name into an IMAP Mailbox token.
-fn parse_mailbox(name: &str) -> Result<ImapMailbox<'static>> {
+pub(crate) fn parse_mailbox(name: &str) -> Result<ImapMailbox<'static>> {
     String::from(name)
         .try_into()
         .map_err(|_| anyhow!("Invalid IMAP mailbox `{name}`"))

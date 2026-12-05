@@ -21,6 +21,8 @@ use pimalaya_config::secret::SecretResolver;
 
 #[cfg(feature = "gmail")]
 use crate::gmail::client::GmailClient;
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use crate::imap::backend::{flag_from, parse_mailbox};
 #[cfg(feature = "imap")]
 use crate::imap::client::ImapClient;
 #[cfg(feature = "jmap")]
@@ -50,6 +52,10 @@ use crate::{
 };
 #[cfg(feature = "smtp")]
 use crate::{config::smtp::SmtpConfig, pim::PimHost};
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use io_imap::rfc3501::append::ImapMessageAppendError;
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use io_pim::mail::send::PimMailSendOutput;
 
 /// What a send did with the copy it was asked to file.
 #[cfg_attr(not(any(feature = "gmail", feature = "pimdir")), allow(dead_code))]
@@ -766,14 +772,82 @@ impl EmailClient {
         }
 
         #[cfg(feature = "smtp")]
-        if let Some(config) = &self.smtp {
-            let mut host = PimHost::new(config.as_ref().clone(), &mut self.resolver)?;
+        if let Some(config) = self.smtp.as_deref().cloned() {
+            #[cfg(feature = "imap")]
+            if let (Some(mailbox), true, Some(BackendClient::Imap(_))) =
+                (mailbox, copy, &self.storage)
+            {
+                return self.send_and_file_over_imap(config, mailbox, flags, raw);
+            }
+
+            let mut host = PimHost::new(config, &mut self.resolver)?;
             return host.send_message(raw).map(|()| SentCopy::Owed);
         }
 
         bail!(
             "No send-capable backend (JMAP/Gmail/Graph/pimdir) or SMTP is configured for this account"
         )
+    }
+
+    /// Sends `raw` through SMTP and adds its copy to `mailbox` on the
+    /// storage's IMAP session, the send running on its host.
+    ///
+    /// [`Self::add_message`]'s checks come first, a failing one sending the
+    /// message without a copy; a copy without UID is looked up by its
+    /// `Message-ID`, a refused one explained, as the adapter does.
+    #[cfg(all(feature = "smtp", feature = "imap"))]
+    fn send_and_file_over_imap(
+        &mut self,
+        smtp: SmtpConfig,
+        mailbox: &str,
+        flags: &[Flag],
+        raw: Vec<u8>,
+    ) -> Result<SentCopy> {
+        let context = || format!("Message sent, but saving a copy to {mailbox} failed");
+
+        let mut capabilities = vec![Capability::MessageAdd];
+        capabilities.extend(flags.iter().filter_map(Flag::capability));
+        let target = self
+            .require(&capabilities)
+            .and_then(|()| self.resolve_mailbox_id(mailbox))
+            .and_then(|id| parse_mailbox(&id).map(|_| id));
+
+        let Some(BackendClient::Imap(client)) = &mut self.storage else {
+            bail!("Cannot file a sent copy without an IMAP session");
+        };
+
+        let target = match target {
+            Ok(target) => target,
+            Err(err) => {
+                PimHost::with_imap(smtp, &mut self.resolver, client)?.send_message(raw)?;
+                return Ok(SentCopy::Unfiled(err.context(context())));
+            }
+        };
+
+        let flags = flags.iter().map(|f| flag_from(f).to_string()).collect();
+        let mut host = PimHost::with_imap(smtp, &mut self.resolver, client)?;
+        let sent = host.send_and_file(raw.clone(), target.clone(), flags)?;
+
+        Ok(match sent {
+            PimMailSendOutput::Filed(Some(uid)) => SentCopy::Filed(Some(uid)),
+            PimMailSendOutput::Sent | PimMailSendOutput::Filed(None) => {
+                match client.appended_uid(&target, &raw) {
+                    Ok(uid) => SentCopy::Filed(uid),
+                    Err(err) => SentCopy::Unfiled(err.context(context())),
+                }
+            }
+            PimMailSendOutput::Unfiled(err) => {
+                let append = err
+                    .backend()
+                    .and_then(|source| source.downcast_ref::<ImapMessageAppendError>())
+                    .cloned();
+                let err = match append {
+                    Some(append) => client.explain_append(&target, append),
+                    None => anyhow::Error::new(err),
+                };
+                SentCopy::Unfiled(err.context(context()))
+            }
+        })
     }
 
     /// Maps a human mailbox name onto the backend-native id every
