@@ -6,7 +6,7 @@
 
 use anyhow::{Result, anyhow};
 use io_imap::{
-    send::ImapOutput,
+    send::ImapCommandOutput,
     types::{envelope::Address, sequence::SequenceSet},
 };
 use log::warn;
@@ -16,7 +16,7 @@ use crate::unified::message::header;
 
 /// Takes the result out of the output of `command`, warning of the
 /// server's alerts and of the response lines that did not decode whole.
-pub fn output_data<T>(command: &str, output: ImapOutput<T>) -> T {
+pub fn output_data<T>(command: &str, output: ImapCommandOutput<T>) -> T {
     for alert in &output.alerts {
         warn!("server sent an alert: {}", sanitize::text(alert));
     }

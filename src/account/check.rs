@@ -209,7 +209,7 @@ impl AccountCheckCommand {
 #[cfg(feature = "imap")]
 fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Result<()> {
     use io_imap::{
-        client::{ImapClientStd, ImapClientStdConnectOptions, default_port},
+        client::{IMAP_READ_TIMEOUT, ImapClientStd, ImapClientStdConnectOptions, default_port},
         session::ImapSessionOpenOptions,
     };
     use io_sasl::mechanism::Sasl;
@@ -240,6 +240,7 @@ fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Resu
             sasl_ir: imap_config.sasl_ir,
             ..Default::default()
         },
+        read_timeout: Some(IMAP_READ_TIMEOUT),
     };
     let _ = ImapClientStd::connect(&server, opts)?;
 

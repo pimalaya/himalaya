@@ -11,7 +11,10 @@ use std::ops::{Deref, DerefMut};
 
 use anyhow::{Result, anyhow};
 use io_imap::{
-    client::{ImapClientError, ImapClientStd as Inner, ImapClientStdConnectOptions, default_port},
+    client::{
+        IMAP_READ_TIMEOUT, ImapClientError, ImapClientStd as Inner, ImapClientStdConnectOptions,
+        default_port,
+    },
     has_imap_capability,
     session::ImapSessionOpenOptions,
     types::{
@@ -69,6 +72,7 @@ impl ImapClient {
                 sasl_ir: config.sasl_ir,
                 ..Default::default()
             },
+            read_timeout: Some(IMAP_READ_TIMEOUT),
         };
         let (inner, capabilities) = Inner::connect(&server, opts)?;
         Ok(Self {

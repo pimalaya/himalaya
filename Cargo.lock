@@ -992,13 +992,12 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dc29abf0aaf7b213697a91648634609ff7261fbe7dbcbfe5a33095567d87937"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#53fa58d3f6b143076df5ee4bb3da4c9be2996c36"
 dependencies = [
- "anyhow",
  "base64-codec",
  "chrono",
  "imap-codec",
+ "io-free",
  "io-sasl",
  "log",
  "mime-rs",

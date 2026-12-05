@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::{Parser, error::ErrorKind};
-use io_imap::{client::ImapClient as _, rfc3501::raw::ImapRaw};
+use io_imap::{client::ImapClient as _, rfc3501::raw::imap_raw_tags};
 use pimalaya_cli::{
     error::{PartialOutcome, usage_error},
     printer::Printer,
@@ -101,7 +101,7 @@ fn tagged(mut command: String) -> Result<String> {
         command.push_str("\r\n");
     }
 
-    if let Err(err) = ImapRaw::new(command.as_bytes()) {
+    if let Err(err) = imap_raw_tags(command.as_bytes()) {
         let err = clap::Error::raw(ErrorKind::ValueValidation, format!("{err}\n"));
         return Err(usage_error(&err));
     }

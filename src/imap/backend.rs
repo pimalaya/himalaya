@@ -28,7 +28,7 @@ use io_imap::{
     },
     rfc5256::sort::ImapMessageSortOptions,
     rfc6851::r#move::ImapMessageMoveOptions,
-    send::ImapOutput,
+    send::ImapCommandOutput,
     types::{
         body::{BodyStructure, SpecificFields},
         core::{AString, Atom, Vec1},
@@ -776,7 +776,10 @@ impl ImapClient {
     }
 
     /// `SELECT`s `mailbox`, a refusal explained as [`Self::explain`] does.
-    fn select_mailbox(&mut self, mailbox: &str) -> Result<ImapOutput<ImapMailboxSelectData>> {
+    fn select_mailbox(
+        &mut self,
+        mailbox: &str,
+    ) -> Result<ImapCommandOutput<ImapMailboxSelectData>> {
         let mbox = parse_mailbox(mailbox)?;
         let selected = self.select(mbox, ImapMailboxSelectOptions::default());
         selected.map_err(|err| self.explain(mailbox, err, None))
@@ -871,7 +874,7 @@ impl ImapClient {
     /// else a `UID SEARCH`, a server being free to skip unchanged echoes.
     fn stored_uids(
         &mut self,
-        echoes: ImapOutput<BTreeMap<NonZeroU32, Vec1<MessageDataItem<'static>>>>,
+        echoes: ImapCommandOutput<BTreeMap<NonZeroU32, Vec1<MessageDataItem<'static>>>>,
         requested: SequenceSet,
         asked: usize,
     ) -> Result<Vec<u32>> {
@@ -1281,7 +1284,7 @@ fn unreadable_mailbox(id: Option<&str>, error: &str) -> ItemError {
 /// A line decoded in part keeps its message with the items that did,
 /// unless its UID is among the failed ones; a line skipped whole names
 /// no message.
-fn fetched_messages(output: ImapOutput<FetchData>) -> Outcome<FetchData> {
+fn fetched_messages(output: ImapCommandOutput<FetchData>) -> Outcome<FetchData> {
     let partial = output.partial.clone();
     let skipped = output.skipped.len();
     let mut data = output_data("FETCH", output);
