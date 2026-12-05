@@ -12,7 +12,7 @@ use std::{pin::pin, time::Duration};
 use io_free::{
     buffer::ReadBuffer,
     io::Io,
-    net::{Handle, NetConnect, NetRead, NetTlsUpgrade},
+    net::{Handle, NetConnect, NetConnectTo, NetRead, NetTlsUpgrade},
     pump::{Pump, PumpState},
 };
 use io_imap::{
@@ -94,10 +94,12 @@ impl ImapClient for ImapHost {
                     mut answer,
                 } => match request {
                     ImapYield::Tag(()) => answer.reply(ImapOutput::Tag(self.tags.generate())),
-                    ImapYield::Connect(endpoint) => match self.net.connect(endpoint) {
-                        Ok(handle) => answer.reply(ImapOutput::Connect(Ok(handle))),
-                        Err(err) => answer.fail::<NetConnect>(err),
-                    },
+                    ImapYield::Connect(NetConnectTo { endpoint, profile }) => {
+                        match self.net.connect(endpoint, profile) {
+                            Ok(handle) => answer.reply(ImapOutput::Connect(Ok(handle))),
+                            Err(err) => answer.fail::<NetConnect>(err),
+                        }
+                    }
                     ImapYield::TlsUpgrade((handle, name, alpn)) => {
                         match self.net.tls_upgrade(handle, &name, alpn) {
                             Ok(()) => answer.reply(ImapOutput::TlsUpgrade(Ok(()))),
