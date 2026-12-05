@@ -43,7 +43,7 @@ impl SmtpClient {
     /// A `unix://` sirup socket is already authenticated, so it negotiates
     /// no SASL.
     pub fn new(config: SmtpConfig, resolver: &mut SecretResolver) -> Result<Self> {
-        let tls = config.tls.into_tls(config.alpn)?;
+        let tls = config.tls.into_tls(Vec::new())?;
         let domain: SmtpEhloDomain<'static> = Ipv4Addr::new(127, 0, 0, 1).into();
         let server = parse_smtp_server(&config.server)?;
         let sasl: Option<Sasl> = match config.sasl {
@@ -65,6 +65,7 @@ impl SmtpClient {
             sasl,
             session: SmtpSessionOpenOptions {
                 starttls: config.starttls,
+                alpn: config.alpn,
                 ..Default::default()
             },
         };

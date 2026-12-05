@@ -265,3 +265,24 @@ fn an_mcp_send_files_no_copy_unless_writes_are_allowed() {
     assert_eq!(receipt["saved"], true, "{receipt}");
     assert_eq!(held(&sent), 1);
 }
+
+/// A recipient the server refuses fails `message send` coded
+/// `recipient-refused`, naming the address and the reply.
+#[test]
+fn a_refused_recipient_fails_message_send_coded() {
+    let dir = TempDir::new().unwrap();
+    let config = account(dir.path());
+    let message = "From: t@example.org\r\nTo: refused@example.org\r\nSubject: Hi\r\n\r\nhi\r\n";
+
+    let output = run(&config, &["message", "send", "--no-save", message]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("recipient-refused"), "{stdout}{stderr}");
+    assert!(stdout.contains("refused@example.org"), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("550 5.1.1 No such user"),
+        "{stdout}{stderr}"
+    );
+}

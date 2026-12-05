@@ -405,11 +405,12 @@ fn connect_smtp(
         })
         .transpose()?;
     let opts = SmtpClientStdConnectOptions {
-        tls: smtp_config.tls.clone().into_tls(smtp_config.alpn.clone())?,
+        tls: smtp_config.tls.clone().into_tls(Vec::new())?,
         proxy: ProxyConfig::resolve(smtp_config.proxy.clone(), resolver)?,
         sasl,
         session: SmtpSessionOpenOptions {
             starttls: smtp_config.starttls,
+            alpn: smtp_config.alpn.clone(),
             ..Default::default()
         },
     };

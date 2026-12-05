@@ -11,7 +11,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
 use io_smtp::{
     client::SmtpClientError,
-    message::{SmtpMessageSend, SmtpMessageSendError, SmtpMessageSendOptions},
+    message::{SmtpMessageSendError, SmtpMessageSendOptions},
     rfc3461::{
         capability::DSN,
         parameter::{SmtpDsnNotify, SmtpDsnRet},
@@ -144,9 +144,7 @@ impl SmtpSendCommand {
             rcpt_to: rcpt_to.iter().map(ToString::to_string).collect(),
         };
 
-        let send = SmtpMessageSend::new(mail_from, rcpt_to, message, options);
-
-        match client.run(send) {
+        match client.send(mail_from, rcpt_to, &message, options) {
             Ok(_) => printer.out(output),
             Err(err) => match SmtpSendRefusalOutput::of(&err) {
                 Some(refusal) => {

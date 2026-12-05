@@ -12,7 +12,7 @@ use io_smtp::client::SmtpClient as _;
 use anyhow::{Result, anyhow};
 use io_smtp::{
     client::SmtpClientError,
-    message::{SmtpMessageSend, SmtpMessageSendError, SmtpMessageSendOptions},
+    message::{SmtpMessageSendError, SmtpMessageSendOptions},
     rfc5321::{SmtpForwardPath, SmtpMailbox, SmtpReversePath, rcpt::SmtpRcptError},
 };
 use pimalaya_cli::{error::CodedError, sanitize};
@@ -38,8 +38,8 @@ impl SmtpClient {
             .collect::<Result<Vec<_>>>()?;
         let options = SmtpMessageSendOptions::default();
 
-        let send = SmtpMessageSend::new(reverse_path, forward_paths, raw, options);
-        self.run(send).map_err(send_error)?;
+        self.send(reverse_path, forward_paths, &raw, options)
+            .map_err(send_error)?;
         Ok(())
     }
 }
@@ -47,17 +47,29 @@ impl SmtpClient {
 /// The failure of a send, coded `recipient-refused` when the server refused
 /// a recipient, the first one: io-smtp offers none after it.
 fn send_error(err: SmtpClientError) -> anyhow::Error {
-    match err {
-        SmtpClientError::MessageSend(SmtpMessageSendError::RcptTo {
-            forward_path,
-            error: SmtpRcptError::Rejected { code, message },
-        }) => {
-            let message = sanitize::text(message.trim_end());
-            let message = format!("SMTP server refused recipient {forward_path}: {code} {message}");
-            CodedError::new(ErrorCode::RecipientRefused, message).into()
-        }
-        err => err.into(),
+    if let SmtpClientError::MessageSend(err) = &err
+        && let Some(refused) = recipient_refused(err)
+    {
+        return refused;
     }
+
+    err.into()
+}
+
+/// The failure coded `recipient-refused`, when `err` is the server
+/// refusing a recipient.
+pub fn recipient_refused(err: &SmtpMessageSendError) -> Option<anyhow::Error> {
+    let SmtpMessageSendError::RcptTo {
+        forward_path,
+        error: SmtpRcptError::Rejected { code, message },
+    } = err
+    else {
+        return None;
+    };
+
+    let message = sanitize::text(message.trim_end());
+    let message = format!("SMTP server refused recipient {forward_path}: {code} {message}");
+    Some(CodedError::new(ErrorCode::RecipientRefused, message).into())
 }
 
 /// Parses `local-part@domain` into an SMTP mailbox (RFC 5321 4.1.2).

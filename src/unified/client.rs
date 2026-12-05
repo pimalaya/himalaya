@@ -49,7 +49,7 @@ use crate::{
     },
 };
 #[cfg(feature = "smtp")]
-use crate::{config::smtp::SmtpConfig, smtp::client::SmtpClient};
+use crate::{config::smtp::SmtpConfig, pim::PimHost};
 
 /// What a send did with the copy it was asked to file.
 #[cfg_attr(not(any(feature = "gmail", feature = "pimdir")), allow(dead_code))]
@@ -767,8 +767,8 @@ impl EmailClient {
 
         #[cfg(feature = "smtp")]
         if let Some(config) = &self.smtp {
-            let mut smtp = SmtpClient::new(config.as_ref().clone(), &mut self.resolver)?;
-            return smtp.send_message(raw).map(|()| SentCopy::Owed);
+            let mut host = PimHost::new(config.as_ref().clone(), &mut self.resolver)?;
+            return host.send_message(raw).map(|()| SentCopy::Owed);
         }
 
         bail!(
@@ -1040,5 +1040,44 @@ mod tests {
         let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
         assert!(client.send_message(None, &[], raw, false).is_err());
         assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n");
+    }
+
+    #[test]
+    fn a_send_whose_credential_command_fails_says_so_as_the_resolver_does() {
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+
+        for (command, reason) in [
+            ("printf SECRET_%s MARKER; echo locked >&2; exit 3", "locked"),
+            (
+                "printf SECRET_%s MARKER; exit 3",
+                "/bin/sh failed with exit status: 3",
+            ),
+        ] {
+            let account_config: AccountConfig = toml::from_str(&format!(
+                "imap.server = \"{imap}\"\n\
+                 smtp.server = \"smtp://{closed}\"\n\
+                 smtp.sasl.plain.username = \"alice\"\n\
+                 smtp.sasl.plain.password.command = \"{command}\"\n",
+                imap = serve_imap(),
+            ))
+            .unwrap();
+
+            let (_, mut client) =
+                EmailClient::new(Config::default(), "alice", account_config, Backend::Auto)
+                    .unwrap();
+
+            let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
+            let Err(err) = client.send_message(None, &[], raw, false) else {
+                panic!("send succeeded");
+            };
+
+            let expected =
+                format!("Secret command error: {reason}, run `{command}` yourself to see why");
+            assert_eq!(err.to_string(), expected);
+            assert!(!format!("{err:#}").contains("SECRET_MARKER"), "{err:#}");
+        }
     }
 }

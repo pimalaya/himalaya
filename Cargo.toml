@@ -13,11 +13,11 @@ repository = "https://github.com/pimalaya/himalaya"
 
 [features]
 default = ["rustls-ring", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir", "mbox", "sieve", "pimdir", "vendored"]
-native-tls = ["pimalaya-stream/native-tls", "io-imap?/native-tls", "io-jmap?/native-tls", "io-gmail?/native-tls", "io-msgraph?/native-tls", "io-smtp?/native-tls", "io-managesieve?/native-tls"]
-rustls-aws = ["pimalaya-stream/rustls-aws", "io-imap?/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws", "io-smtp?/rustls-aws", "io-managesieve?/rustls-aws"]
-rustls-ring = ["pimalaya-stream/rustls-ring", "io-imap?/rustls-ring", "io-jmap?/rustls-ring", "io-gmail?/rustls-ring", "io-msgraph?/rustls-ring", "io-smtp?/rustls-ring", "io-managesieve?/rustls-ring"]
+native-tls = ["pimalaya-stream/native-tls", "io-imap?/native-tls", "io-jmap?/native-tls", "io-gmail?/native-tls", "io-msgraph?/native-tls", "io-managesieve?/native-tls"]
+rustls-aws = ["pimalaya-stream/rustls-aws", "io-imap?/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws", "io-managesieve?/rustls-aws"]
+rustls-ring = ["pimalaya-stream/rustls-ring", "io-imap?/rustls-ring", "io-jmap?/rustls-ring", "io-gmail?/rustls-ring", "io-msgraph?/rustls-ring", "io-managesieve?/rustls-ring"]
 imap = ["dep:io-imap", "dep:mime-rs", "io-imap/std", "io-imap/scram"]
-smtp = ["dep:io-smtp", "dep:mime-rs", "io-smtp/std", "io-smtp/scram"]
+smtp = ["dep:io-smtp", "dep:io-free", "dep:io-pim", "dep:mime-rs", "io-smtp/std", "io-smtp/scram", "io-smtp/pim", "pimalaya-stream/net", "pimalaya-stream/process"]
 jmap = ["dep:io-jmap", "dep:mime-rs", "io-jmap/std", "io-jmap/schemars"]
 gmail = ["dep:io-gmail", "dep:mime-rs", "io-gmail/std", "io-gmail/schemars"]
 msgraph = ["dep:io-msgraph", "dep:mime-rs", "io-msgraph/std", "io-msgraph/schemars"]
@@ -53,6 +53,7 @@ dirs = { version = "7", default-features = false }
 gethostname = { version = "1", default-features = false }
 humansize = { version = "2", default-features = false }
 idna_adapter = { version = "=1.0.0", default-features = false }
+io-free = { version = "0.1", default-features = false, optional = true }
 io-gmail = { version = "0.10", default-features = false, optional = true }
 io-imap = { version = "0.12.0", default-features = false, optional = true }
 io-jmap = { version = "0.11.1", default-features = false, optional = true }
@@ -60,6 +61,7 @@ io-maildir = { version = "0.5", default-features = false, optional = true }
 io-managesieve = { version = "0.6", default-features = false, optional = true }
 io-mbox = { version = "0.2", default-features = false, optional = true }
 io-msgraph = { version = "0.11.1", default-features = false, optional = true }
+io-pim = { version = "0.1", optional = true, features = ["std"] }
 io-pimdir = { version = "1.0.0", default-features = false }
 io-sasl = { version = "0.3", default-features = false, features = ["scram"] }
 io-smtp = { version = "0.10", default-features = false, optional = true }
@@ -78,3 +80,10 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = { version = "0.11", default-features = false, optional = true }
 simd-cpu = { version = "0.1", default-features = false, features = ["std"] }
 url = { version = "2.5", default-features = false }
+
+[patch.crates-io]
+io-free.git = "https://github.com/pimalaya/io-free"
+io-pim.git = "https://github.com/pimalaya/io-pim"
+io-smtp = { git = "https://github.com/pimalaya/io-smtp", branch = "coroutine-v2" }
+pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "coroutine-v2" }
+pimalaya-stream = { git = "https://github.com/pimalaya/stream", branch = "coroutine-v2" }

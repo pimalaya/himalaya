@@ -123,6 +123,8 @@ pub mod mcp;
 pub mod msgraph;
 #[cfg(any(feature = "gmail", feature = "msgraph"))]
 pub mod output;
+#[cfg(feature = "smtp")]
+pub mod pim;
 #[cfg(feature = "pimdir")]
 pub mod pimdir;
 #[cfg(any(

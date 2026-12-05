@@ -575,7 +575,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -780,6 +780,7 @@ dependencies = [
  "gethostname",
  "humansize",
  "idna_adapter",
+ "io-free",
  "io-gmail",
  "io-imap",
  "io-jmap",
@@ -788,6 +789,7 @@ dependencies = [
  "io-mbox",
  "io-msgraph",
  "io-oauth",
+ "io-pim",
  "io-pimdir",
  "io-sasl",
  "io-smtp",
@@ -949,6 +951,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-free"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free#a521e452a0894b9e7e65bc1fa40b9cc18078b1c7"
+
+[[package]]
 name = "io-gmail"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1103,6 +1110,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-pim"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-pim#d46e376ae00a20f104eef69f8649eedf92402a19"
+dependencies = [
+ "io-free",
+ "log",
+ "secrecy",
+]
+
+[[package]]
 name = "io-pimdir"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1156,20 +1173,19 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a03d3339c6579db6b03312807bba0443198bfae289c1b7ffbfb065308930717e"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#48ff2e54d983bc25f5236f5b4f5dfba4874aa7a7"
 dependencies = [
- "anyhow",
  "base64-codec",
  "bounded-static",
  "bounded-static-derive",
  "chumsky",
+ "io-free",
+ "io-pim",
  "io-sasl",
  "log",
  "pimalaya-stream",
  "rand",
  "secrecy",
- "thiserror",
  "url",
 ]
 
@@ -1607,8 +1623,7 @@ dependencies = [
 [[package]]
 name = "pimalaya-config"
 version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea8b9f87d962153c8bad8433f22444a8bbcddd8d2a3881a12be7789e90114956"
+source = "git+https://github.com/pimalaya/config?branch=coroutine-v2#14803a054c89a3d06e4fd3139a1fb30e5278d85e"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1623,10 +1638,10 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "696292f67a3d82d113a279435d4cf6088c5cf2632e166662f28b91268d959e4a"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#349f8e9d67ef8b9dc71e53744cac2e1e2188ab42"
 dependencies = [
  "anyhow",
+ "io-free",
  "io-proxy",
  "log",
  "native-tls",
@@ -1876,7 +1891,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1934,7 +1949,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2286,7 +2301,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2553,7 +2568,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
