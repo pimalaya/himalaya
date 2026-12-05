@@ -1173,7 +1173,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#48ff2e54d983bc25f5236f5b4f5dfba4874aa7a7"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#532071d53082239b870027c0af219eb5f3ae32f4"
 dependencies = [
  "base64-codec",
  "bounded-static",
@@ -1638,7 +1638,7 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#349f8e9d67ef8b9dc71e53744cac2e1e2188ab42"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#60715cb31c9df234e10f8a4de67f7c16d6501350"
 dependencies = [
  "anyhow",
  "io-free",
