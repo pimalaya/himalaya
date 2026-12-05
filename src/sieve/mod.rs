@@ -11,6 +11,7 @@ pub mod client;
 pub mod deactivate;
 pub mod delete;
 pub mod get;
+pub mod host;
 pub mod list;
 pub mod outcome;
 pub mod put;

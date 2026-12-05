@@ -1,7 +1,7 @@
 //! # ManageSieve client
 //!
-//! The wrapper around io-managesieve's blocking client every `sieve`
-//! subcommand receives.
+//! The wrapper around the ManageSieve session every `sieve` subcommand
+//! receives.
 //!
 //! The library opens the whole session, so this layer only turns the
 //! `[sieve]` block into its arguments.
@@ -9,10 +9,7 @@
 use std::ops::{Deref, DerefMut};
 
 use anyhow::{Result, anyhow};
-use io_managesieve::{
-    client::{ManagesieveClientStd as Inner, ManagesieveClientStdConnectOptions},
-    session::ManagesieveSessionOpenOptions,
-};
+use io_managesieve::{session::ManagesieveSessionOpenOptions, session::default_port};
 use io_sasl::mechanism::Sasl;
 use pimalaya_config::secret::SecretResolver;
 use url::Url;
@@ -21,11 +18,12 @@ use crate::{
     account::context::Account,
     config::{AccountConfig, Config, proxy::ProxyConfig, sieve::SieveConfig},
     server::parse_server,
+    sieve::host::SieveHost,
 };
 
-/// ManageSieve client wrapping the inner stream for script management.
+/// A live ManageSieve session for script management.
 pub struct SieveClient {
-    inner: Inner,
+    inner: SieveHost,
 }
 
 impl SieveClient {
@@ -40,24 +38,18 @@ impl SieveClient {
                 let host = server.host_str().ok_or_else(|| {
                     anyhow!("Cannot derive host from ManageSieve server `{server}`")
                 })?;
-                let port = server
-                    .port()
-                    .unwrap_or(Inner::default_port(server.scheme()));
+                let port = server.port().unwrap_or(default_port(server.scheme()));
                 Some(cfg.try_into_sasl(host, port, resolver)?)
             }
             None => None,
         };
-        let opts = ManagesieveClientStdConnectOptions {
-            tls,
-            proxy: ProxyConfig::resolve(config.proxy, resolver)?,
-            sasl,
-            session: ManagesieveSessionOpenOptions {
-                starttls: config.starttls.unwrap_or(server.scheme() == "sieve"),
-                allow_cleartext_auth: config.allow_cleartext_auth,
-                ..Default::default()
-            },
+        let proxy = ProxyConfig::resolve(config.proxy, resolver)?;
+        let session = ManagesieveSessionOpenOptions {
+            starttls: config.starttls.unwrap_or(server.scheme() == "sieve"),
+            allow_cleartext_auth: config.allow_cleartext_auth,
+            ..Default::default()
         };
-        let (inner, _capabilities) = Inner::connect(&server, opts)?;
+        let inner = SieveHost::connect(&server, tls, proxy, sasl, session)?;
         Ok(Self { inner })
     }
 }
@@ -72,7 +64,7 @@ pub fn parse_sieve_server(server: &str) -> Result<Url> {
 }
 
 impl Deref for SieveClient {
-    type Target = Inner;
+    type Target = SieveHost;
 
     fn deref(&self) -> &Self::Target {
         &self.inner

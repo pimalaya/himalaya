@@ -13,9 +13,9 @@ repository = "https://github.com/pimalaya/himalaya"
 
 [features]
 default = ["rustls-ring", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir", "mbox", "sieve", "pimdir", "vendored"]
-native-tls = ["pimalaya-stream/native-tls", "io-jmap?/native-tls", "io-gmail?/native-tls", "io-msgraph?/native-tls", "io-managesieve?/native-tls"]
-rustls-aws = ["pimalaya-stream/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws", "io-managesieve?/rustls-aws"]
-rustls-ring = ["pimalaya-stream/rustls-ring", "io-jmap?/rustls-ring", "io-gmail?/rustls-ring", "io-msgraph?/rustls-ring", "io-managesieve?/rustls-ring"]
+native-tls = ["pimalaya-stream/native-tls", "io-jmap?/native-tls", "io-gmail?/native-tls", "io-msgraph?/native-tls"]
+rustls-aws = ["pimalaya-stream/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws"]
+rustls-ring = ["pimalaya-stream/rustls-ring", "io-jmap?/rustls-ring", "io-gmail?/rustls-ring", "io-msgraph?/rustls-ring"]
 imap = ["dep:io-imap", "dep:io-free", "dep:mime-rs", "io-imap/std", "io-imap/scram", "pimalaya-stream/net"]
 smtp = ["dep:io-smtp", "dep:io-free", "dep:io-pim", "dep:mime-rs", "io-smtp/std", "io-smtp/scram", "io-smtp/pim", "io-imap?/pim", "pimalaya-stream/net", "pimalaya-stream/process"]
 jmap = ["dep:io-jmap", "dep:mime-rs", "io-jmap/std", "io-jmap/schemars"]
@@ -23,7 +23,7 @@ gmail = ["dep:io-gmail", "dep:mime-rs", "io-gmail/std", "io-gmail/schemars"]
 msgraph = ["dep:io-msgraph", "dep:mime-rs", "io-msgraph/std", "io-msgraph/schemars"]
 maildir = ["dep:io-maildir", "dep:mime-rs", "io-maildir/client", "io-pimdir/mail"]
 mbox = ["dep:io-mbox", "dep:mime-rs", "dep:sha2", "io-mbox/client", "io-mbox/serde", "io-pimdir/mail"]
-sieve = ["dep:io-managesieve", "io-managesieve/std", "io-managesieve/scram"]
+sieve = ["dep:io-managesieve", "dep:io-free", "io-managesieve/std", "io-managesieve/scram", "pimalaya-stream/net"]
 pimdir = ["dep:mime-rs", "io-pimdir/client", "io-pimdir/search", "io-pimdir/mail", "pimalaya-cli/prompt"]
 vendored = ["pimalaya-stream/vendored", "io-pimdir/vendored"]
 
@@ -85,6 +85,7 @@ url = { version = "2.5", default-features = false }
 [patch.crates-io]
 io-free = { git = "https://github.com/pimalaya/io-free", branch = "coroutine-v2" }
 io-imap = { git = "https://github.com/pimalaya/io-imap", branch = "coroutine-v2" }
+io-managesieve = { git = "https://github.com/pimalaya/io-managesieve", branch = "coroutine-v2" }
 io-pim.git = "https://github.com/pimalaya/io-pim"
 io-smtp = { git = "https://github.com/pimalaya/io-smtp", branch = "coroutine-v2" }
 pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "coroutine-v2" }
