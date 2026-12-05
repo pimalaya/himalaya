@@ -1,6 +1,6 @@
 //! # IMAP client
 //!
-//! The wrapper around io-imap's blocking client every IMAP-specific
+//! The wrapper around the IMAP session every IMAP-specific
 //! subcommand receives.
 //!
 //! The dispatch layer opens the session up front and hands the ready
@@ -11,10 +11,7 @@ use std::ops::{Deref, DerefMut};
 
 use anyhow::{Result, anyhow};
 use io_imap::{
-    client::{
-        IMAP_READ_TIMEOUT, ImapClientError, ImapClientStd as Inner, ImapClientStdConnectOptions,
-        default_port,
-    },
+    client::{ImapClientError, default_port},
     has_imap_capability,
     session::ImapSessionOpenOptions,
     types::{
@@ -30,13 +27,13 @@ use crate::{
     account::context::Account,
     config::{AccountConfig, Config, imap::ImapConfig, proxy::ProxyConfig},
     error::ErrorCode,
-    imap::id::resolve_auto_id_params,
+    imap::{host::ImapHost, id::resolve_auto_id_params},
     server::parse_server,
 };
 
 /// A live IMAP session, its capabilities and the sort fallback policy.
 pub struct ImapClient {
-    inner: Inner,
+    inner: ImapHost,
     capabilities: Vec<Capability<'static>>,
     sort_fallback: Option<bool>,
 }
@@ -62,19 +59,14 @@ impl ImapClient {
             }
             None => None,
         };
-        let opts = ImapClientStdConnectOptions {
-            tls,
-            proxy: ProxyConfig::resolve(config.proxy, resolver)?,
-            sasl,
-            session: ImapSessionOpenOptions {
-                starttls: config.starttls,
-                auto_id,
-                sasl_ir: config.sasl_ir,
-                ..Default::default()
-            },
-            read_timeout: Some(IMAP_READ_TIMEOUT),
+        let proxy = ProxyConfig::resolve(config.proxy, resolver)?;
+        let session = ImapSessionOpenOptions {
+            starttls: config.starttls,
+            auto_id,
+            sasl_ir: config.sasl_ir,
+            ..Default::default()
         };
-        let (inner, capabilities) = Inner::connect(&server, opts)?;
+        let (inner, capabilities) = ImapHost::connect(&server, tls, proxy, sasl, session)?;
         Ok(Self {
             inner,
             capabilities,
@@ -140,7 +132,7 @@ pub fn parse_imap_server(server: &str) -> Result<Url> {
 }
 
 impl Deref for ImapClient {
-    type Target = Inner;
+    type Target = ImapHost;
 
     fn deref(&self) -> &Self::Target {
         &self.inner

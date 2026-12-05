@@ -208,15 +208,12 @@ impl AccountCheckCommand {
 /// Opens an authenticated IMAP session and drops it.
 #[cfg(feature = "imap")]
 fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Result<()> {
-    use io_imap::{
-        client::{IMAP_READ_TIMEOUT, ImapClientStd, ImapClientStdConnectOptions, default_port},
-        session::ImapSessionOpenOptions,
-    };
+    use io_imap::{client::default_port, session::ImapSessionOpenOptions};
     use io_sasl::mechanism::Sasl;
 
     use crate::{
         config::proxy::ProxyConfig,
-        imap::{client::parse_imap_server, id::resolve_auto_id_params},
+        imap::{client::parse_imap_server, host::ImapHost, id::resolve_auto_id_params},
     };
 
     let auto_id = resolve_auto_id_params(&imap_config.id)?;
@@ -230,19 +227,15 @@ fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Resu
             cfg.try_into_sasl(host, port, resolver)
         })
         .transpose()?;
-    let opts = ImapClientStdConnectOptions {
-        tls: imap_config.tls.clone().into_tls(imap_config.alpn.clone())?,
-        proxy: ProxyConfig::resolve(imap_config.proxy.clone(), resolver)?,
-        sasl,
-        session: ImapSessionOpenOptions {
-            starttls: imap_config.starttls,
-            auto_id,
-            sasl_ir: imap_config.sasl_ir,
-            ..Default::default()
-        },
-        read_timeout: Some(IMAP_READ_TIMEOUT),
+    let tls = imap_config.tls.clone().into_tls(imap_config.alpn.clone())?;
+    let proxy = ProxyConfig::resolve(imap_config.proxy.clone(), resolver)?;
+    let session = ImapSessionOpenOptions {
+        starttls: imap_config.starttls,
+        auto_id,
+        sasl_ir: imap_config.sasl_ir,
+        ..Default::default()
     };
-    let _ = ImapClientStd::connect(&server, opts)?;
+    let _ = ImapHost::connect(&server, tls, proxy, sasl, session)?;
 
     Ok(())
 }

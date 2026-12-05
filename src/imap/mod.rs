@@ -9,6 +9,7 @@ pub mod client;
 pub mod envelope;
 pub mod fetch;
 pub mod flag;
+pub mod host;
 pub mod id;
 pub mod mailbox;
 pub mod message;

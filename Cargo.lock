@@ -801,6 +801,7 @@ dependencies = [
  "pimalaya-cli",
  "pimalaya-config",
  "pimalaya-stream",
+ "rand",
  "rusqlite",
  "schemars",
  "secrecy",

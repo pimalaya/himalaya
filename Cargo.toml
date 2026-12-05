@@ -16,7 +16,7 @@ default = ["rustls-ring", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir",
 native-tls = ["pimalaya-stream/native-tls", "io-jmap?/native-tls", "io-gmail?/native-tls", "io-msgraph?/native-tls", "io-managesieve?/native-tls"]
 rustls-aws = ["pimalaya-stream/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws", "io-managesieve?/rustls-aws"]
 rustls-ring = ["pimalaya-stream/rustls-ring", "io-jmap?/rustls-ring", "io-gmail?/rustls-ring", "io-msgraph?/rustls-ring", "io-managesieve?/rustls-ring"]
-imap = ["dep:io-imap", "dep:mime-rs", "io-imap/std", "io-imap/scram"]
+imap = ["dep:io-imap", "dep:io-free", "dep:mime-rs", "io-imap/std", "io-imap/scram", "pimalaya-stream/net"]
 smtp = ["dep:io-smtp", "dep:io-free", "dep:io-pim", "dep:mime-rs", "io-smtp/std", "io-smtp/scram", "io-smtp/pim", "pimalaya-stream/net", "pimalaya-stream/process"]
 jmap = ["dep:io-jmap", "dep:mime-rs", "io-jmap/std", "io-jmap/schemars"]
 gmail = ["dep:io-gmail", "dep:mime-rs", "io-gmail/std", "io-gmail/schemars"]
@@ -73,6 +73,7 @@ percent-encoding = { version = "2", default-features = false }
 pimalaya-cli = { version = "0.8.1", default-features = false, features = ["mcp", "repl", "terminal"] }
 pimalaya-config = { version = "0.6.0", default-features = false, features = ["toml", "secret"] }
 pimalaya-stream = { version = "0.4.1", default-features = false, features = ["std"] }
+rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
 schemars = { version = "1", default-features = false, features = ["chrono04", "derive", "std"] }
 secrecy = { version = "0.10", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
