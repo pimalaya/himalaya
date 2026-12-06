@@ -17,15 +17,9 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use io_mbox::{
     client::{IO, MboxClientError},
-    entry::{
-        append::MboxEntryAppendError, copy::MboxEntryCopyError, r#move::MboxEntryMoveError,
-        update::MboxEntryUpdateError,
-    },
     format::MboxFormat,
     from_line::MboxFromLine,
-    index::sync::{
-        MboxIndexSyncError, MboxIndexSyncOptions, MboxIndexSyncOutcome, mbox_index_sync,
-    },
+    index::sync::{MboxIndexSyncOptions, MboxIndexSyncOutcome, mbox_index_sync},
     lock::MboxLockOptions,
     path::{MboxFsPath, MboxPath},
     store::{INBOX, SBD},
@@ -251,11 +245,11 @@ pub fn mbox_error(err: MboxClientError) -> anyhow::Error {
         .into();
     }
 
-    if is_replaced(&err) {
+    if err.mbox_replaced().is_some() {
         return CodedError::new(ErrorCode::StoreBusy, format!("{err}; retry")).into();
     }
 
-    if is_changing(&err) {
+    if err.mbox_changing().is_some() {
         return CodedError::new(ErrorCode::StoreBusy, err.to_string()).into();
     }
 
@@ -266,39 +260,6 @@ pub fn mbox_error(err: MboxClientError) -> anyhow::Error {
     }
 
     err.into()
-}
-
-/// Whether a write failed because another program replaced the mbox it
-/// had locked, which a retry writes to anew.
-fn is_replaced(err: &MboxClientError) -> bool {
-    use MboxClientError as Client;
-    use MboxEntryAppendError as Append;
-    use MboxEntryCopyError as Copy;
-
-    matches!(
-        err,
-        Client::EntryAppend(Append::Replaced(_))
-            | Client::EntryCopy(Copy::Append(Append::Replaced(_)))
-            | Client::EntryUpdate(MboxEntryUpdateError::Replaced(_))
-            | Client::EntryMove(MboxEntryMoveError::Copy(Copy::Append(Append::Replaced(_))))
-            | Client::EntryMove(MboxEntryMoveError::Update(MboxEntryUpdateError::Replaced(
-                _
-            )))
-    )
-}
-
-/// Whether an index sync gave up on an mbox another program kept changing
-/// while it was scanned, which a retry scans anew.
-fn is_changing(err: &MboxClientError) -> bool {
-    use MboxEntryUpdateError as Update;
-    use MboxIndexSyncError::Changing;
-
-    matches!(
-        err,
-        MboxClientError::IndexSync(Changing(_))
-            | MboxClientError::EntryUpdate(Update::Sync(Changing(_)))
-            | MboxClientError::EntryMove(MboxEntryMoveError::Update(Update::Sync(Changing(_))))
-    )
 }
 
 /// Suffixes of the side files of other tools, which a listing hides.
@@ -343,6 +304,8 @@ pub fn validate_mbox_name(name: &str, thunderbird: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    use io_mbox::index::sync::MboxIndexSyncError;
 
     use super::*;
     use crate::config::mbox::MboxLockConfig;

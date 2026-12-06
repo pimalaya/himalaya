@@ -22,7 +22,7 @@ use std::{
 };
 
 use io_free::{
-    buffer::{ReadBuffer, ReadBuffers},
+    buffer::{ReadBufferNone, ReadBuffers},
     io::Io,
     net::Net,
     pump::{Pump, PumpState},
@@ -126,7 +126,7 @@ impl<C> HttpHost<C> {
             ..
         } = self;
 
-        let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBuffer::new(1, 1));
+        let mut pump = Pump::<Http, _, _>::new(coroutine, ReadBufferNone::default());
 
         loop {
             match pump.resume() {

@@ -277,7 +277,7 @@ mod tests {
         let auth = SecretString::from("token");
         let context = JmapContext {
             http_auth: auth,
-            session: Some(session),
+            session: Some(Arc::new(session)),
         };
         let client = HttpHost::scripted(script, context);
         (client, requests)

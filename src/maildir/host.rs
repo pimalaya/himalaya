@@ -12,7 +12,7 @@
 use std::pin::pin;
 
 use io_free::{
-    buffer::ReadBuffer,
+    buffer::ReadBufferNone,
     fs::Fs,
     pump::{Pump, PumpState},
 };
@@ -63,8 +63,7 @@ impl MaildirClient for MaildirHost {
         MaildirClientError: From<E>,
     {
         let coroutine = pin!(coroutine);
-        let mut buffer = ReadBuffer::new(1, 1);
-        let mut pump = Pump::<Fs, _, _>::new(coroutine, &mut buffer);
+        let mut pump = Pump::<Fs, _, _>::new(coroutine, ReadBufferNone::default());
 
         let output = loop {
             match pump.resume() {

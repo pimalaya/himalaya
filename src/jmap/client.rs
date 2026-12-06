@@ -12,6 +12,7 @@ use std::{
     future::Future,
     ops::{Deref, DerefMut},
     pin::pin,
+    sync::Arc,
 };
 
 use anyhow::{Result, anyhow};
@@ -45,8 +46,9 @@ pub type JmapHost = HttpHost<JmapContext>;
 pub struct JmapContext {
     /// The `Authorization` header value every request carries.
     pub http_auth: SecretString,
-    /// The session the methods address, once read.
-    pub session: Option<JmapSession>,
+    /// The session the methods address, once read, shared with the
+    /// coroutines running against it.
+    pub session: Option<Arc<JmapSession>>,
 }
 
 impl JmapClientMethods for JmapHost {
@@ -59,11 +61,11 @@ impl JmapClientMethods for JmapHost {
         Ok(self.pump(coroutine)?)
     }
 
-    fn session(&self) -> Option<&JmapSession> {
+    fn session(&self) -> Option<&Arc<JmapSession>> {
         self.context.session.as_ref()
     }
 
-    fn set_session(&mut self, session: JmapSession) {
+    fn set_session(&mut self, session: Arc<JmapSession>) {
         self.context.session = Some(session);
     }
 

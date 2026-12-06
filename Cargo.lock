@@ -955,7 +955,7 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#f2138ae3402f9852f084705816e9167e9abb67fb"
+source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#d7b276a0eff282cddc6e3108f60d1c89f6d3bb83"
 
 [[package]]
 name = "io-gmail"
@@ -991,7 +991,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#aa3a9911a556345dbf2148d6abaa3ab4a026c3a9"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#927947e3b5b7d9418efd41ceea26ee257449e9bb"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1010,7 +1010,7 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#417dd31755aa5beec55b00f6fe8109b18087d732"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#50b20051317d14120fea3f98a99d2e3e6356fd21"
 dependencies = [
  "io-free",
  "io-http",
@@ -1052,7 +1052,7 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#6a01d9f57cc9f2f4e12afd1a115fd92a4dc65a99"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#5aa1cca5d4ad948fd7cfd5c0ee7a249122843716"
 dependencies = [
  "io-free",
  "libc",
@@ -1084,7 +1084,7 @@ dependencies = [
 [[package]]
 name = "io-oauth"
 version = "0.8.0"
-source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#d115f25d7b5551f50bdb5f5a187fe48669b50a23"
+source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#8c407f4f4c1507fcbb02007b96c3bd7f7aa7a7e8"
 dependencies = [
  "base64-codec",
  "getrandom 0.4.3",
@@ -1629,7 +1629,7 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#b6de71ee077bf0636ac91a90c62d8c43ad5c978b"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#aeb0910a3addedf8f6ebac4f5a76c5d31d0dc329"
 dependencies = [
  "anyhow",
  "io-free",
