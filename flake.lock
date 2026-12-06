@@ -55,11 +55,11 @@
     "pimalaya": {
       "flake": false,
       "locked": {
-        "lastModified": 1795525067,
-        "narHash": "sha256-QnBsCRX7YN598AZujyoisXQkfJ0VMXCoRcHnu8y2E/Y=",
+        "lastModified": 1796576571,
+        "narHash": "sha256-pgpv46wZpvJmuV/AvxrjzQsy71ZVhE0NunMffVtyDds=",
         "owner": "pimalaya",
         "repo": "nix",
-        "rev": "d5d70a942a1bed0d23fc4069725a3404191004fd",
+        "rev": "6f22cb9e643dbf77e2ced788463e600a4f94d451",
         "type": "github"
       },
       "original": {
