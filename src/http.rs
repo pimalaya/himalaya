@@ -72,9 +72,9 @@ impl<C> HttpHost<C> {
     /// A host opening its connections with `tls` and `proxy` as the
     /// requests need them, offering the ALPN protocols of `tls`.
     ///
-    /// It offers `http/1.1` when `tls` names none. A read asking no
-    /// deadline, the connect, the TLS handshake and each write wait
-    /// [`NET_TIMEOUT`] at most. Nothing is sent yet.
+    /// An empty ALPN list offers none. A read asking no deadline, the
+    /// connect, the TLS handshake and each write wait [`NET_TIMEOUT`] at
+    /// most. Nothing is sent yet.
     pub fn new(tls: Tls, proxy: Proxy, context: C) -> Self {
         Self::with_timeout(tls, proxy, context, Some(NET_TIMEOUT))
     }
@@ -83,9 +83,7 @@ impl<C> HttpHost<C> {
     /// handshake and write waiting `read_timeout` at most.
     fn with_timeout(tls: Tls, proxy: Proxy, context: C, read_timeout: Option<Duration>) -> Self {
         let mut layer = HttpLayer::default();
-        if !tls.rustls.alpn.is_empty() {
-            layer.alpn = tls.rustls.alpn.clone();
-        }
+        layer.alpn = tls.rustls.alpn.clone();
 
         let mut net = NetHost::new(tls, proxy);
         net.set_read_timeout(read_timeout);
@@ -362,12 +360,12 @@ mod tests {
         hello.windows(entry.len()).any(|window| window == entry)
     }
 
-    /// The host offers `http/1.1` by ALPN when the configuration names no
-    /// protocol, and the configured ones alone otherwise.
+    /// The host offers the configured ALPN protocols alone, none when the
+    /// configuration names none, as 3.0.0 did.
     #[test]
-    fn the_host_offers_http_1_1_unless_the_configuration_names_others() {
+    fn the_host_offers_the_configured_alpn_protocols_alone() {
         let hello = client_hello(Tls::default());
-        assert!(offers(&hello, "http/1.1"));
+        assert!(!offers(&hello, "http/1.1"));
 
         let mut tls = Tls::default();
         tls.rustls.alpn = vec![String::from("h2")];

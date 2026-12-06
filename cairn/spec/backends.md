@@ -106,7 +106,7 @@ JMAP, Gmail and Microsoft Graph SHALL each run on one HTTP host, io-http's `Http
 
 The host SHALL follow no redirect itself: a 3xx SHALL come back to its coroutine unchanged, and a redirect a coroutine asks about (io-http's `HttpRedirectDecide`) SHALL be decided as the coroutine proposes, so JMAP's session discovery follows a redirect within its origin with the credential and stops at another origin with `unexpected redirect`. A `GET` lost with a reused connection before any byte of its answer SHALL be sent once more on a new connection; a write (`POST`, `PUT`, `PATCH`, `DELETE`) SHALL never be sent twice, failing with the lost connection, its first attempt possibly landed.
 
-The host SHALL offer `http/1.1` by ALPN when the backend's `alpn` list is empty, a non-empty list replacing it.
+The host SHALL offer the ALPN identifiers of the backend's `alpn` list and no other: a list left out of the configuration defaults to `["http/1.1"]`, and an empty list offers none.
 
 ### Requirement: A credential stays on its server's origins
 A JMAP, Gmail or Microsoft Graph credential SHALL go only to the origin the account names (the JMAP `server`; the Gmail API and its batch endpoint, and the Graph API, which no configuration moves) and to the origins the same server's session document names (the JMAP `apiUrl`, `downloadUrl` and `uploadUrl`). Any other link SHALL be refused before anything is sent to it: a Graph `@odata.nextLink` off Graph's origin, a `gmail request` or `msgraph request` URL off its API (`request-origin`), a redirect to another origin.

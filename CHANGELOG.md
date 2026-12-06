@@ -22,7 +22,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changed the `rustls-ring`, `rustls-aws` and `native-tls` features to enable pimalaya-stream's alone, the io-* crates declaring no TLS feature any more.
 - Changed `account check` to open its SMTP session as `smtp send` does, so over a `unix://` socket it negotiates no SASL.
 - Changed the URL a JMAP or Gmail "unexpected redirect" error names to show its query keys, their values redacted, and a userinfo as `[REDACTED]@`, where it dropped both.
-- Changed JMAP, Gmail and Microsoft Graph to offer `http/1.1` by ALPN when their `alpn` list is empty, where an empty list turned ALPN off.
 - Changed the wording of a Maildir or mbox filesystem failure to `Maildir filesystem request on <path> failed` (or `Mbox`), its cause in `sources` in io-free's words (`Permission denied on path` for `Permission denied (os error 13)`).
 - Changed an mbox index sync to fail under `store-busy` when another program kept rewriting the file during three scans in a row, rather than keep scanning it.
 

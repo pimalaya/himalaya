@@ -14,9 +14,8 @@ impl TlsConfig {
     /// Builds the runtime [`Tls`] handle, folding in the per-protocol
     /// `*.alpn` list (the TOML never exposes `tls.rustls.alpn`).
     ///
-    /// An empty list skips ALPN, but for the HTTP host, which offers
-    /// `http/1.1` then. An unreadable certificate or key file is
-    /// refused, its path named, before any connection.
+    /// An empty list skips ALPN. An unreadable certificate or key file
+    /// is refused, its path named, before any connection.
     pub fn into_tls(self, alpn: Vec<String>) -> Result<Tls> {
         if let Some(cert) = &self.cert {
             readable(cert, "TLS certificate")?;
