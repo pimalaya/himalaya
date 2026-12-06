@@ -4,9 +4,12 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::{
-    drafts::{GmailDraft, create::GmailDraftCreate},
-    messages::{GmailMessage, encode_raw},
+use io_gmail::v1::{
+    client::GmailClient as _,
+    rest::{
+        drafts::GmailDraft,
+        messages::{GmailMessage, encode_raw},
+    },
 };
 use pimalaya_cli::printer::Printer;
 
@@ -41,11 +44,7 @@ impl GmailDraftCreateCommand {
             }),
         };
 
-        let draft = {
-            let c = GmailDraftCreate::new(&client.auth, &client.user_id, &draft)?;
-            client.run(c)?
-        }
-        .response;
+        let draft = client.draft_create(&draft)?;
 
         let (message_id, thread_id) = match draft.message {
             Some(message) => (Some(message.id), message.thread_id),

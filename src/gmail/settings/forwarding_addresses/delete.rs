@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::forwarding_addresses::delete::GmailForwardingAddressDelete;
+use io_gmail::v1::client::GmailClient as _;
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -22,10 +22,7 @@ pub struct GmailSettingsForwardingAddressDeleteCommand {
 impl GmailSettingsForwardingAddressDeleteCommand {
     /// Removes the forwarding address.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        {
-            let c = GmailForwardingAddressDelete::new(&client.auth, &client.user_id, &self.email)?;
-            client.run(c)?;
-        }
+        client.forwarding_address_delete(&self.email)?;
 
         printer.out(IdReceipt {
             id: self.email,

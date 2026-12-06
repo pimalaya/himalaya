@@ -1,17 +1,26 @@
 //! # JMAP client
 //!
-//! The wrapper around io-jmap's blocking client every JMAP-specific
-//! subcommand receives.
+//! The wrapper around Himalaya's HTTP host every JMAP-specific subcommand
+//! receives: the host implements io-jmap's [`JmapClientMethods`] over the
+//! credential and the session its [`JmapContext`] holds.
 //!
 //! The dispatch layer opens the session up front and hands the ready
 //! wrapper down, the merged [`Account`] riding along as a sibling
 //! argument.
 
-use std::ops::{Deref, DerefMut};
+use std::{
+    future::Future,
+    ops::{Deref, DerefMut},
+    pin::pin,
+};
 
 use anyhow::{Result, anyhow};
-use io_jmap::client::{JmapClientStd as Inner, JmapClientStdConnectOptions, JmapClientStdError};
+use io_jmap::{
+    client::{JmapClient as JmapClientMethods, JmapClientError},
+    rfc8620::session::JmapSession,
+};
 use pimalaya_config::secret::SecretResolver;
+use pimalaya_stream::{proxy::Proxy, tls::Tls};
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
@@ -24,23 +33,65 @@ use crate::{
         proxy::ProxyConfig,
     },
     error::mailbox_not_found,
+    http::HttpHost,
     server::parse_server,
     unified::email::mailbox::{MailboxIndex, MailboxRole},
 };
 
+/// Himalaya's HTTP host serving JMAP.
+pub type JmapHost = HttpHost<JmapContext>;
+
+/// What io-jmap's client trait reads off the host.
+pub struct JmapContext {
+    /// The `Authorization` header value every request carries.
+    pub http_auth: SecretString,
+    /// The session the methods address, once read.
+    pub session: Option<JmapSession>,
+}
+
+impl JmapClientMethods for JmapHost {
+    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, JmapClientError>
+    where
+        F: Future<Output = Result<T, E>>,
+        JmapClientError: From<E>,
+    {
+        let coroutine = pin!(coroutine);
+        Ok(self.pump(coroutine)?)
+    }
+
+    fn session(&self) -> Option<&JmapSession> {
+        self.context.session.as_ref()
+    }
+
+    fn set_session(&mut self, session: JmapSession) {
+        self.context.session = Some(session);
+    }
+
+    fn http_auth(&self) -> &SecretString {
+        &self.context.http_auth
+    }
+}
+
+impl JmapHost {
+    /// Reads the session at `url`, a base URL for `/.well-known/jmap`
+    /// discovery or a direct session endpoint, over a new host.
+    pub fn connect(url: &Url, http_auth: SecretString, tls: Tls, proxy: Proxy) -> Result<Self> {
+        let context = JmapContext {
+            http_auth,
+            session: None,
+        };
+
+        let mut host = Self::new(tls, proxy, context);
+        host.session_get(url)?;
+        Ok(host)
+    }
+}
+
 /// A live JMAP session and the mailbox index it caches.
 pub struct JmapClient {
-    inner: Inner,
+    inner: JmapHost,
     /// The `[jmap]` block the session was opened from.
     pub config: JmapConfig,
-    /// The `Authorization` value, resolved once with the session, so an
-    /// auxiliary connection spawns no credential command again.
-    http_auth: SecretString,
-    /// The connect options, the proxy password resolved once.
-    options: JmapClientStdConnectOptions,
-    /// The connection to an upload or download authority the API one
-    /// does not cover, kept for the next blob on that authority.
-    auxiliary: Option<(Url, Inner)>,
     /// The mailboxes [`Self::resolve_mailbox_id`] maps names and roles
     /// through, fetched once and cached for the client's lifetime.
     mailbox_index: Option<MailboxIndex>,
@@ -52,18 +103,13 @@ impl JmapClient {
     pub fn new(config: JmapConfig) -> Result<Self> {
         let mut resolver = SecretResolver::new();
         let http_auth = jmap_http_auth(config.auth.clone(), &mut resolver)?;
-        let opts = connect_options(&config, &mut resolver)?;
+        let (tls, proxy) = connect_options(&config, &mut resolver)?;
         let url = parse_server_url(&config.server)?;
-
-        let mut inner = Inner::connect(&url, http_auth.clone(), opts.clone())?;
-        inner.session_get(&url)?;
+        let inner = JmapHost::connect(&url, http_auth, tls, proxy)?;
 
         Ok(Self {
             inner,
             config,
-            http_auth,
-            options: opts,
-            auxiliary: None,
             mailbox_index: None,
         })
     }
@@ -103,59 +149,10 @@ impl JmapClient {
 
         Ok(self.mailbox_index.get_or_insert_default())
     }
-
-    /// Downloads a blob, whose URL may live on another authority.
-    ///
-    /// A foreign host goes through [`Self::auxiliary`]: the API socket would
-    /// reach the API server, which answers a redirect no download follows.
-    pub fn download_blob(&mut self, download_url: &Url) -> Result<Vec<u8>> {
-        let api_url = {
-            let session = self
-                .session()
-                .ok_or_else(|| anyhow!("JMAP session is missing"))?;
-            session.api_url.clone()
-        };
-
-        if same_authority(&api_url, download_url) {
-            return Ok(self.blob_download(download_url)?);
-        }
-
-        self.auxiliary(download_url, |client| client.blob_download(download_url))
-    }
-
-    /// Runs `request` over a kept connection to the authority of `url`,
-    /// opened with the session's credential.
-    ///
-    /// A request failing over a kept connection, which the server may have
-    /// closed since, is sent once more over a fresh one.
-    pub fn auxiliary<T>(
-        &mut self,
-        url: &Url,
-        mut request: impl FnMut(&mut Inner) -> Result<T, JmapClientStdError>,
-    ) -> Result<T> {
-        if let Some((authority, mut client)) = self.auxiliary.take()
-            && same_authority(&authority, url)
-            && let Ok(answer) = request(&mut client)
-        {
-            self.auxiliary = Some((authority, client));
-            return Ok(answer);
-        }
-
-        let mut client = Inner::connect(url, self.http_auth.clone(), self.options.clone())?;
-        let answer = request(&mut client)?;
-        self.auxiliary = Some((url.clone(), client));
-        Ok(answer)
-    }
-}
-
-/// Whether two URLs share host and effective port, i.e. a live
-/// connection to one can carry a request for the other.
-fn same_authority(a: &Url, b: &Url) -> bool {
-    a.host() == b.host() && a.port_or_known_default() == b.port_or_known_default()
 }
 
 impl Deref for JmapClient {
-    type Target = Inner;
+    type Target = JmapHost;
 
     fn deref(&self) -> &Self::Target {
         &self.inner
@@ -195,25 +192,19 @@ pub fn parse_server_url(server: &str) -> Result<Url> {
     parse_server(server, "https", &["http", "https"])
 }
 
-/// Builds the connect options of a `[jmap]` block, its proxy password
-/// going through `resolver`.
-pub fn connect_options(
-    config: &JmapConfig,
-    resolver: &mut SecretResolver,
-) -> Result<JmapClientStdConnectOptions> {
-    Ok(JmapClientStdConnectOptions {
-        tls: config.tls.clone().into_tls(config.alpn.clone())?,
-        proxy: ProxyConfig::resolve(config.proxy.clone(), resolver)?,
-    })
+/// The TLS and the proxy of a `[jmap]` block, its proxy password going
+/// through `resolver`.
+pub fn connect_options(config: &JmapConfig, resolver: &mut SecretResolver) -> Result<(Tls, Proxy)> {
+    let tls = config.tls.clone().into_tls(config.alpn.clone())?;
+    let proxy = ProxyConfig::resolve(config.proxy.clone(), resolver)?;
+    Ok((tls, proxy))
 }
 
 /// Converts a [`JmapAuthConfig`] into the pre-formatted HTTP
-/// `Authorization` header value [`JmapClientStd::connect`] expects.
+/// `Authorization` header value every request carries.
 ///
 /// The credential goes through `resolver`, so an account naming one
 /// command here and in another block spawns it once.
-///
-/// [`JmapClientStd::connect`]: io_jmap::client::JmapClientStd::connect
 pub fn jmap_http_auth(
     config: JmapAuthConfig,
     resolver: &mut SecretResolver,
@@ -281,6 +272,8 @@ mod tests {
             thread,
         };
 
+        use io_jmap::client::JmapClient as _;
+
         use crate::{config::jmap::JmapConfig, jmap::client::JmapClient};
 
         fn answer(listener: TcpListener, body: String, accepted: Arc<AtomicUsize>) {
@@ -333,7 +326,7 @@ mod tests {
         let mut client = JmapClient::new(config).unwrap();
         for blob in ["B1", "B2"] {
             let url = url::Url::parse(&format!("{blob_url}/download/A/{blob}")).unwrap();
-            assert_eq!(client.download_blob(&url).unwrap(), b"blob");
+            assert_eq!(client.blob_download(&url).unwrap(), b"blob");
         }
 
         let runs = std::fs::read_to_string(runs).unwrap();

@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::rfc8621::mailbox::set::JmapMailboxSetArgs;
+use io_jmap::{client::JmapClient as _, rfc8621::mailbox::set::JmapMailboxSetArgs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{

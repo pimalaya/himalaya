@@ -8,6 +8,7 @@ use std::fmt;
 use anyhow::{Context, Result};
 use clap::Parser;
 use io_msgraph::v1::{
+    client::MsgraphClient as _,
     page::MsgraphPage,
     query::to_query_pairs,
     rest::users::messages::{MsgraphMessage, MsgraphRecipient, list::MsgraphMessagesListParams},
@@ -220,7 +221,7 @@ pub(crate) fn raw_page(
     path: &str,
     params: &[(String, String)],
 ) -> Result<MsgraphPage<Value>> {
-    let user = user_path(&client.user_id)?;
+    let user = user_path(&client.context.user_id)?;
     let mut url = Url::parse(MSGRAPH_API_BASE)?.join(&format!("{user}/{path}"))?;
     if !params.is_empty() {
         url.query_pairs_mut().extend_pairs(params);
@@ -279,7 +280,6 @@ pub(crate) fn skip_of(link: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use io_msgraph::v1::client::MsgraphClientStd;
     use pimalaya_cli::{clap::args::PageTokenArg, printer::CapturePrinter};
     use serde_json::{Value, json};
 
@@ -320,8 +320,7 @@ mod tests {
             .iter()
             .map(|page| ok("application/json", &page.to_string()));
         let (script, requests) = Script::new(responses.collect());
-        let mut client =
-            MsgraphClient::over(MsgraphClientStd::new(script, "token", Default::default()));
+        let mut client = MsgraphClient::over(script);
 
         let command = MsgraphMessageListCommand {
             folder: None,

@@ -12,6 +12,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use io_jmap::{
+    client::JmapClient as _,
     rfc8620::{JMAP_CORE_CAPABILITY, request::JmapRequest},
     rfc8621::JMAP_MAIL_CAPABILITY,
 };

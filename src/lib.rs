@@ -10,9 +10,9 @@
 //! ## Place in the stack
 //!
 //! The top of the Pimalaya stack: no protocol or storage logic of its own,
-//! a thin shell over the blocking `*Std` clients of the io-* libraries. The
-//! library exists for himalaya-tui alone, which pins it by git revision: no
-//! semver promise beyond the CLI grammar and its `--json` output.
+//! a thin shell over the io-* libraries, IMAP, ManageSieve and the HTTP APIs
+//! on io-free hosts of its own. The library exists for himalaya-tui alone,
+//! pinned by git revision: no semver promise beyond the CLI and `--json`.
 //!
 //! ## Backends and plumbing
 //!
@@ -20,10 +20,10 @@
 //! io-smtp and io-managesieve, the local ones io-maildir, io-mbox and
 //! io-pimdir.
 //!
-//! The CLI plumbing, TOML loading and blocking stream runtime come from
-//! pimalaya-cli, pimalaya-config and pimalaya-stream. Every backend sits
-//! behind its own cargo feature, so a build ships only the protocols it
-//! needs.
+//! The CLI plumbing, TOML loading and network answers (`NetHost`) come
+//! from pimalaya-cli, pimalaya-config and pimalaya-stream. Every backend
+//! sits behind its own cargo feature, so a build ships only the protocols
+//! it needs.
 //!
 //! ## Command families
 //!
@@ -55,9 +55,9 @@
 //! ## Protocol-specific commands
 //!
 //! Each protocol module builds its client via a `build_<proto>_client`
-//! helper and a `<Proto>Client` wrapper that derefs onto the io-* `*Std`
-//! client, ignoring `--backend`. Subcommands are clap-derived structs
-//! with an `execute` method the module's command enum dispatches to.
+//! helper and a `<Proto>Client` wrapper that derefs onto its host or io-*
+//! client (the HTTP APIs share the `http` host), ignoring `--backend`.
+//! Subcommands are clap structs the module's command enum dispatches to.
 //!
 //! The imap command mirrors IMAP's flat command list, gmail and msgraph
 //! track their REST resource domains one-to-one, and the filesystem
@@ -106,6 +106,8 @@ pub mod crlf;
 pub mod error;
 #[cfg(feature = "gmail")]
 pub mod gmail;
+#[cfg(any(feature = "gmail", feature = "jmap", feature = "msgraph"))]
+pub mod http;
 #[cfg(all(test, any(feature = "gmail", feature = "jmap", feature = "msgraph")))]
 pub mod http_script;
 #[cfg(feature = "imap")]
@@ -121,6 +123,15 @@ pub mod mbox;
 pub mod mcp;
 #[cfg(feature = "msgraph")]
 pub mod msgraph;
+#[cfg(any(
+    feature = "imap",
+    feature = "smtp",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph",
+    feature = "sieve"
+))]
+pub mod net;
 #[cfg(any(feature = "gmail", feature = "msgraph"))]
 pub mod output;
 #[cfg(feature = "smtp")]

@@ -782,6 +782,7 @@ dependencies = [
  "idna_adapter",
  "io-free",
  "io-gmail",
+ "io-http",
  "io-imap",
  "io-jmap",
  "io-maildir",
@@ -954,16 +955,15 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#f814e730aacb8fab4d93e493f45e4feb49d1dd08"
+source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#d0ef73b72590e3ee1ba269677fecbddad3bb573a"
 
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd99f4990ab48e66b72baf82cf8eb3662b12281e24c6d87bbe90a9135fc6f552"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#ba66d9b62ba344e6b904732d68450de27c829ce4"
 dependencies = [
- "anyhow",
  "base64-codec",
+ "io-free",
  "io-http",
  "log",
  "pimalaya-stream",
@@ -977,12 +977,11 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80214cd8fd62f9ce721483416c1f4cf1b924c2a11f6fd9151f0d3dfa627856ed"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#54647cf22f7359fbfe755bec9d70a245b2e4c9ed"
 dependencies = [
- "anyhow",
  "base64-codec",
  "httparse",
+ "io-free",
  "log",
  "pimalaya-stream",
  "secrecy",
@@ -993,7 +992,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#3c806bff942589aa3ccf0a2c26367d3935cd73d6"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#d3c776d078f5b915d36d3cb036fe6ca0dcbb1cc7"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1013,10 +1012,9 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a884f979ba07c6cccdcba1b3a73e72f77dc6a3ec8ea8b23257983732f0b22b78"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#fc59ca8d3e9ca38b782ac6e940ad51db5590ea42"
 dependencies = [
- "anyhow",
+ "io-free",
  "io-http",
  "log",
  "pimalaya-stream",
@@ -1042,7 +1040,7 @@ dependencies = [
 [[package]]
 name = "io-managesieve"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#5969bb84a2624d04705232d63d8499f245fee7ae"
+source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#ff277f037d20168e0c44e596af43758b8c82bf0b"
 dependencies = [
  "base64",
  "io-free",
@@ -1073,29 +1071,28 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2969ed68c121c86ca07ef9ffbe7df384ef2ac4e7ec06f95b888eef2de4662e05"
+source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#c98e558cc69e4323770ce2596891e861c3b08006"
 dependencies = [
- "anyhow",
  "base64-codec",
+ "io-free",
  "io-http",
  "log",
  "pimalaya-stream",
  "schemars",
  "serde",
  "serde_json",
+ "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-oauth"
 version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d011668b36e4e6380b4cc24edc82e1c683712e3aa0e7368f61fec8ec47e360f"
+source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#118fb57b35c344cfef04fac85d52e4990b89f39a"
 dependencies = [
- "anyhow",
  "base64-codec",
  "getrandom 0.4.3",
+ "io-free",
  "io-http",
  "log",
  "pimalaya-stream",
@@ -1112,7 +1109,7 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim#8218bdd6880a3acacee604975dcfd6b5e3ee2e36"
+source = "git+https://github.com/pimalaya/io-pim#35a871ed9d56a3f735aef77948ed13cb73fc5075"
 dependencies = [
  "io-free",
  "log",
@@ -1173,7 +1170,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#d3e57c44f381b2149f9ec198ade89cbb13c04824"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#abf2568f8fda591cca7dd31dfff121c2619293a0"
 dependencies = [
  "base64-codec",
  "bounded-static",
@@ -1638,7 +1635,7 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#d23f936a1a469e7cfaadaa541ccc3b2ebf9abcbe"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#0d79cfe96d2f6c1ddc678a998d592d070c023ae1"
 dependencies = [
  "anyhow",
  "io-free",

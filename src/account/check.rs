@@ -246,15 +246,12 @@ fn connect_jmap(
     jmap_config: &crate::config::jmap::JmapConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    use io_jmap::client::JmapClientStd;
-
-    use crate::jmap::client::{connect_options, jmap_http_auth, parse_server_url};
+    use crate::jmap::client::{JmapHost, connect_options, jmap_http_auth, parse_server_url};
 
     let http_auth = jmap_http_auth(jmap_config.auth.clone(), resolver)?;
-    let opts = connect_options(jmap_config, resolver)?;
+    let (tls, proxy) = connect_options(jmap_config, resolver)?;
     let url = parse_server_url(&jmap_config.server)?;
-    let mut client = JmapClientStd::connect(&url, http_auth, opts)?;
-    client.session_get(&url)?;
+    let _ = JmapHost::connect(&url, http_auth, tls, proxy)?;
 
     Ok(())
 }
@@ -265,21 +262,21 @@ fn connect_gmail(
     gmail_config: &crate::config::gmail::GmailConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    use io_gmail::v1::client::{GmailClientStd, GmailClientStdConnectOptions};
-    use secrecy::ExposeSecret;
+    use io_gmail::v1::client::GmailClient;
 
-    use crate::{config::proxy::ProxyConfig, gmail::client::gmail_token};
+    use crate::{
+        config::proxy::ProxyConfig,
+        gmail::client::{GmailHost, gmail_token},
+    };
 
     let token = gmail_token(gmail_config.auth.clone(), resolver)?;
-    let options = GmailClientStdConnectOptions {
-        tls: gmail_config
-            .tls
-            .clone()
-            .into_tls(gmail_config.alpn.clone())?,
-        proxy: ProxyConfig::resolve(gmail_config.proxy.clone(), resolver)?,
-        user_id: gmail_config.user_id.clone(),
-    };
-    let mut client = GmailClientStd::connect(token.expose_secret(), options)?;
+    let tls = gmail_config
+        .tls
+        .clone()
+        .into_tls(gmail_config.alpn.clone())?;
+    let proxy = ProxyConfig::resolve(gmail_config.proxy.clone(), resolver)?;
+    let user_id = gmail_config.user_id.clone();
+    let mut client = GmailHost::connect(&token, user_id, tls, proxy);
     client.profile_get()?;
 
     Ok(())
@@ -291,21 +288,21 @@ fn connect_msgraph(
     msgraph_config: &crate::config::msgraph::MsgraphConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    use io_msgraph::v1::client::{MsgraphClientStd, MsgraphClientStdConnectOptions};
-    use secrecy::ExposeSecret;
+    use io_msgraph::v1::client::MsgraphClient;
 
-    use crate::{config::proxy::ProxyConfig, msgraph::client::msgraph_token};
+    use crate::{
+        config::proxy::ProxyConfig,
+        msgraph::client::{MsgraphHost, msgraph_token},
+    };
 
     let token = msgraph_token(msgraph_config.auth.clone(), resolver)?;
-    let options = MsgraphClientStdConnectOptions {
-        tls: msgraph_config
-            .tls
-            .clone()
-            .into_tls(msgraph_config.alpn.clone())?,
-        proxy: ProxyConfig::resolve(msgraph_config.proxy.clone(), resolver)?,
-        user_id: msgraph_config.user_id.clone(),
-    };
-    let mut client = MsgraphClientStd::connect(token.expose_secret(), options)?;
+    let tls = msgraph_config
+        .tls
+        .clone()
+        .into_tls(msgraph_config.alpn.clone())?;
+    let proxy = ProxyConfig::resolve(msgraph_config.proxy.clone(), resolver)?;
+    let user_id = msgraph_config.user_id.clone();
+    let mut client = MsgraphHost::connect(&token, user_id, tls, proxy);
     client.me()?;
 
     Ok(())
@@ -374,42 +371,7 @@ fn connect_smtp(
     smtp_config: &crate::config::smtp::SmtpConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    use std::net::Ipv4Addr;
-
-    use io_sasl::mechanism::Sasl;
-    use io_smtp::{
-        client::{SmtpClientStd, SmtpClientStdConnectOptions},
-        rfc5321::SmtpEhloDomain,
-        session::SmtpSessionOpenOptions,
-    };
-
-    use crate::config::proxy::ProxyConfig;
-
-    let domain: SmtpEhloDomain<'static> = Ipv4Addr::new(127, 0, 0, 1).into();
-    let server = crate::smtp::client::parse_smtp_server(&smtp_config.server)?;
-    let sasl: Option<Sasl> = smtp_config
-        .sasl
-        .clone()
-        .map(|cfg| {
-            let host = server.host_str().unwrap_or_default();
-            let port = server
-                .port()
-                .unwrap_or(SmtpClientStd::default_port(server.scheme()));
-            cfg.try_into_sasl(host, port, resolver)
-        })
-        .transpose()?;
-    let opts = SmtpClientStdConnectOptions {
-        tls: smtp_config.tls.clone().into_tls(Vec::new())?,
-        proxy: ProxyConfig::resolve(smtp_config.proxy.clone(), resolver)?,
-        sasl,
-        session: SmtpSessionOpenOptions {
-            starttls: smtp_config.starttls,
-            alpn: smtp_config.alpn.clone(),
-            ..Default::default()
-        },
-    };
-    let _client = SmtpClientStd::connect(&server, domain, opts)?;
-
+    let _client = crate::smtp::client::SmtpClient::new(smtp_config.clone(), resolver)?;
     Ok(())
 }
 

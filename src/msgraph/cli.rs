@@ -67,7 +67,6 @@ impl MsgraphCommand {
 
 #[cfg(test)]
 mod tests {
-    use io_msgraph::v1::client::MsgraphClientStd;
     use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
     use serde_json::json;
 
@@ -85,8 +84,7 @@ mod tests {
             "error": {"code": "ErrorAccessDenied", "message": "Access is denied."}
         });
         let (script, _) = Script::new(vec![refused(403, &body.to_string())]);
-        let mut client =
-            MsgraphClient::over(MsgraphClientStd::new(script, "token", Default::default()));
+        let mut client = MsgraphClient::over(script);
         let mut printer = CapturePrinter::default();
 
         let command = MsgraphCommand::Request(MsgraphRequestCommand {

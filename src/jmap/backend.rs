@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, TimeDelta};
 use io_jmap::{
+    client::JmapClient as _,
     rfc8620::{filter::JmapFilter, get::JmapUnparsed},
     rfc8621::{
         JMAP_MAIL_CAPABILITY,
@@ -341,7 +342,7 @@ impl JmapClient {
         let url = Url::parse(&url_str)
             .map_err(|_| anyhow!("Resolved JMAP download URL is invalid: {url_str}"))?;
 
-        let raw = self.download_blob(&url)?;
+        let raw = self.blob_download(&url)?;
 
         if seen {
             let seen = Flag::from_iana(IanaFlag::Seen);
@@ -1565,7 +1566,6 @@ mod tests {
                 total,
                 position: 0,
                 query_state: String::new(),
-                keep_alive: true,
             };
             query_follows(&output, page, size)
         };
@@ -1605,7 +1605,6 @@ mod tests {
                 })
                 .collect(),
             not_destroyed: BTreeMap::new(),
-            keep_alive: true,
         }
     }
 
@@ -1617,7 +1616,6 @@ mod tests {
                 CREATED.to_string(),
                 serde_json::from_value(not_created).unwrap(),
             )]),
-            keep_alive: true,
         }
     }
 

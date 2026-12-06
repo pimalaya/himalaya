@@ -13,14 +13,14 @@ repository = "https://github.com/pimalaya/himalaya"
 
 [features]
 default = ["rustls-ring", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir", "mbox", "sieve", "pimdir", "vendored"]
-native-tls = ["pimalaya-stream/native-tls", "io-jmap?/native-tls", "io-gmail?/native-tls", "io-msgraph?/native-tls"]
-rustls-aws = ["pimalaya-stream/rustls-aws", "io-jmap?/rustls-aws", "io-gmail?/rustls-aws", "io-msgraph?/rustls-aws"]
-rustls-ring = ["pimalaya-stream/rustls-ring", "io-jmap?/rustls-ring", "io-gmail?/rustls-ring", "io-msgraph?/rustls-ring"]
+native-tls = ["pimalaya-stream/native-tls"]
+rustls-aws = ["pimalaya-stream/rustls-aws"]
+rustls-ring = ["pimalaya-stream/rustls-ring"]
 imap = ["dep:io-imap", "dep:io-free", "dep:mime-rs", "io-imap/std", "io-imap/scram", "pimalaya-stream/net"]
 smtp = ["dep:io-smtp", "dep:io-free", "dep:io-pim", "dep:mime-rs", "io-smtp/std", "io-smtp/scram", "io-smtp/pim", "io-imap?/pim", "pimalaya-stream/net", "pimalaya-stream/process"]
-jmap = ["dep:io-jmap", "dep:mime-rs", "io-jmap/std", "io-jmap/schemars"]
-gmail = ["dep:io-gmail", "dep:mime-rs", "io-gmail/std", "io-gmail/schemars"]
-msgraph = ["dep:io-msgraph", "dep:mime-rs", "io-msgraph/std", "io-msgraph/schemars"]
+jmap = ["dep:io-jmap", "dep:io-free", "dep:io-http", "dep:mime-rs", "io-jmap/std", "io-jmap/schemars", "pimalaya-stream/net"]
+gmail = ["dep:io-gmail", "dep:io-free", "dep:io-http", "dep:mime-rs", "io-gmail/std", "io-gmail/schemars", "pimalaya-stream/net"]
+msgraph = ["dep:io-msgraph", "dep:io-free", "dep:io-http", "dep:mime-rs", "io-msgraph/std", "io-msgraph/schemars", "pimalaya-stream/net"]
 maildir = ["dep:io-maildir", "dep:mime-rs", "io-maildir/client", "io-pimdir/mail"]
 mbox = ["dep:io-mbox", "dep:mime-rs", "dep:sha2", "io-mbox/client", "io-mbox/serde", "io-pimdir/mail"]
 sieve = ["dep:io-managesieve", "dep:io-free", "io-managesieve/std", "io-managesieve/scram", "pimalaya-stream/net"]
@@ -37,7 +37,7 @@ panic = "abort"
 pimalaya-cli = { version = "0.8.1", default-features = false, features = ["build"] }
 
 [dev-dependencies]
-io-oauth = { version = "0.8", default-features = false, features = ["std", "jwt-bearer", "rustls-ring"] }
+io-oauth = { version = "0.8", default-features = false, features = ["std", "jwt-bearer"] }
 io-pimdir = { version = "1.0.0", default-features = false, features = ["indexer", "search"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tempfile = { version = "3", default-features = false }
@@ -55,6 +55,7 @@ humansize = { version = "2", default-features = false }
 idna_adapter = { version = "=1.0.0", default-features = false }
 io-free = { version = "0.1", default-features = false, optional = true }
 io-gmail = { version = "0.10", default-features = false, optional = true }
+io-http = { version = "0.9", default-features = false, features = ["client"], optional = true }
 io-imap = { version = "0.12.0", default-features = false, optional = true }
 io-jmap = { version = "0.11.1", default-features = false, optional = true }
 io-maildir = { version = "0.5", default-features = false, optional = true }
@@ -84,8 +85,13 @@ url = { version = "2.5", default-features = false }
 
 [patch.crates-io]
 io-free = { git = "https://github.com/pimalaya/io-free", branch = "coroutine-v2" }
+io-gmail = { git = "https://github.com/pimalaya/io-gmail", branch = "coroutine-v2" }
+io-http = { git = "https://github.com/pimalaya/io-http", branch = "coroutine-v2" }
 io-imap = { git = "https://github.com/pimalaya/io-imap", branch = "coroutine-v2" }
+io-jmap = { git = "https://github.com/pimalaya/io-jmap", branch = "coroutine-v2" }
 io-managesieve = { git = "https://github.com/pimalaya/io-managesieve", branch = "coroutine-v2" }
+io-msgraph = { git = "https://github.com/pimalaya/io-msgraph", branch = "coroutine-v2" }
+io-oauth = { git = "https://github.com/pimalaya/io-oauth", branch = "coroutine-v2" }
 io-pim.git = "https://github.com/pimalaya/io-pim"
 io-smtp = { git = "https://github.com/pimalaya/io-smtp", branch = "coroutine-v2" }
 pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "coroutine-v2" }

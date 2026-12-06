@@ -4,6 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_gmail::v1::client::GmailClient as _;
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};

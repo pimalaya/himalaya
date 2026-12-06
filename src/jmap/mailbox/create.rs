@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use io_jmap::rfc8621::mailbox::set::{JmapMailboxCreate, JmapMailboxSetArgs};
+use io_jmap::{
+    client::JmapClient as _,
+    rfc8621::mailbox::set::{JmapMailboxCreate, JmapMailboxSetArgs},
+};
 use pimalaya_cli::printer::Printer;
 
 use crate::{

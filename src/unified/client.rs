@@ -17,6 +17,10 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow, bail};
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use io_imap::rfc3501::append::ImapMessageAppendError;
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use io_pim::mail::send::PimMailSendOutput;
 use pimalaya_config::secret::SecretResolver;
 
 #[cfg(feature = "gmail")]
@@ -52,10 +56,6 @@ use crate::{
 };
 #[cfg(feature = "smtp")]
 use crate::{config::smtp::SmtpConfig, pim::PimHost};
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use io_imap::rfc3501::append::ImapMessageAppendError;
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use io_pim::mail::send::PimMailSendOutput;
 
 /// What a send did with the copy it was asked to file.
 #[cfg_attr(not(any(feature = "gmail", feature = "pimdir")), allow(dead_code))]
@@ -792,9 +792,9 @@ impl EmailClient {
     /// Sends `raw` through SMTP and adds its copy to `mailbox` on the
     /// storage's IMAP session, the send running on its host.
     ///
-    /// [`Self::add_message`]'s checks come first, a failing one sending the
-    /// message without a copy; a copy without UID is looked up by its
-    /// `Message-ID`, a refused one explained, as the adapter does.
+    /// [`Self::add_message`]'s checks come first, a failing one sending
+    /// without a copy; a copy without UID is looked up by its `Message-ID`
+    /// (still filed if that fails), a refused one explained.
     #[cfg(all(feature = "smtp", feature = "imap"))]
     fn send_and_file_over_imap(
         &mut self,
@@ -830,11 +830,16 @@ impl EmailClient {
 
         Ok(match sent {
             PimMailSendOutput::Filed(Some(uid)) => SentCopy::Filed(Some(uid)),
-            PimMailSendOutput::Sent | PimMailSendOutput::Filed(None) => {
-                match client.appended_uid(&target, &raw) {
-                    Ok(uid) => SentCopy::Filed(uid),
-                    Err(err) => SentCopy::Unfiled(err.context(context())),
+            PimMailSendOutput::Filed(None) => match client.appended_uid(&target, &raw) {
+                Ok(uid) => SentCopy::Filed(uid),
+                Err(err) => {
+                    log::debug!("copy filed, its UID lookup failed: {err:#}");
+                    SentCopy::Filed(None)
                 }
+            },
+            PimMailSendOutput::Sent => {
+                let err = anyhow!("The send filed no copy");
+                SentCopy::Unfiled(err.context(context()))
             }
             PimMailSendOutput::Unfiled(err) => {
                 let append = err

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
+use io_msgraph::v1::client::MsgraphClient as _;
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};

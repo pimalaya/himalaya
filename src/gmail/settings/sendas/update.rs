@@ -5,9 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::send_as::{
-    GmailSendAs, patch::GmailSendAsPatch, update::GmailSendAsUpdate,
-};
+use io_gmail::v1::{client::GmailClient as _, rest::settings::send_as::GmailSendAs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -49,11 +47,9 @@ impl GmailSettingsSendAsUpdateCommand {
         };
 
         if self.patch {
-            let c = GmailSendAsPatch::new(&client.auth, &client.user_id, &self.email, &send_as)?;
-            client.run(c)?;
+            client.send_as_patch(&self.email, &send_as)?;
         } else {
-            let c = GmailSendAsUpdate::new(&client.auth, &client.user_id, &self.email, &send_as)?;
-            client.run(c)?;
+            client.send_as_update(&self.email, &send_as)?;
         }
 
         printer.out(IdReceipt {

@@ -5,8 +5,11 @@
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_jmap::rfc8621::vacation_response::{
-    JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate,
+use io_jmap::{
+    client::JmapClient as _,
+    rfc8621::vacation_response::{
+        JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate,
+    },
 };
 use pimalaya_cli::printer::Printer;
 

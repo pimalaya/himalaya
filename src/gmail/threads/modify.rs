@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::threads::modify::GmailThreadModify;
+use io_gmail::v1::client::GmailClient as _;
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -27,17 +27,7 @@ pub struct GmailThreadModifyCommand {
 impl GmailThreadModifyCommand {
     /// Applies the label changes to every message of the thread.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let out = {
-            let c = GmailThreadModify::new(
-                &client.auth,
-                &client.user_id,
-                &self.id,
-                &self.add,
-                &self.remove,
-            )?;
-            client.run(c)?
-        };
-        let thread = out.response;
+        let thread = client.thread_modify(&self.id, &self.add, &self.remove)?;
 
         printer.out(IdReceipt {
             id: thread.id,

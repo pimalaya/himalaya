@@ -6,6 +6,7 @@
 use anyhow::Result;
 use clap::{ArgGroup, Parser, ValueEnum};
 use io_msgraph::v1::{
+    client::MsgraphClient as _,
     field::MsgraphField,
     rest::users::messages::{MsgraphImportance, MsgraphMessage},
 };

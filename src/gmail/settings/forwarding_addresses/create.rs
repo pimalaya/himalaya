@@ -5,8 +5,8 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::forwarding_addresses::{
-    GmailForwardingAddress, create::GmailForwardingAddressCreate,
+use io_gmail::v1::{
+    client::GmailClient as _, rest::settings::forwarding_addresses::GmailForwardingAddress,
 };
 use pimalaya_cli::printer::Printer;
 
@@ -29,11 +29,7 @@ impl GmailSettingsForwardingAddressCreateCommand {
             verification_status: None,
         };
 
-        let out = {
-            let c = GmailForwardingAddressCreate::new(&client.auth, &client.user_id, &address)?;
-            client.run(c)?
-        };
-        let created = out.response;
+        let created = client.forwarding_address_create(&address)?;
 
         printer.out(IdReceipt {
             id: created.forwarding_email,

@@ -155,6 +155,9 @@ fn imap_session(stream: TcpStream, uidplus: bool, all: &Received, index: usize) 
             ["UID", "SEARCH", ..] if text.contains("<hi@example.org>") => {
                 format!("* SEARCH {UID}\r\n{tag} OK done\r\n")
             }
+            ["UID", "SEARCH", ..] if text.contains("<unsearchable@example.org>") => {
+                format!("{tag} NO search failed\r\n")
+            }
             ["UID", "SEARCH", ..] => format!("* SEARCH\r\n{tag} OK done\r\n"),
             ["LOGOUT", ..] => {
                 let _ = out.write_all(format!("* BYE bye\r\n{tag} OK done\r\n").as_bytes());
@@ -270,6 +273,25 @@ fn a_copy_without_appenduid_is_found_by_its_message_id() {
     let search = received[0].iter().any(|line| line.contains(" UID SEARCH "));
     assert!(search, "{received:?}");
     assert_eq!(received.len(), 1, "{received:?}");
+}
+
+/// A copy filed without `APPENDUID` whose `Message-ID` search then fails
+/// is still saved, under no id: the copy is in the mailbox, and calling it
+/// unsaved would have a retry file it twice.
+#[test]
+fn a_filed_copy_whose_uid_lookup_fails_is_saved_without_an_id() {
+    let dir = TempDir::new().unwrap();
+    let (config, received) = account(dir.path(), false);
+    let message = MESSAGE.replace("<hi@example.org>", "<unsearchable@example.org>");
+
+    let output = run(&config, &["message", "send", "--save", "Sent", &message]);
+    let (json, code) = single(&output);
+
+    assert_eq!(code, Some(0), "{json}");
+    assert_eq!(json["sent"], true, "{json}");
+    assert_eq!(json["saved"], true, "{json}");
+    assert_eq!(json["id"], Value::Null, "{json}");
+    assert_eq!(appends(&received).len(), 1, "{:?}", appends(&received));
 }
 
 /// A copy the server refuses for want of its mailbox is an item error

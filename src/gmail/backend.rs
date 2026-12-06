@@ -11,15 +11,14 @@ use std::{collections::BTreeSet, thread, time::Duration};
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 use io_gmail::v1::{
-    batch::{GmailBatch, GmailBatchRequest, GmailBatchResponse, GmailBatchResponseError},
-    client::GmailClientStdError,
+    batch::{GmailBatchRequest, GmailBatchResponse, GmailBatchResponseError},
+    client::{GmailClient as _, GmailClientError},
     rest::{
         labels::GmailLabel,
         messages::{
             GmailInternalDateSource, GmailMessage, GmailMessageFormat, decode_raw, encode_raw,
-            insert::GmailMessageInsert, list::GmailMessagesListParams,
+            list::GmailMessagesListParams,
         },
-        settings::{get_vacation::GmailVacationGet, update_vacation::GmailVacationUpdate},
     },
     send::GmailApiError,
 };
@@ -83,7 +82,7 @@ impl GmailClient {
     /// Lists every Gmail label as a mailbox, counted by one `labels.get`
     /// each; a label whose count Gmail refuses is listed without, beside.
     pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
-        let labels = self.labels_list()?.response.labels;
+        let labels = self.labels_list()?.labels;
 
         if !with_counts {
             let mailboxes: Vec<Mailbox> = labels.into_iter().map(mailbox_from).collect();
@@ -94,8 +93,8 @@ impl GmailClient {
         let mut errors = Vec::new();
         for label in labels {
             match self.label_get(&label.id) {
-                Ok(full) => mailboxes.push(mailbox_from(full.response)),
-                Err(GmailClientStdError::Send(err)) if err.api().is_some() => {
+                Ok(full) => mailboxes.push(mailbox_from(full)),
+                Err(GmailClientError::Send(err)) if err.api().is_some() => {
                     let err = anyhow!(err).context("Cannot count the messages of the label");
                     let mut error = ItemError::new(Some(&label.id), &err);
                     error.code = Some(ErrorCode::MailboxUnreadable);
@@ -188,7 +187,7 @@ impl GmailClient {
                 page_token,
                 include_spam_trash,
             };
-            let response = self.messages_list(&params)?.response;
+            let response = self.messages_list(&params)?;
             let ids = response.messages.into_iter().map(|m| m.id).collect();
             Ok((ids, response.next_page_token))
         })?;
@@ -239,7 +238,9 @@ impl GmailClient {
         let requests = ids
             .iter()
             .enumerate()
-            .map(|(i, id)| GmailBatchRequest::message_modify(i, &self.user_id, id, add, remove))
+            .map(|(i, id)| {
+                GmailBatchRequest::message_modify(i, &self.context.user_id, id, add, remove)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         self.write_each(ids, &requests)
@@ -275,22 +276,21 @@ impl GmailClient {
         let requests = ids
             .iter()
             .enumerate()
-            .map(|(i, id)| GmailBatchRequest::message_get(i, &self.user_id, id, format, &[]))
+            .map(|(i, id)| {
+                GmailBatchRequest::message_get(i, &self.context.user_id, id, format, &[])
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         self.batch_each(&requests)
     }
 
-    /// Sends `requests` through [`GmailBatch`], as [`batch_all`] splits
-    /// and retries them.
+    /// Sends `requests` through Gmail's batch endpoint, as [`batch_all`]
+    /// splits and retries them.
     fn batch_each<T: DeserializeOwned>(
         &mut self,
         requests: &[GmailBatchRequest],
     ) -> Result<Vec<Result<T, GmailBatchResponseError>>> {
-        batch_all(requests, |batch| {
-            let coroutine = GmailBatch::<T>::new(&self.auth, batch)?;
-            Ok(self.run(coroutine)?.response)
-        })
+        batch_all(requests, |batch| Ok(self.batch(batch)?))
     }
 
     /// Fetches one message's raw RFC 5322 bytes (format=RAW) with the flags
@@ -305,8 +305,8 @@ impl GmailClient {
         seen: bool,
     ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
         let message = match self.message_get(id, GmailMessageFormat::Raw, &[]) {
-            Ok(output) => output.response,
-            Err(GmailClientStdError::Send(err)) if err.api().is_some_and(is_unknown_id) => {
+            Ok(message) => message,
+            Err(GmailClientError::Send(err)) if err.api().is_some_and(is_unknown_id) => {
                 return Err(unknown_message(id, err));
             }
             Err(err) => return Err(err.into()),
@@ -350,15 +350,9 @@ impl GmailClient {
             label_ids,
             ..Default::default()
         };
-        let coroutine = GmailMessageInsert::new(
-            &self.auth,
-            &self.user_id,
-            &message,
-            Some(GmailInternalDateSource::DateHeader),
-            false,
-        )?;
+        let source = Some(GmailInternalDateSource::DateHeader);
 
-        Ok(self.run(coroutine)?.response.id)
+        Ok(self.message_insert(&message, source, false)?.id)
     }
 
     /// Copies the ids carrying the `from` label into `to` by adding its
@@ -399,7 +393,7 @@ impl GmailClient {
             .value
             .iter()
             .enumerate()
-            .map(|(i, id)| GmailBatchRequest::message_delete(i, &self.user_id, id))
+            .map(|(i, id)| GmailBatchRequest::message_delete(i, &self.context.user_id, id))
             .collect::<Result<Vec<_>, _>>()?;
 
         let deleted = self.write_each(&found.value, &requests)?;
@@ -417,7 +411,7 @@ impl GmailClient {
 
         let name = match parent {
             Some(parent) => {
-                let parent = self.label_get(parent)?.response.name;
+                let parent = self.label_get(parent)?.name;
                 child_path(&parent, '/', name)
             }
             None => name.to_string(),
@@ -429,7 +423,7 @@ impl GmailClient {
         };
 
         let label = match self.label_create(&label) {
-            Ok(created) => created.response,
+            Ok(created) => created,
             Err(err) if names_existing_label(&err) => {
                 return Err(existing_mailbox(&label.name, err));
             }
@@ -447,9 +441,9 @@ impl GmailClient {
     pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
         validate_level(name, '/')?;
 
-        let current = self.label_get(mailbox)?.response.name;
+        let current = self.label_get(mailbox)?.name;
         let renamed = renamed_path(&current, '/', name);
-        let labels = self.labels_list()?.response.labels;
+        let labels = self.labels_list()?.labels;
 
         let mut renames = vec![(mailbox.to_string(), renamed.clone())];
         renames.extend(sublabel_renames(&labels, &current, &renamed));
@@ -477,8 +471,7 @@ impl GmailClient {
 
     /// Reads the auto-reply (`settings.getVacation`), its window in UTC.
     pub fn get_vacation(&mut self) -> Result<Vacation> {
-        let get = GmailVacationGet::new(&self.auth, &self.user_id)?;
-        let settings = self.run(get)?.response;
+        let settings = self.vacation_get()?;
 
         Ok(Vacation {
             enabled: settings.enable_auto_reply,
@@ -493,8 +486,7 @@ impl GmailClient {
     /// Changes what `patch` names of the auto-reply and returns it; read
     /// first since `settings.updateVacation` replaces the whole settings.
     pub fn set_vacation(&mut self, patch: VacationPatch) -> Result<Vacation> {
-        let get = GmailVacationGet::new(&self.auth, &self.user_id)?;
-        let mut settings = self.run(get)?.response;
+        let mut settings = self.vacation_get()?;
 
         if let Some(enabled) = patch.enabled {
             settings.enable_auto_reply = enabled;
@@ -517,8 +509,7 @@ impl GmailClient {
             settings.response_body_html = html;
         }
 
-        let update = GmailVacationUpdate::new(&self.auth, &self.user_id, settings)?;
-        self.run(update)?;
+        self.vacation_update(settings)?;
 
         self.get_vacation()
     }
@@ -531,7 +522,7 @@ impl GmailClient {
             raw: Some(encode_raw(&raw)),
             ..Default::default()
         };
-        Ok(self.message_send(&message)?.response.id)
+        Ok(self.message_send(&message)?.id)
     }
 
     /// Files the sent message `id` under the `mailbox` label with `flags`,
@@ -564,7 +555,7 @@ impl GmailClient {
                 ..Default::default()
             };
 
-            let messages = self.messages_list(&params)?.response.messages;
+            let messages = self.messages_list(&params)?.messages;
             if let Some(thread_id) = messages.into_iter().find_map(|m| m.thread_id) {
                 return Ok(Some(thread_id));
             }
@@ -650,8 +641,8 @@ fn is_unknown_id(err: &GmailApiError) -> bool {
 
 /// Whether Gmail refused a label creation as naming a label it holds:
 /// `409 Label name exists or conflicts`.
-fn names_existing_label(err: &GmailClientStdError) -> bool {
-    matches!(err, GmailClientStdError::Send(err) if err.api().is_some_and(|api| api.status == 409))
+fn names_existing_label(err: &GmailClientError) -> bool {
+    matches!(err, GmailClientError::Send(err) if err.api().is_some_and(|api| api.status == 409))
 }
 
 /// Sends `requests` at most [`BATCH_SIZE`] to a batch, retrying a throttled
@@ -1254,7 +1245,7 @@ mod tests {
 mod script_tests {
     use std::sync::{Arc, Mutex};
 
-    use io_gmail::v1::{client::GmailClientStd, rest::messages::encode_raw};
+    use io_gmail::v1::rest::messages::encode_raw;
     use serde_json::{Value, json};
 
     use crate::{
@@ -1298,8 +1289,7 @@ mod script_tests {
 
     fn gmail(responses: Vec<Vec<u8>>) -> (GmailClient, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
-        let inner = GmailClientStd::new(script, "token", Default::default());
-        (GmailClient::over(inner), requests)
+        (GmailClient::over(script), requests)
     }
 
     /// Two messages two a page: Gmail answers a next token after that full

@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::rest::users::mail_folders::MsgraphMailFolder;
+use io_msgraph::v1::{client::MsgraphClient as _, rest::users::mail_folders::MsgraphMailFolder};
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};

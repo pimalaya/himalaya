@@ -4,7 +4,10 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::messages::{GmailMessage, encode_raw};
+use io_gmail::v1::{
+    client::GmailClient as _,
+    rest::messages::{GmailMessage, encode_raw},
+};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt, unified::message::arg::MessageArg};
@@ -24,7 +27,7 @@ impl GmailMessageSendCommand {
             raw: Some(encode_raw(&raw)),
             ..Default::default()
         };
-        let id = client.message_send(&message)?.response;
+        let id = client.message_send(&message)?;
         printer.out(IdReceipt {
             id: id.id,
             done: "Gmail message successfully sent",

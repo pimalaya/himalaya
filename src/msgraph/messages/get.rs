@@ -7,7 +7,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::rest::users::messages::MsgraphMessage;
+use io_msgraph::v1::{client::MsgraphClient as _, rest::users::messages::MsgraphMessage};
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;

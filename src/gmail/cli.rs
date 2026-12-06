@@ -86,7 +86,6 @@ impl GmailCommand {
 
 #[cfg(test)]
 mod tests {
-    use io_gmail::v1::client::GmailClientStd;
     use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
     use serde_json::json;
 
@@ -109,8 +108,7 @@ mod tests {
             }
         });
         let (script, _) = Script::new(vec![refused(404, &body.to_string())]);
-        let mut client =
-            GmailClient::over(GmailClientStd::new(script, "token", Default::default()));
+        let mut client = GmailClient::over(script);
         let mut printer = CapturePrinter::default();
 
         let command = GmailCommand::Request(GmailRequestCommand {

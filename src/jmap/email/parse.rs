@@ -6,6 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_jmap::client::JmapClient as _;
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;

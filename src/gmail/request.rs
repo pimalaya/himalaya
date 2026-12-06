@@ -6,7 +6,10 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use io_gmail::v1::send::{GMAIL_API_BASE as BASE, GmailSend};
+use io_gmail::v1::{
+    client::{GmailClient as _, IO},
+    send::{GMAIL_API_BASE as BASE, gmail_request, gmail_request_json, gmail_send},
+};
 use pimalaya_cli::printer::Printer;
 use serde_json::Value;
 
@@ -45,21 +48,17 @@ impl GmailRequestCommand {
     /// Sends the request and prints the raw response.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
         let url = api_url(BASE, &self.path)?;
-        let auth = client.auth.clone();
+        let auth = &client.context.auth;
         let body = || parse_body(self.body.as_deref());
 
-        let send: GmailSend<Value> = match self.method.to_ascii_uppercase().as_str() {
-            "GET" => GmailSend::get(&auth, url)?,
-            "DELETE" => GmailSend::delete(&auth, url)?,
-            "POST" => GmailSend::post_json(&auth, url, &body()?)?,
-            "PUT" => GmailSend::put_json(&auth, url, &body()?)?,
-            "PATCH" => GmailSend::patch_json(&auth, url, &body()?)?,
+        let request = match self.method.to_ascii_uppercase().as_str() {
+            method @ ("GET" | "DELETE") => gmail_request(auth, method, url)?,
+            method @ ("POST" | "PUT" | "PATCH") => gmail_request_json(auth, method, url, &body()?)?,
             other => bail!("Unsupported method `{other}` (use get/post/put/patch/delete)"),
         };
 
-        printer.out(RawJsonOutput {
-            response: client.run(send)?.response,
-        })
+        let response: Value = client.run(gmail_send(IO, request))?;
+        printer.out(RawJsonOutput { response })
     }
 }
 

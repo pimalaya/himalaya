@@ -1,68 +1,98 @@
 //! # HTTP script
 //!
-//! A server answering each request with the next scripted response, for
-//! the tests driving the HTTP clients of the Gmail, Graph and JMAP backends
-//! without a network.
+//! A network answering each request with the next scripted response, for
+//! the tests running the Gmail, Graph and JMAP backends through
+//! Himalaya's HTTP host and io-http's real layer, without a network.
 
 use std::{
     collections::VecDeque,
-    io::{Cursor, Read, Result, Write},
     sync::{Arc, Mutex},
 };
 
-/// A stream answering each request with the next scripted response,
-/// keeping the requests it reads.
+use io_free::{
+    buffer::HostBuffers,
+    net::{Handle, Net, NetOutput, NetYield},
+    pump::Answer,
+};
+
+/// A network answering each request with the next scripted response,
+/// keeping the requests written to it.
 pub struct Script {
     responses: VecDeque<Vec<u8>>,
-    response: Cursor<Vec<u8>>,
+    response: VecDeque<u8>,
     requests: Arc<Mutex<Vec<String>>>,
     answered: bool,
+    connects: u32,
 }
 
 impl Script {
-    /// A stream answering `responses` in order, beside the requests it
-    /// reads, one string each.
+    /// A network answering `responses` in order, beside the requests
+    /// written to it, one string each.
     pub fn new(responses: Vec<Vec<u8>>) -> (Self, Arc<Mutex<Vec<String>>>) {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let script = Self {
             responses: responses.into(),
-            response: Cursor::default(),
+            response: VecDeque::new(),
             requests: requests.clone(),
             answered: true,
+            connects: 0,
         };
 
         (script, requests)
     }
-}
 
-impl Read for Script {
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-        if !self.answered {
-            let response = self.responses.pop_front().unwrap_or_default();
-            self.response = Cursor::new(response);
-            self.answered = true;
+    /// Answers one network request: a connection opens, a write is kept.
+    ///
+    /// A read takes what is left of the response to the last request, the
+    /// end of the stream once none is.
+    pub fn answer<B: HostBuffers>(&mut self, ask: NetYield, mut answer: Answer<'_, Net, B>) {
+        match ask {
+            NetYield::Connect(_) => {
+                let handle = Handle(self.connects);
+                self.connects += 1;
+                answer.reply(NetOutput::Connect(Ok(handle)));
+            }
+            NetYield::TlsUpgrade(_) => answer.reply(NetOutput::TlsUpgrade(Ok(()))),
+            NetYield::Write((_, bytes)) => {
+                let mut requests = self.requests.lock().unwrap();
+
+                if self.answered {
+                    requests.push(String::new());
+                    self.answered = false;
+                }
+
+                let request = requests.last_mut().unwrap();
+                request.push_str(&String::from_utf8_lossy(&bytes));
+                answer.reply(NetOutput::Write(Ok(())));
+            }
+            NetYield::Close(handle) => {
+                answer.buffers().remove(handle);
+                answer.reply(NetOutput::Close(Ok(())));
+            }
+            NetYield::Read((handle, _)) => {
+                if !self.answered {
+                    let response = self.responses.pop_front().unwrap_or_default();
+                    self.response = response.into();
+                    self.answered = true;
+                }
+
+                loop {
+                    let spare = answer.spare(handle).expect("read buffer full");
+                    let n = spare.len().min(self.response.len());
+
+                    for (byte, read) in spare.iter_mut().zip(self.response.drain(..n)) {
+                        *byte = read;
+                    }
+
+                    if self.response.is_empty() {
+                        answer.filled(handle, n);
+                        break;
+                    }
+
+                    answer.buffers().filled(handle, n);
+                }
+            }
         }
-
-        self.response.read(buf)
-    }
-}
-
-impl Write for Script {
-    fn write(&mut self, buf: &[u8]) -> Result<usize> {
-        let mut requests = self.requests.lock().unwrap();
-
-        if self.answered {
-            requests.push(String::new());
-            self.answered = false;
-        }
-
-        let request = requests.last_mut().unwrap();
-        request.push_str(&String::from_utf8_lossy(buf));
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> Result<()> {
-        Ok(())
     }
 }
 

@@ -132,7 +132,6 @@ impl fmt::Display for GmailMessageListOutput {
 
 #[cfg(test)]
 mod tests {
-    use io_gmail::v1::client::GmailClientStd;
     use pimalaya_cli::printer::CapturePrinter;
     use serde_json::json;
 
@@ -148,7 +147,6 @@ mod tests {
     fn a_page_prints_as_gmail_sent_it() {
         let list = |page: serde_json::Value| {
             let (script, _) = Script::new(vec![ok("application/json", &page.to_string())]);
-            let inner = GmailClientStd::new(script, "token", Default::default());
             let command = GmailMessagesListCommand {
                 query: None,
                 labels: Vec::new(),
@@ -157,7 +155,7 @@ mod tests {
                 include_spam_trash: false,
             };
             let mut printer = CapturePrinter::default();
-            let mut client = GmailClient::over(inner);
+            let mut client = GmailClient::over(script);
             command
                 .execute(&mut printer, &mut Account::default(), &mut client)
                 .unwrap();

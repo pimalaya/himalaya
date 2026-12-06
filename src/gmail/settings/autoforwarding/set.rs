@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::get_auto_forwarding::GmailAutoForwardingGet;
+use io_gmail::v1::client::GmailClient as _;
 use pimalaya_cli::printer::Printer;
 
 use crate::gmail::{
@@ -39,10 +39,7 @@ pub struct GmailSettingsAutoForwardingSetCommand {
 impl GmailSettingsAutoForwardingSetCommand {
     /// Applies the auto-forwarding settings.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let mut settings = {
-            let c = GmailAutoForwardingGet::new(&client.auth, &client.user_id)?;
-            client.run(c)?.response
-        };
+        let mut settings = client.auto_forwarding_get()?;
 
         if let Some(enabled) = enabled_flag(self.enable, self.disable) {
             settings.enabled = enabled;

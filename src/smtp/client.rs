@@ -1,7 +1,7 @@
 //! # SMTP client
 //!
-//! The wrapper around io-smtp's blocking client every SMTP-specific
-//! subcommand receives.
+//! The wrapper around Himalaya's SMTP host every SMTP-specific subcommand
+//! receives, and `account check` opens.
 //!
 //! Sending is stateless once authenticated, so unlike a storage backend
 //! these commands need no account context: the merged [`Account`] comes
@@ -16,9 +16,8 @@ use std::{
 use anyhow::{Result, anyhow};
 use io_sasl::mechanism::Sasl;
 use io_smtp::{
-    client::{SmtpClientStd as Inner, SmtpClientStdConnectOptions},
     rfc5321::SmtpEhloDomain,
-    session::SmtpSessionOpenOptions,
+    session::{SmtpSessionOpenOptions, default_port},
 };
 use pimalaya_config::secret::SecretResolver;
 use url::Url;
@@ -27,11 +26,12 @@ use crate::{
     account::context::Account,
     config::{AccountConfig, Config, proxy::ProxyConfig, smtp::SmtpConfig},
     server::parse_server,
+    smtp::host::SmtpHost,
 };
 
-/// SMTP client wrapping the inner stream for sending messages.
+/// SMTP client over Himalaya's own host, for sending messages.
 pub struct SmtpClient {
-    inner: Inner,
+    inner: SmtpHost,
     /// The capability lines of the last EHLO, keyword first.
     pub capabilities: Vec<Cow<'static, str>>,
 }
@@ -52,24 +52,18 @@ impl SmtpClient {
                 let host = server
                     .host_str()
                     .ok_or_else(|| anyhow!("Cannot derive host from SMTP server `{server}`"))?;
-                let port = server
-                    .port()
-                    .unwrap_or(Inner::default_port(server.scheme()));
+                let port = server.port().unwrap_or(default_port(server.scheme()));
                 Some(cfg.try_into_sasl(host, port, resolver)?)
             }
             None => None,
         };
-        let opts = SmtpClientStdConnectOptions {
-            tls,
-            proxy: ProxyConfig::resolve(config.proxy, resolver)?,
-            sasl,
-            session: SmtpSessionOpenOptions {
-                starttls: config.starttls,
-                alpn: config.alpn,
-                ..Default::default()
-            },
+        let proxy = ProxyConfig::resolve(config.proxy, resolver)?;
+        let session = SmtpSessionOpenOptions {
+            starttls: config.starttls,
+            alpn: config.alpn,
+            ..Default::default()
         };
-        let (inner, capabilities) = Inner::connect(&server, domain, opts)?;
+        let (inner, capabilities) = SmtpHost::connect(&server, domain, tls, proxy, sasl, session)?;
         Ok(Self {
             inner,
             capabilities,
@@ -87,7 +81,7 @@ pub fn parse_smtp_server(server: &str) -> Result<Url> {
 }
 
 impl Deref for SmtpClient {
-    type Target = Inner;
+    type Target = SmtpHost;
 
     fn deref(&self) -> &Self::Target {
         &self.inner

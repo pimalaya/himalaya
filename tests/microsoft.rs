@@ -134,10 +134,10 @@ mod credentialed {
     };
 
     use io_oauth::{
-        client::Oauth20ClientStd,
+        client::{Oauth20Client, Oauth20ClientStd},
         rfc6749::client_credentials::Oauth20ClientCredentialsRequestParams,
     };
-    use pimalaya_stream::tls::Tls;
+    use pimalaya_stream::{net::NetHost, proxy::Proxy, tls::Tls};
     use secrecy::{ExposeSecret, SecretString};
     use tempfile::TempDir;
 
@@ -162,9 +162,8 @@ mod credentialed {
         ]);
         let endpoint = format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token");
 
-        let tls = Tls::default();
-        let mut client = Oauth20ClientStd::connect(endpoint.parse().unwrap(), &tls, client_id)
-            .unwrap_or_else(|err| panic!("cannot reach {endpoint}: {err}"));
+        let host = NetHost::new(Tls::default(), Proxy::default());
+        let mut client = Oauth20ClientStd::new(host, endpoint.parse().unwrap(), client_id);
         client.client_secret = Some(SecretString::from(secret));
 
         let params = Oauth20ClientCredentialsRequestParams {

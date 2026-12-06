@@ -16,16 +16,13 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, FixedOffset};
 use io_msgraph::v1::{
-    client::MsgraphClientStdError,
+    client::{IO, MsgraphClient as _, MsgraphClientError},
     field::MsgraphField,
     page::MsgraphPage,
     rest::{
         batch::{MsgraphBatchRequest, MsgraphBatchResponse},
         users::{
-            mail_folders::{
-                MsgraphMailFolder,
-                list::{MsgraphMailFoldersListParams, MsgraphMailFoldersListResponse},
-            },
+            mail_folders::{MsgraphMailFolder, list::MsgraphMailFoldersListParams},
             messages::{
                 MsgraphFlagStatus, MsgraphFollowupFlag, MsgraphImportance, MsgraphMessage,
                 MsgraphRecipient,
@@ -33,7 +30,7 @@ use io_msgraph::v1::{
             },
         },
     },
-    send::{MsgraphSend, MsgraphSendError, path_segment, user_path},
+    send::{MsgraphRequest, MsgraphSendError, msgraph_send, path_segment, user_path},
 };
 use pimalaya_cli::sanitize;
 use serde_json::{Value, json};
@@ -98,7 +95,7 @@ impl MsgraphClient {
         self.list_folders_under(None, "", None, &mut folders)?;
 
         let requests = match with_counts {
-            true => count_requests(&self.user_id, &folders)?,
+            true => count_requests(&self.context.user_id, &folders)?,
             false => Vec::new(),
         };
         let responses = match requests.is_empty() {
@@ -166,15 +163,15 @@ impl MsgraphClient {
                 return Ok(());
             };
             let url = Url::parse(&next).context("Cannot parse the folder paging link")?;
-            let coroutine = MsgraphSend::<MsgraphMailFoldersListResponse>::get(&self.auth, url);
-            page = self.run(coroutine)?.response;
+            let request = MsgraphRequest::get(&self.context.auth, url);
+            page = self.run(msgraph_send(IO, request))?.response;
         }
     }
 
     /// Resolves the well-known folder names to ids, Graph v1.0 listing
     /// folders without them; a name the mailbox lacks is skipped.
     fn folder_roles(&mut self) -> Result<Vec<(String, MailboxRole)>> {
-        let user = user_path(&self.user_id)?;
+        let user = user_path(&self.context.user_id)?;
         let requests: Vec<_> = WELL_KNOWN_FOLDERS
             .iter()
             .map(|(name, _)| MsgraphBatchRequest {
@@ -241,7 +238,7 @@ impl MsgraphClient {
         mailbox: &str,
         ids: &[&'a str],
     ) -> Result<Outcome<Vec<&'a str>>> {
-        let user = user_path(&self.user_id)?;
+        let user = user_path(&self.context.user_id)?;
         let mut unique: Vec<&str> = Vec::with_capacity(ids.len());
         let mut requests = Vec::with_capacity(ids.len());
         let mut errors = Vec::new();
@@ -283,7 +280,7 @@ impl MsgraphClient {
         ids: &[&str],
         request: impl Fn(String) -> MsgraphBatchRequest,
     ) -> Result<Outcome<usize>> {
-        let user = user_path(&self.user_id)?;
+        let user = user_path(&self.context.user_id)?;
         let mut requests = Vec::with_capacity(ids.len());
 
         for (index, id) in ids.iter().enumerate() {
@@ -441,8 +438,8 @@ impl MsgraphClient {
     /// Follows one message paging link.
     fn messages_next_page(&mut self, link: &str) -> Result<MsgraphMessagesListResponse> {
         let url = Url::parse(link).context("Cannot parse the message paging link")?;
-        let coroutine = MsgraphSend::<MsgraphMessagesListResponse>::get(&self.auth, url);
-        Ok(self.run(coroutine)?.response)
+        let request = MsgraphRequest::get(&self.context.auth, url);
+        Ok(self.run(msgraph_send(IO, request))?.response)
     }
 
     /// Applies `flags` to the ids the folder `mailbox` holds, one PATCH
@@ -659,9 +656,9 @@ pub(super) fn well_known_name(role: &MailboxRole) -> Option<&'static str> {
 
 /// The failure of a request reading the message `id`: `message-not-found`
 /// when Graph knows no such message, Graph's answer kept in `sources`.
-fn read_error(id: &str, err: MsgraphClientStdError) -> anyhow::Error {
+fn read_error(id: &str, err: MsgraphClientError) -> anyhow::Error {
     match err {
-        MsgraphClientStdError::Send(err)
+        MsgraphClientError::Send(err)
             if err
                 .api()
                 .is_some_and(|api| names_no_message(api.status, &api.code)) =>
@@ -674,10 +671,10 @@ fn read_error(id: &str, err: MsgraphClientStdError) -> anyhow::Error {
 
 /// Whether Graph refused a folder creation as naming a folder it holds:
 /// `409 ErrorFolderExists`.
-fn names_existing_folder(err: &MsgraphClientStdError) -> bool {
+fn names_existing_folder(err: &MsgraphClientError) -> bool {
     matches!(
         err,
-        MsgraphClientStdError::Send(err)
+        MsgraphClientError::Send(err)
             if err.api().is_some_and(|api| api.status == 409 && api.code == "ErrorFolderExists")
     )
 }
@@ -1296,7 +1293,6 @@ mod tests {
 mod count_tests {
     use std::sync::{Arc, Mutex};
 
-    use io_msgraph::v1::client::MsgraphClientStd;
     use serde_json::{Value, json};
 
     use crate::{
@@ -1312,9 +1308,8 @@ mod count_tests {
             .iter()
             .map(|body| ok("application/json", &body.to_string()));
         let (script, requests) = Script::new(responses.collect());
-        let inner = MsgraphClientStd::new(script, "token", Default::default());
 
-        (MsgraphClient::over(inner), requests)
+        (MsgraphClient::over(script), requests)
     }
 
     /// The `$batch` answer of the well-known folder lookups, two batches
@@ -1504,7 +1499,6 @@ mod page_tests {
 mod read_tests {
     use std::sync::{Arc, Mutex};
 
-    use io_msgraph::v1::client::MsgraphClientStd;
     use serde_json::{Value, json};
 
     use crate::{
@@ -1520,8 +1514,7 @@ mod read_tests {
     /// the requests it reads.
     fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
-        let inner = MsgraphClientStd::new(script, "token", Default::default());
-        (MsgraphClient::over(inner), requests)
+        (MsgraphClient::over(script), requests)
     }
 
     /// A 200 carrying `body` as JSON.

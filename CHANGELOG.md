@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Changed every network backend (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) to wait one minute at most for a read, the connect, the TLS handshake and each write, each socket operation its own budget, as the specification asks.
+
+  JMAP reads waited 5 s, Gmail and Microsoft Graph reads 30 s, and the connects and TLS handshakes as long as the system let them. A connect slower than a minute now fails; a silent SMTP server fails `message send`, `smtp send`, `smtp raw` and `account check` after a minute, as a silent IMAP server does.
+
+- Changed JMAP to send each request to the origin the session names for it (`apiUrl`, `uploadUrl`, `downloadUrl`, RFC 8620 section 2), keeping one connection per origin, where it sent every request but a blob download to the configured server's host. A server naming a host Himalaya cannot reach (a container's own name) now fails with a network error.
+- Changed Gmail and Microsoft Graph to connect at their first request rather than when their client is built, so in a REPL or MCP session an offline account fails its first command instead of the session's start.
+- Changed the network failures of JMAP, Gmail and Microsoft Graph to read through io-http's error chain (`HTTP send failed: connect: Network request failed`, the system error among the sources), which `account check` repeats.
+- Changed `message send --save` on an IMAP account to file the copy on the storage's own IMAP session through io-pim, opening no second IMAP connection.
+- Changed the `rustls-ring`, `rustls-aws` and `native-tls` features to enable pimalaya-stream's alone, the io-* crates declaring no TLS feature any more.
+- Changed `account check` to open its SMTP session as `smtp send` does, so over a `unix://` socket it negotiates no SASL.
+
+### Fixed
+
+- Fixed `message send --save` reporting a copy unsaved (`saved: false`, exit 3) when the IMAP server filed it without `APPENDUID` and the search for its `Message-ID` then failed: the copy is saved under no id, so a retry no longer files it twice.
+
 ## [3.0.0] - 2026-11-26
 
 Himalaya 3 is a low-level CLI over a unified mail API: the same commands on every backend, the protocol-specific ones beside them, plain text for a glance and `--json` for scripts, frontends and AI agents. Daily-mail comfort (tables, colours, relative dates, rich composition) moves to frontends such as himalaya-tui and to mml, and the offline side to the pimdir store Neverest syncs, which Himalaya reads and queues its writes into.

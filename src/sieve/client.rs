@@ -9,7 +9,7 @@
 use std::ops::{Deref, DerefMut};
 
 use anyhow::{Result, anyhow};
-use io_managesieve::{session::ManagesieveSessionOpenOptions, session::default_port};
+use io_managesieve::session::{ManagesieveSessionOpenOptions, default_port};
 use io_sasl::mechanism::Sasl;
 use pimalaya_config::secret::SecretResolver;
 use url::Url;

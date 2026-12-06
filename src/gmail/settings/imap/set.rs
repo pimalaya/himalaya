@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::get_imap::GmailImapGet;
+use io_gmail::v1::client::GmailClient as _;
 use pimalaya_cli::printer::Printer;
 
 use crate::gmail::{
@@ -41,10 +41,7 @@ pub struct GmailSettingsImapSetCommand {
 impl GmailSettingsImapSetCommand {
     /// Applies the IMAP settings.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let mut settings = {
-            let c = GmailImapGet::new(&client.auth, &client.user_id)?;
-            client.run(c)?.response
-        };
+        let mut settings = client.imap_get()?;
 
         if let Some(enabled) = enabled_flag(self.enable, self.disable) {
             settings.enabled = enabled;

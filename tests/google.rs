@@ -115,13 +115,13 @@ mod credentialed {
     use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
     use io_oauth::{
-        client::Oauth20ClientStd,
+        client::{Oauth20Client, Oauth20ClientStd},
         rfc7523::{
             assertion::{Oauth20JwtBearerClaims, Oauth20JwtBearerKey},
             auth_grant::Oauth20JwtBearerGrantRequestParams,
         },
     };
-    use pimalaya_stream::tls::Tls;
+    use pimalaya_stream::{net::NetHost, proxy::Proxy, tls::Tls};
     use secrecy::ExposeSecret;
     use serde_json::Value;
     use tempfile::TempDir;
@@ -164,9 +164,8 @@ mod credentialed {
             let signer = Oauth20JwtBearerKey::from_pkcs8_pem(pem)
                 .unwrap_or_else(|_| panic!("{KEY_VAR} holds no PKCS#8 key"));
 
-            let tls = Tls::default();
-            let client = Oauth20ClientStd::connect(endpoint.parse().unwrap(), &tls, email);
-            let mut client = client.unwrap_or_else(|err| panic!("cannot reach {endpoint}: {err}"));
+            let host = NetHost::new(Tls::default(), Proxy::default());
+            let mut client = Oauth20ClientStd::new(host, endpoint.parse().unwrap(), email);
 
             let subject = subject();
             let claims = Oauth20JwtBearerClaims {

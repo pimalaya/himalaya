@@ -6,7 +6,10 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use io_msgraph::v1::send::{MSGRAPH_API_BASE as BASE, MsgraphSend};
+use io_msgraph::v1::{
+    client::{IO, MsgraphClient as _},
+    send::{MSGRAPH_API_BASE as BASE, MsgraphRequest, msgraph_send},
+};
 use pimalaya_cli::printer::Printer;
 use serde_json::Value;
 
@@ -44,20 +47,19 @@ impl MsgraphRequestCommand {
     /// Sends the request and prints the raw response.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         let url = api_url(BASE, &self.path)?;
-        let auth = client.auth.clone();
+        let auth = &client.context.auth;
         let body = || parse_body(self.body.as_deref());
 
-        let send: MsgraphSend<Value> = match self.method.to_ascii_uppercase().as_str() {
-            "GET" => MsgraphSend::get(&auth, url),
-            "DELETE" => MsgraphSend::delete(&auth, url),
-            "POST" => MsgraphSend::post_json(&auth, url, &body()?)?,
-            "PATCH" => MsgraphSend::patch_json(&auth, url, &body()?)?,
+        let request = match self.method.to_ascii_uppercase().as_str() {
+            "GET" => MsgraphRequest::get(auth, url),
+            "DELETE" => MsgraphRequest::delete(auth, url),
+            "POST" => MsgraphRequest::post_json(auth, url, &body()?)?,
+            "PATCH" => MsgraphRequest::patch_json(auth, url, &body()?)?,
             other => bail!("Unsupported method `{other}` (use get/post/patch/delete)"),
         };
 
-        printer.out(RawJsonOutput {
-            response: client.run(send)?.response,
-        })
+        let response: Value = client.run(msgraph_send(IO, request))?.response;
+        printer.out(RawJsonOutput { response })
     }
 }
 

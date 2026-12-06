@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::labels::GmailLabel;
+use io_gmail::v1::{client::GmailClient as _, rest::labels::GmailLabel};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -41,7 +41,6 @@ impl GmailLabelUpdateCommand {
 
 #[cfg(test)]
 mod tests {
-    use io_gmail::v1::client::GmailClientStd;
     use pimalaya_cli::printer::CapturePrinter;
 
     use crate::{
@@ -55,8 +54,7 @@ mod tests {
     fn a_rename_patches_the_name_alone() {
         let label = r#"{"id":"Label_1","name":"Renamed","type":"user"}"#;
         let (script, requests) = Script::new(vec![ok("application/json", label)]);
-        let mut client =
-            GmailClient::over(GmailClientStd::new(script, "token", Default::default()));
+        let mut client = GmailClient::over(script);
         let mut printer = CapturePrinter::default();
 
         let command = GmailLabelUpdateCommand {

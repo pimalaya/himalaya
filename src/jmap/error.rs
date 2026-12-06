@@ -8,7 +8,7 @@ use std::fmt;
 
 use anyhow::Error;
 use io_jmap::{
-    client::JmapClientStdError,
+    client::JmapClientError,
     rfc8620::{
         blob_download::JmapBlobDownloadError,
         blob_upload::JmapBlobUploadError,
@@ -155,11 +155,11 @@ pub(crate) fn refusal(cause: &(dyn std::error::Error + 'static)) -> Option<Refus
 fn unwrapped<'a>(
     cause: &'a (dyn std::error::Error + 'static),
 ) -> &'a (dyn std::error::Error + 'static) {
-    match cause.downcast_ref::<JmapClientStdError>() {
-        Some(JmapClientStdError::Send(err)) => err,
-        Some(JmapClientStdError::SessionGet(err)) => err,
-        Some(JmapClientStdError::BlobUpload(err)) => err,
-        Some(JmapClientStdError::BlobDownload(err)) => err,
+    match cause.downcast_ref::<JmapClientError>() {
+        Some(JmapClientError::Send(err)) => err,
+        Some(JmapClientError::SessionGet(err)) => err,
+        Some(JmapClientError::BlobUpload(err)) => err,
+        Some(JmapClientError::BlobDownload(err)) => err,
         _ => cause,
     }
 }
@@ -505,17 +505,17 @@ mod tests {
             error::code(&Error::from(err).context("Cannot read the message"))
         };
 
-        let throttled = JmapEmailGetError::Send(JmapSendError::HttpStatus(429));
+        let throttled = JmapEmailGetError::Get(JmapGetError::Send(JmapSendError::HttpStatus(429)));
         assert_eq!(code(throttled), Some(ErrorCode::RateLimited));
 
-        let denied = JmapEmailGetError::Send(JmapSendError::HttpStatus(403));
+        let denied = JmapEmailGetError::Get(JmapGetError::Send(JmapSendError::HttpStatus(403)));
         assert_eq!(code(denied), Some(ErrorCode::PermissionDenied));
 
         let forbidden = JmapMethodError::Forbidden { description: None };
         let forbidden = JmapEmailGetError::Get(JmapGetError::Method(forbidden));
         assert_eq!(code(forbidden), Some(ErrorCode::PermissionDenied));
 
-        let failed = JmapEmailGetError::Send(JmapSendError::HttpStatus(500));
+        let failed = JmapEmailGetError::Get(JmapGetError::Send(JmapSendError::HttpStatus(500)));
         assert_eq!(code(failed), None);
     }
 

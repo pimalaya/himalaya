@@ -14,8 +14,6 @@ use std::marker::PhantomData;
 use std::{error::Error, fmt, future::Future, io, net::Ipv4Addr, pin::pin, sync::Arc};
 
 use anyhow::Result;
-#[cfg(feature = "imap")]
-use io_free::net::{NetRead, NetYield};
 use io_free::{
     buffer::ReadBuffers,
     net::NetProfile,
@@ -58,6 +56,7 @@ use pimalaya_stream::{net::NetHost, process::ProcessHost, proxy::Proxy, tls::Tls
 use crate::imap::host::ImapHost;
 use crate::{
     config::{proxy::ProxyConfig, sasl::SaslConfig, smtp::SmtpConfig},
+    net::NET_TIMEOUT,
     smtp::{backend::recipient_refused, client::parse_smtp_server},
     unified::email::submission::SubmissionEnvelope,
 };
@@ -124,10 +123,16 @@ enum PimNet<'h> {
 impl<'r> PimHost<'r> {
     /// Builds the host of an account sending through `smtp` on sockets of
     /// its own, its TLS and proxy taken from that block.
+    ///
+    /// A read asking no deadline, the connect, the TLS handshake and each
+    /// write wait [`NET_TIMEOUT`] at most.
     pub fn new(smtp: SmtpConfig, resolver: &'r mut SecretResolver) -> Result<Self> {
         let mut net = NetHost::new(Tls::default(), Proxy::None);
         let (tls, proxy) = smtp_network(&smtp, resolver)?;
         net.set_profile(SMTP_PROFILE, tls, proxy);
+        net.set_read_timeout(Some(NET_TIMEOUT));
+        net.set_connect_timeout(Some(NET_TIMEOUT));
+        net.set_write_timeout(Some(NET_TIMEOUT));
 
         let net = PimNet::Own {
             net,
@@ -143,6 +148,9 @@ impl<'r> PimHost<'r> {
 
     /// Builds the host of an account sending through `smtp` on the host
     /// of its IMAP session, which files the copy.
+    ///
+    /// The SMTP reads, connect, TLS handshake and writes then wait the
+    /// session's [`NET_TIMEOUT`] at most (see [`ImapHost::connect`]).
     #[cfg(feature = "imap")]
     pub fn with_imap(
         smtp: SmtpConfig,
@@ -308,23 +316,20 @@ impl<'r> PimHost<'r> {
         }
     }
 
-    /// Runs `coroutine`, answering each of its requests.
-    ///
-    /// On an IMAP session's host, a read of the session asking no deadline
-    /// waits the session's own, as its commands do.
+    /// Runs `coroutine`, answering each of its requests, a read asking no
+    /// deadline waiting the host's.
     fn run<F: Future>(&mut self, coroutine: F) -> F::Output {
         let coroutine = pin!(coroutine);
         let process = &mut self.process;
 
         #[cfg(feature = "imap")]
-        let (net, buffers, tags, session) = match &mut self.net {
-            PimNet::Own { net, buffers, tags } => (net, buffers, tags, None),
+        let (net, buffers, tags) = match &mut self.net {
+            PimNet::Own { net, buffers, tags } => (net, buffers, tags),
             PimNet::Imap(imap) => {
-                let session = (imap.handle(), imap.read_timeout);
                 let ImapHost {
                     net, buffers, tags, ..
                 } = &mut **imap;
-                (net, buffers, tags, Some(session))
+                (net, buffers, tags)
             }
         };
         #[cfg(not(feature = "imap"))]
@@ -338,22 +343,6 @@ impl<'r> PimHost<'r> {
                     request: ask,
                     answer,
                 } => match ask {
-                    #[cfg(feature = "imap")]
-                    HimalayaPimYield::Net(NetYield::Read((handle, None)))
-                        if session.is_some_and(|(session, _)| session == handle) =>
-                    {
-                        let mut answer = answer;
-                        let timeout = session.and_then(|(_, timeout)| timeout);
-                        let read = match answer.spare(handle) {
-                            Ok(spare) => net.read(handle, spare, timeout),
-                            Err(err) => Err(err.into()),
-                        };
-
-                        match read {
-                            Ok(n) => answer.filled(handle, n),
-                            Err(err) => answer.fail::<NetRead>(err),
-                        }
-                    }
                     HimalayaPimYield::Net(ask) => net.answer(ask, answer),
                     HimalayaPimYield::Exec(command) => {
                         answer.reply(HimalayaPimOutput::Exec(process.exec(command)));

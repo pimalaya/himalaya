@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::send_as::{GmailSendAs, create::GmailSendAsCreate};
+use io_gmail::v1::{client::GmailClient as _, rest::settings::send_as::GmailSendAs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -42,11 +42,7 @@ impl GmailSettingsSendAsCreateCommand {
             ..Default::default()
         };
 
-        let out = {
-            let c = GmailSendAsCreate::new(&client.auth, &client.user_id, &send_as)?;
-            client.run(c)?
-        };
-        let created = out.response;
+        let created = client.send_as_create(&send_as)?;
 
         printer.out(IdReceipt {
             id: created.send_as_email,

@@ -18,7 +18,7 @@ use io_free::{
     pump::{Pump, PumpState},
 };
 use io_imap::{
-    client::{IMAP_READ_TIMEOUT, ImapClient, ImapClientError},
+    client::{ImapClient, ImapClientError},
     coroutine::{Imap, ImapOutput, ImapYield},
     send::IMAP_MAX_MESSAGE_LEN,
     session::{ImapSessionOpenOptions, ImapSessionTransport, imap_session_open},
@@ -27,6 +27,8 @@ use io_imap::{
 use io_sasl::mechanism::Sasl;
 use pimalaya_stream::{net::NetHost, proxy::Proxy, tls::Tls};
 use url::Url;
+
+use crate::net::NET_TIMEOUT;
 
 /// The size the read buffer starts at, in octets.
 const READ_BUFFER_SIZE: usize = 16 * 1024;
@@ -40,7 +42,6 @@ pub struct ImapHost {
     pub(crate) net: NetHost,
     pub(crate) buffers: ReadBuffers,
     pub(crate) tags: TagGenerator,
-    pub(crate) read_timeout: Option<Duration>,
     #[cfg(feature = "smtp")]
     pub(crate) transport: ImapSessionTransport,
     handle: Handle,
@@ -51,26 +52,43 @@ impl ImapHost {
     /// beside the capabilities the session ended on.
     ///
     /// The session asks the ALPN protocols of `tls` when it names none of
-    /// its own. A read waits [`IMAP_READ_TIMEOUT`] at most when the
-    /// command asked no deadline.
+    /// its own. A read asking no deadline, the connect, the TLS handshake
+    /// and each write wait [`NET_TIMEOUT`] at most.
     pub fn connect(
         server: &Url,
         tls: Tls,
         proxy: Proxy,
         sasl: Option<Sasl>,
+        session: ImapSessionOpenOptions,
+    ) -> Result<(Self, Vec<Capability<'static>>), ImapClientError> {
+        let timeout = Some(NET_TIMEOUT);
+        Self::connect_with(server, tls, proxy, sasl, session, timeout)
+    }
+
+    /// Connects as [`ImapHost::connect`] does, every read, connect,
+    /// handshake and write waiting `read_timeout` at most.
+    fn connect_with(
+        server: &Url,
+        tls: Tls,
+        proxy: Proxy,
+        sasl: Option<Sasl>,
         mut session: ImapSessionOpenOptions,
+        read_timeout: Option<Duration>,
     ) -> Result<(Self, Vec<Capability<'static>>), ImapClientError> {
         if session.alpn.is_empty() {
             session.alpn = tls.rustls.alpn.clone();
         }
 
         let transport = ImapSessionTransport::from_url(server)?;
+        let mut net = NetHost::new(tls, proxy);
+        net.set_read_timeout(read_timeout);
+        net.set_connect_timeout(read_timeout);
+        net.set_write_timeout(read_timeout);
 
         let mut host = Self {
-            net: NetHost::new(tls, proxy),
+            net,
             buffers: ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT),
             tags: TagGenerator::new(),
-            read_timeout: Some(IMAP_READ_TIMEOUT),
             #[cfg(feature = "smtp")]
             transport: transport.clone(),
             handle: Handle(0),
@@ -113,7 +131,6 @@ impl ImapClient for ImapHost {
                         }
                     }
                     ImapYield::Read((handle, timeout)) => {
-                        let timeout = timeout.or(self.read_timeout);
                         let read = match answer.spare(handle) {
                             Ok(spare) => self.net.read(handle, spare, timeout),
                             Err(err) => Err(err.into()),
@@ -138,5 +155,166 @@ impl ImapClient for ImapHost {
 
     fn handle(&self) -> Handle {
         self.handle
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        error::Error,
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::Duration,
+    };
+
+    use io_free::net::NetError;
+    use io_imap::{
+        client::{ImapClient, ImapClientError},
+        rfc3501::append::{ImapMessageAppendError, ImapMessageAppendOptions},
+        send::ImapSendError,
+        session::{ImapSessionOpenError, ImapSessionOpenOptions},
+        types::mailbox::Mailbox,
+    };
+    use pimalaya_stream::{proxy::Proxy, tls::Tls};
+    use url::Url;
+
+    use crate::imap::host::ImapHost;
+
+    /// The read timeout the deadline tests give the host.
+    const DEADLINE: Duration = Duration::from_millis(200);
+
+    /// Connects to `server` without authenticating, every read, connect,
+    /// handshake and write waiting [`DEADLINE`] at most.
+    fn connect(server: &str) -> Result<ImapHost, ImapClientError> {
+        let server = Url::parse(server).unwrap();
+        let session = ImapSessionOpenOptions::default();
+        let opened = ImapHost::connect_with(
+            &server,
+            Tls::default(),
+            Proxy::None,
+            None,
+            session,
+            Some(DEADLINE),
+        );
+
+        opened.map(|(host, _)| host)
+    }
+
+    /// A server accepting the connection and never answering the
+    /// ClientHello fails the connect once the read timeout passed.
+    #[test]
+    fn a_silent_tls_peer_fails_the_connect_at_the_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_secs(5));
+        });
+
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let server = format!("imaps://127.0.0.1:{port}");
+            let _ = tx.send(connect(&server).map(|_| ()));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(2));
+        let err = res.expect("connect still blocked 2 s after a 200 ms deadline");
+        let err = err.unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ImapClientError::SessionOpen(ImapSessionOpenError::Net(NetError::TimedOut))
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A server accepting the connection and never greeting fails the
+    /// greeting's read once the read timeout passed.
+    #[test]
+    fn a_silent_peer_fails_the_read_at_the_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_secs(5));
+        });
+
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let server = format!("imap://127.0.0.1:{port}");
+            let _ = tx.send(connect(&server).map(|_| ()));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(2));
+        let err = res.expect("greeting still read 2 s after a 200 ms deadline");
+        let err = err.unwrap_err();
+
+        assert!(timed_out(&err), "{err:?}");
+    }
+
+    /// Whether `err` or one of its sources is a deadline passed.
+    fn timed_out(err: &(dyn Error + 'static)) -> bool {
+        let mut source = Some(err);
+
+        while let Some(err) = source {
+            if matches!(err.downcast_ref(), Some(NetError::TimedOut)) {
+                return true;
+            }
+
+            source = err.source();
+        }
+
+        false
+    }
+
+    /// A server that stops reading fails a large APPEND once the read
+    /// timeout passed.
+    #[test]
+    fn a_peer_not_reading_fails_a_write_at_the_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n")
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream).read_line(&mut line).unwrap();
+            stream.write_all(b"+ go\r\n").unwrap();
+            thread::sleep(Duration::from_secs(5));
+        });
+
+        let mut host = connect(&format!("imap://127.0.0.1:{port}")).unwrap();
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let mailbox = Mailbox::try_from("INBOX").unwrap();
+            let message = vec![b'x'; 64 << 20];
+            let opts = ImapMessageAppendOptions::default();
+            let _ = tx.send(host.append(mailbox, &message, opts).map(|_| ()));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(2));
+        let err = res.expect("APPEND still writing 2 s after a 200 ms deadline");
+        let err = err.unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ImapClientError::MessageAppend(ImapMessageAppendError::Send(ImapSendError::Net(
+                    NetError::TimedOut
+                )))
+            ),
+            "{err:?}"
+        );
     }
 }

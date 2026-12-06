@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use io_gmail::v1::rest::messages::{attachments::get::GmailAttachmentGet, decode_raw};
+use io_gmail::v1::{client::GmailClient as _, rest::messages::decode_raw};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, output::write_bytes_or_save};
@@ -30,12 +30,7 @@ pub struct GmailAttachmentGetCommand {
 impl GmailAttachmentGetCommand {
     /// Fetches the attachment and writes or prints its bytes.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let out = {
-            let c =
-                GmailAttachmentGet::new(&client.auth, &client.user_id, &self.message_id, &self.id)?;
-            client.run(c)?
-        };
-        let body = out.response;
+        let body = client.attachment_get(&self.message_id, &self.id)?;
 
         let data = body
             .data

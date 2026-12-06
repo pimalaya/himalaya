@@ -1,8 +1,9 @@
 //! # Microsoft Graph client
 //!
-//! The wrapper around io-msgraph's blocking client every Graph-specific
-//! subcommand receives, plus the credential helper the unified client and
-//! the account checker take.
+//! The wrapper around Himalaya's HTTP host every Graph-specific subcommand
+//! receives, plus the credential helper the unified client and the account
+//! checker take. The host implements io-msgraph's [`MsgraphClientMethods`]
+//! over the credential and the mailbox owner of its [`MsgraphContext`].
 //!
 //! The unified API covers the operations every mail backend names, where
 //! the `msgraph` command reaches for the Graph mail surface through this
@@ -10,15 +11,21 @@
 
 use std::{
     collections::HashMap,
+    future::Future,
     ops::{Deref, DerefMut},
+    pin::pin,
 };
 
 use anyhow::{Result, anyhow, bail};
+use io_http::rfc6750::bearer::HttpAuthBearer;
 use io_msgraph::v1::{
-    client::{MsgraphClientStd as Inner, MsgraphClientStdConnectOptions, MsgraphClientStdError},
-    send::{MSGRAPH_API_BASE, MsgraphSend, MsgraphSendError, path_segment, user_path},
+    client::{IO, MsgraphClient as MsgraphClientMethods, MsgraphClientError},
+    send::{
+        MSGRAPH_API_BASE, MsgraphRequest, MsgraphSendError, msgraph_send, path_segment, user_path,
+    },
 };
 use pimalaya_config::secret::SecretResolver;
+use pimalaya_stream::{proxy::Proxy, tls::Tls};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 use url::Url;
@@ -31,31 +38,74 @@ use crate::{
         proxy::ProxyConfig,
     },
     error::{ErrorCode, mailbox_not_found, unknown_mailbox},
+    http::HttpHost,
     msgraph::backend::well_known_name,
     refusal::Refusal,
     unified::email::mailbox::MailboxRole,
 };
 
+/// Himalaya's HTTP host serving Microsoft Graph.
+pub type MsgraphHost = HttpHost<MsgraphContext>;
+
+/// What io-msgraph's client trait reads off the host.
+pub struct MsgraphContext {
+    /// The OAuth 2.0 bearer credential every request carries.
+    pub auth: HttpAuthBearer,
+    /// The mailbox owner: `me`, a user id or a principal name.
+    pub user_id: String,
+}
+
+impl MsgraphClientMethods for MsgraphHost {
+    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, MsgraphClientError>
+    where
+        F: Future<Output = Result<T, E>>,
+        MsgraphClientError: From<E>,
+    {
+        let coroutine = pin!(coroutine);
+        Ok(self.pump(coroutine)?)
+    }
+
+    fn http_auth(&self) -> &HttpAuthBearer {
+        &self.context.auth
+    }
+
+    fn user_id(&self) -> &str {
+        &self.context.user_id
+    }
+}
+
+impl MsgraphHost {
+    /// A host sending the bearer `token` for the mailbox of `user_id`.
+    pub fn connect(token: &SecretString, user_id: String, tls: Tls, proxy: Proxy) -> Self {
+        let context = MsgraphContext {
+            auth: HttpAuthBearer::new(token.expose_secret()),
+            user_id,
+        };
+
+        Self::new(tls, proxy, context)
+    }
+}
+
 /// A live Microsoft Graph client and the folder ids it resolved.
 pub struct MsgraphClient {
-    inner: Inner,
+    inner: MsgraphHost,
     /// The folder id each value [`Self::resolve_mailbox_id`] took maps
     /// onto, kept until a folder write.
     mailbox_ids: HashMap<String, String>,
 }
 
 impl MsgraphClient {
-    /// Opens a TLS connection to `https://graph.microsoft.com` with the
+    /// Builds the client of `https://graph.microsoft.com` with the
     /// configured bearer credential and user id.
+    ///
+    /// The connection opens at the first request.
     pub fn new(config: MsgraphConfig) -> Result<Self> {
         let mut resolver = SecretResolver::new();
         let token = msgraph_token(config.auth, &mut resolver)?;
-        let options = MsgraphClientStdConnectOptions {
-            tls: config.tls.into_tls(config.alpn)?,
-            proxy: ProxyConfig::resolve(config.proxy, &mut resolver)?,
-            user_id: config.user_id,
-        };
-        let inner = Inner::connect(token.expose_secret(), options)?;
+        let tls = config.tls.into_tls(config.alpn)?;
+        let proxy = ProxyConfig::resolve(config.proxy, &mut resolver)?;
+        let inner = MsgraphHost::connect(&token, config.user_id, tls, proxy);
+
         Ok(Self {
             inner,
             mailbox_ids: HashMap::new(),
@@ -95,15 +145,15 @@ impl MsgraphClient {
     /// The resource at `segments` under the mailbox owner, each segment
     /// percent-encoded, as Graph sent it.
     pub fn raw_get(&mut self, segments: &[&str]) -> Result<Value> {
-        let mut path = user_path(&self.user_id)?;
+        let mut path = user_path(&self.context.user_id)?;
         for segment in segments {
             path.push('/');
             path.push_str(&path_segment(segment)?);
         }
 
         let url = Url::parse(MSGRAPH_API_BASE)?.join(&path)?;
-        let auth = self.auth.clone();
-        Ok(self.run(MsgraphSend::<Value>::get(&auth, url))?.response)
+        let request = MsgraphRequest::get(&self.context.auth, url);
+        Ok(self.run(msgraph_send(IO, request))?.response)
     }
 
     fn lookup_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
@@ -158,7 +208,7 @@ impl MsgraphClient {
     fn folder_id(&mut self, value: &str) -> Result<Result<String, MsgraphSendError>> {
         match self.mail_folder_get(value) {
             Ok(folder) => Ok(Ok(folder.response.id)),
-            Err(MsgraphClientStdError::Send(err)) if names_no_folder(&err) => Ok(Err(err)),
+            Err(MsgraphClientError::Send(err)) if names_no_folder(&err) => Ok(Err(err)),
             Err(err) => Err(err.into()),
         }
     }
@@ -166,11 +216,16 @@ impl MsgraphClient {
 
 #[cfg(test)]
 impl MsgraphClient {
-    /// A client over `inner`, such as one on a scripted stream, its
-    /// folders not fetched yet.
-    pub(crate) fn over(inner: Inner) -> Self {
+    /// A client over `script`, sending the token `token` for the mailbox
+    /// `me`, its folders not fetched yet.
+    pub(crate) fn over(script: crate::http_script::Script) -> Self {
+        let context = MsgraphContext {
+            auth: HttpAuthBearer::new("token"),
+            user_id: String::from("me"),
+        };
+
         Self {
-            inner,
+            inner: HttpHost::scripted(script, context),
             mailbox_ids: HashMap::new(),
         }
     }
@@ -184,13 +239,12 @@ impl MsgraphClient {
             .iter()
             .map(|body| crate::http_script::ok("application/json", &body.to_string()));
         let (script, requests) = crate::http_script::Script::new(bodies.collect());
-        let inner = Inner::new(script, "token", Default::default());
-        (Self::over(inner), requests)
+        (Self::over(script), requests)
     }
 }
 
 impl Deref for MsgraphClient {
-    type Target = Inner;
+    type Target = MsgraphHost;
 
     fn deref(&self) -> &Self::Target {
         &self.inner
@@ -270,8 +324,8 @@ pub(crate) fn names_no_message(status: u16, code: &str) -> bool {
 /// The code of a Graph refusal in an error chain, as [`refusal_of`] reads
 /// it.
 pub(crate) fn refusal_code(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorCode> {
-    let err = match cause.downcast_ref::<MsgraphClientStdError>() {
-        Some(MsgraphClientStdError::Send(err)) => err,
+    let err = match cause.downcast_ref::<MsgraphClientError>() {
+        Some(MsgraphClientError::Send(err)) => err,
         Some(_) => return None,
         None => cause.downcast_ref::<MsgraphSendError>()?,
     };
@@ -294,8 +348,8 @@ pub(crate) fn refusal_of(status: u16, code: &str) -> Option<ErrorCode> {
 /// The refusal of a Graph error in a chain, for the `msgraph` commands:
 /// the status, `error.code` and `error.message` of what Graph answered.
 pub(crate) fn refusal(cause: &(dyn std::error::Error + 'static)) -> Option<Refusal> {
-    let err = match cause.downcast_ref::<MsgraphClientStdError>() {
-        Some(MsgraphClientStdError::Send(err)) => err,
+    let err = match cause.downcast_ref::<MsgraphClientError>() {
+        Some(MsgraphClientError::Send(err)) => err,
         Some(_) => return None,
         None => cause.downcast_ref::<MsgraphSendError>()?,
     };
@@ -328,7 +382,7 @@ mod tests {
 
     use anyhow::Error;
     use io_msgraph::v1::{
-        client::{MsgraphClientStd, MsgraphClientStdError},
+        client::MsgraphClientError,
         send::{MsgraphApiError, MsgraphSendError},
     };
     use serde_json::{Value, json};
@@ -363,7 +417,7 @@ mod tests {
     #[test]
     fn a_whole_refusal_is_coded() {
         let code = |status, code| {
-            let err = MsgraphClientStdError::Send(refused(status, code));
+            let err = MsgraphClientError::Send(refused(status, code));
             error::code(&Error::from(err).context("Cannot list Graph messages"))
         };
 
@@ -401,8 +455,7 @@ mod tests {
     /// the requests it reads.
     fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
-        let inner = MsgraphClientStd::new(script, "token", Default::default());
-        (MsgraphClient::over(inner), requests)
+        (MsgraphClient::over(script), requests)
     }
 
     /// A 200 carrying `body` as JSON.

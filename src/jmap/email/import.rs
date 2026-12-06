@@ -7,7 +7,10 @@ use std::{collections::BTreeMap, fmt};
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::rfc8621::{JMAP_MAIL_CAPABILITY, email::import::JmapEmailImportArgs};
+use io_jmap::{
+    client::JmapClient as _,
+    rfc8621::{JMAP_MAIL_CAPABILITY, email::import::JmapEmailImportArgs},
+};
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -51,7 +54,6 @@ impl JmapEmailImportCommand {
         let session = client
             .session()
             .expect("session loaded by build_jmap_client");
-        let api_url = session.api_url.clone();
         let account_id = session
             .primary_accounts
             .get(JMAP_MAIL_CAPABILITY)
@@ -62,17 +64,9 @@ impl JmapEmailImportCommand {
             .replace("{accountId}", account_id)
             .parse()?;
 
-        let blob_id = if same_authority(&api_url, &upload_url) {
-            client
-                .blob_upload(&upload_url, "message/rfc822", data)?
-                .blob_id
-        } else {
-            client
-                .auxiliary(&upload_url, |upload| {
-                    upload.blob_upload(&upload_url, "message/rfc822", data.clone())
-                })?
-                .blob_id
-        };
+        let blob_id = client
+            .blob_upload(&upload_url, "message/rfc822", data)?
+            .blob_id;
 
         if self.upload_only {
             return printer.out(JmapEmailImportOutput { id: None, blob_id });
@@ -132,8 +126,4 @@ impl fmt::Display for JmapEmailImportOutput {
             None => writeln!(f, "JMAP blob successfully uploaded: {}", self.blob_id),
         }
     }
-}
-
-fn same_authority(a: &Url, b: &Url) -> bool {
-    a.host() == b.host() && a.port_or_known_default() == b.port_or_known_default()
 }

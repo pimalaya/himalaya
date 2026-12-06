@@ -8,7 +8,10 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use humansize::{BINARY, format_size};
-use io_msgraph::v1::{rest::users::messages::attachments::MsgraphAttachment, send::path_segment};
+use io_msgraph::v1::{
+    client::MsgraphClient as _,
+    {rest::users::messages::attachments::MsgraphAttachment, send::path_segment},
+};
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;

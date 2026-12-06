@@ -5,7 +5,10 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::rfc8621::identity::set::{JmapIdentitySetArgs, JmapIdentityUpdate};
+use io_jmap::{
+    client::JmapClient as _,
+    rfc8621::identity::set::{JmapIdentitySetArgs, JmapIdentityUpdate},
+};
 use pimalaya_cli::printer::Printer;
 
 use crate::{

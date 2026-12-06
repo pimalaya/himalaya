@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::labels::GmailLabel;
+use io_gmail::v1::{client::GmailClient as _, rest::labels::GmailLabel};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -24,7 +24,7 @@ impl GmailLabelCreateCommand {
             name: self.name.clone(),
             ..Default::default()
         };
-        let label = client.label_create(&label)?.response;
+        let label = client.label_create(&label)?;
 
         printer.out(IdReceipt {
             id: label.id,
