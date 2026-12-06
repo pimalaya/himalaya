@@ -1116,11 +1116,9 @@ mod tests {
 
         let account_config: AccountConfig = toml::from_str(&format!(
             "imap.server = \"{imap}\"\n\
-             imap.allow-cleartext-auth = true\n\
              imap.sasl.plain.username = \"alice\"\n\
              imap.sasl.plain.password.command = \"{command}\"\n\
              smtp.server = \"smtp://{closed}\"\n\
-             smtp.allow-cleartext-auth = true\n\
              smtp.sasl.plain.username = \"alice\"\n\
              smtp.sasl.plain.password.command = \"{command}\"\n",
             imap = serve_imap(),
@@ -1260,35 +1258,5 @@ mod tests {
             matches!(lost, Some(ImapClientError::ConnectionLost)),
             "{err:?}"
         );
-    }
-
-    /// A send over a cleartext `smtp://` server takes a password only when
-    /// `smtp.allow-cleartext-auth` opts in.
-    #[test]
-    fn a_send_takes_a_password_in_cleartext_only_when_allowed() {
-        for allowed in [false, true] {
-            let account_config: AccountConfig = toml::from_str(&format!(
-                "smtp.server = \"{smtp}\"\n\
-                 smtp.allow-cleartext-auth = {allowed}\n\
-                 smtp.sasl.plain.username = \"alice\"\n\
-                 smtp.sasl.plain.password.raw = \"secret\"\n",
-                smtp = serve_smtp(),
-            ))
-            .unwrap();
-
-            let (_, mut client) =
-                EmailClient::new(Config::default(), "alice", account_config, Backend::Auto)
-                    .unwrap();
-
-            let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-            let sent = client.send_message(None, &[], raw, false);
-            match allowed {
-                true => assert!(sent.is_ok(), "{:?}", sent.err()),
-                false => {
-                    let err = format!("{:#}", sent.err().unwrap());
-                    assert!(err.contains("cleartext"), "{err}");
-                }
-            }
-        }
     }
 }

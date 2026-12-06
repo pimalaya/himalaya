@@ -20,3 +20,7 @@ The io-* family is about to be squash-merged from `coroutine-v2` into master and
 5. JMAP fills `downloadUrl` and `uploadUrl` through io-jmap's resolvers, and no error prints those URLs; a refused `msgraph` page token is printed through `HttpUrlLog`.
 6. The mbox cache saves through a temporary file of its own (random suffix, created exclusively); the mbox rewrite's fallback to the system's temporary directory is kept, its reason written in the spec.
 7. Spec sentences the reviews found false: the one-minute connect (per resolved address, the resolver unbounded), the hosts of packaging, `enqueue_with_body`.
+
+## Withdrawn
+
+- Point 2, the cleartext refusal (`imap.allow-cleartext-auth`, `smtp.allow-cleartext-auth`), was withdrawn by the owner the same day, 2026-12-06: a user who writes `imap://` or `smtp://` without STARTTLS chose cleartext, and Himalaya does what the configuration says, as on master. ManageSieve keeps its own refusal and `sieve.allow-cleartext-auth`. See cairn/log/2026-12-06-cleartext-refusal-withdrawn.md.

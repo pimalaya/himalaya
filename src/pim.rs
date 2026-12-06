@@ -279,7 +279,6 @@ impl<'r> PimHost<'r> {
             session: SmtpSessionOpenOptions {
                 starttls: self.smtp.starttls,
                 alpn: self.smtp.alpn.clone(),
-                allow_cleartext_auth: self.smtp.allow_cleartext_auth,
                 profile: SMTP_PROFILE,
                 ..Default::default()
             },

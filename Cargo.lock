@@ -991,7 +991,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#d25a89bb092637926d5fb1b74c27371e8b9d3f04"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#aa3a9911a556345dbf2148d6abaa3ab4a026c3a9"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1164,7 +1164,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#fbc6fbd680a9d9499ce8a075a47087bc3f4f531a"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#6a969b1acb61015b1368c0156eda0e0998a1d06f"
 dependencies = [
  "base64-codec",
  "bounded-static",

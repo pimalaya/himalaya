@@ -36,14 +36,6 @@ pub struct ImapConfig {
     /// `native-tls` ignoring ALPN.
     #[serde(default = "default_imap_alpn")]
     pub alpn: Vec<String>,
-    /// Whether a mechanism disclosing a reusable credential may run over a
-    /// cleartext connection.
-    ///
-    /// The LOGIN command, `plain`, `login`, `oauthbearer` and `xoauth2`
-    /// hand a passive observer something it can replay, so they are refused
-    /// on an `imap://` server without `starttls`. Set this for a trusted link.
-    #[serde(default)]
-    pub allow_cleartext_auth: bool,
     /// SASL credentials, omitted to skip authentication entirely.
     ///
     /// No `AUTHENTICATE` command is then sent at all. Advertising the

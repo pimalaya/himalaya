@@ -64,7 +64,6 @@ impl ImapClient {
             starttls: config.starttls,
             auto_id,
             sasl_ir: config.sasl_ir,
-            allow_cleartext_auth: config.allow_cleartext_auth,
             ..Default::default()
         };
         let (inner, capabilities) = ImapHost::connect(&server, tls, proxy, sasl, session)?;
@@ -186,28 +185,17 @@ pub(crate) fn refusal_code(cause: &(dyn std::error::Error + 'static)) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
-        sync::mpsc,
-        thread,
-        time::Duration,
-    };
-
     use anyhow::Error;
     use io_imap::{
         client::ImapClientError,
         rfc3501::{copy::ImapMessageCopyError, create::ImapMailboxCreateError},
         send::ImapStatusError,
-        session::ImapSessionOpenError,
         types::response::{Capability, Code, CodeOther, StatusKind},
     };
-    use pimalaya_config::secret::SecretResolver;
 
     use crate::{
-        config::imap::ImapConfig,
         error::{self, ErrorCode},
-        imap::client::{ImapClient, default_sort_fallback},
+        imap::client::default_sort_fallback,
     };
 
     fn refused(code: Code<'static>) -> ImapStatusError {
@@ -264,76 +252,5 @@ mod tests {
 
         assert!(!default_sort_fallback(&fastmail));
         assert!(default_sort_fallback(&bare));
-    }
-
-    /// Serves one IMAP session answering every command `OK`, sending the
-    /// lines it received once the client hung up.
-    fn serve() -> (String, mpsc::Receiver<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (done, received) = mpsc::channel();
-
-        thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            write!(out, "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] hi\r\n").unwrap();
-
-            let mut lines = Vec::new();
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let tag = line.split(' ').next().unwrap_or_default().to_owned();
-                let verb = line.split(' ').nth(1).unwrap_or_default().trim().to_owned();
-                if verb == "CAPABILITY" {
-                    let _ = write!(out, "* CAPABILITY IMAP4rev1\r\n");
-                }
-
-                lines.push(verb);
-                line.clear();
-                let _ = write!(out, "{tag} OK done\r\n");
-            }
-
-            let _ = done.send(lines);
-        });
-
-        (format!("imap://{addr}"), received)
-    }
-
-    /// A password goes over a cleartext `imap://` connection only when
-    /// `imap.allow-cleartext-auth` opts in, refused unsent otherwise.
-    #[test]
-    fn a_password_goes_in_cleartext_only_when_allowed() {
-        let config = |server: &str, allowed: bool| -> ImapConfig {
-            toml::from_str(&format!(
-                "server = \"{server}\"\n\
-                 allow-cleartext-auth = {allowed}\n\
-                 sasl.plain.username = \"alice\"\n\
-                 sasl.plain.password.raw = \"secret\"\n"
-            ))
-            .unwrap()
-        };
-
-        let (server, received) = serve();
-        let err = ImapClient::new(config(&server, false), &mut SecretResolver::new())
-            .err()
-            .unwrap();
-        let refused = err.downcast_ref::<ImapClientError>();
-        assert!(
-            matches!(
-                refused,
-                Some(ImapClientError::SessionOpen(
-                    ImapSessionOpenError::CleartextAuth(_)
-                ))
-            ),
-            "{err:?}"
-        );
-        let lines = received.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(!lines.contains(&String::from("AUTHENTICATE")), "{lines:?}");
-
-        let (server, received) = serve();
-        let client = ImapClient::new(config(&server, true), &mut SecretResolver::new());
-        drop(client.unwrap());
-        let lines = received.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(lines.contains(&String::from("AUTHENTICATE")), "{lines:?}");
     }
 }

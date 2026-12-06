@@ -7,20 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Added `imap.allow-cleartext-auth` and `smtp.allow-cleartext-auth`, letting a password or token travel over a cleartext connection, as `sieve.allow-cleartext-auth` does.
-
 ### Changed
 
-- **BREAKING**: Changed IMAP and SMTP to refuse a password or token over a cleartext connection (an `imap://` or `smtp://` server without STARTTLS) before sending it, as ManageSieve does.
-
-  PLAIN, LOGIN, OAUTHBEARER, XOAUTH2 and IMAP's LOGIN command fail with `<MECHANISM> SASL mechanism refuses to travel over a cleartext connection` unless the block sets `allow-cleartext-auth`. SCRAM-SHA-256, ANONYMOUS and `unix://` sockets are not refused.
-
-- **BREAKING**: Changed the minimum Rust version to 1.92.
-- **BREAKING**: Changed a proxy named `https://`, in `proxy.url` or in a proxy environment variable, to be refused: Himalaya speaks no TLS to a proxy, which it reached as a plain HTTP one, its `Proxy-Authorization` in clear. A proxy speaking plain HTTP is named `http://`.
-- **BREAKING**: Changed a connection taking its proxy from the environment to fail when the first proxy variable set (`all_proxy` before `https_proxy`, lowercase before uppercase) is not a proxy URL, naming the variable and never its credentials, where it went on to the next variable and finally connected directly.
-- **BREAKING**: Changed proxy credentials that could never authenticate to be refused when the backend is built, the URL's and `proxy.username` and `proxy.password` alike: SOCKS5 ones outside 1 to 255 octets (a username without a password included, which sent an empty password), an HTTP username holding a colon.
+- Changed the minimum Rust version to 1.92.
 - Changed JMAP, Gmail and Microsoft Graph to send a `GET` again once, on a new connection, when the reused connection it went out on closed before any answer. A write (`POST`, `PUT`, `PATCH`, `DELETE`) is never sent twice, its first attempt possibly landed: it fails with the lost connection, as every request did.
 - Changed every network backend (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) to wait one minute at most for a read, the connect, the TLS handshake and each write, each socket operation its own budget, as the specification asks.
 
@@ -50,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Fixed a proxy named `https://`, in `proxy.url` or in a proxy environment variable, being reached as a plain HTTP proxy, its `Proxy-Authorization` sent in clear: Himalaya speaks no TLS to a proxy, so such a URL is now refused. A proxy speaking plain HTTP is named `http://`.
+- Fixed a connection taking its proxy from the environment skipping a first proxy variable (`all_proxy` before `https_proxy`, lowercase before uppercase) that is not a proxy URL, going on to the next variable and finally connecting directly: the connection now fails, naming the variable and never its credentials.
+- Fixed proxy credentials that could never authenticate being sent anyway, a SOCKS5 username without a password sending an empty password: SOCKS5 credentials outside 1 to 255 octets and an HTTP username holding a colon, from the URL or from `proxy.username` and `proxy.password` alike, are now refused when the backend is built.
 - Fixed Gmail and Microsoft Graph logging request bodies at trace level (a message sent, inserted, imported or updated, a draft, each batch call's body, a label, filter or settings write): the trace names the request and the body's length.
 - Fixed two JMAP errors printing the resolved download or upload URL, which may carry an access token, and a refused `msgraph` page token being printed whole: the first print no URL, the second goes through io-http's redaction, its query values hidden.
 

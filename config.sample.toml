@@ -31,7 +31,6 @@ default = true				# the account commands run on without -a
 # IMAP
 #imap.server = "imap.example.org"	# implicit TLS on 993; imap://host is cleartext on 143, unix://path a local proxy
 #imap.starttls = false			# upgrade an imap:// connection with STARTTLS
-#imap.allow-cleartext-auth = false	# allow a replayable credential in cleartext
 #imap.id.auto = false			# send ID once signed in, as 163.com and QQ Mail want
 #imap.id.fields.name = true		# what ID sends: true the canned value, false NIL, an empty table ID NIL
 #imap.id.fields.version = true		# the canned version
@@ -56,7 +55,6 @@ default = true				# the account commands run on without -a
 # SMTP
 #smtp.server = "smtp.example.org"	# implicit TLS on 465; smtp://host is cleartext on 25, unix://path a local proxy
 #smtp.starttls = false			# upgrade an smtp:// connection with STARTTLS
-#smtp.allow-cleartext-auth = false	# allow a replayable credential in cleartext
 
 #smtp.sasl.plain.username = "alice@example.org"	# as imap.sasl
 #smtp.sasl.plain.password.command = "exit 127"	# prints the password

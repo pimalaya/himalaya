@@ -233,7 +233,6 @@ fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Resu
         starttls: imap_config.starttls,
         auto_id,
         sasl_ir: imap_config.sasl_ir,
-        allow_cleartext_auth: imap_config.allow_cleartext_auth,
         ..Default::default()
     };
     let _ = ImapHost::connect(&server, tls, proxy, sasl, session)?;
