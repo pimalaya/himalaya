@@ -17,7 +17,7 @@ use io_gmail::v1::{
         labels::GmailLabel,
         messages::{
             GmailInternalDateSource, GmailMessage, GmailMessageFormat, decode_raw, encode_raw,
-            list::GmailMessagesListParams,
+            list::GmailMessageListParams,
         },
     },
     send::GmailApiError,
@@ -82,7 +82,7 @@ impl GmailClient {
     /// Lists every Gmail label as a mailbox, counted by one `labels.get`
     /// each; a label whose count Gmail refuses is listed without, beside.
     pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
-        let labels = self.labels_list()?.labels;
+        let labels = self.label_list()?.labels;
 
         if !with_counts {
             let mailboxes: Vec<Mailbox> = labels.into_iter().map(mailbox_from).collect();
@@ -180,14 +180,14 @@ impl GmailClient {
         };
 
         let mut ids = list_ids(end.saturating_add(1), |max_results, page_token| {
-            let params = GmailMessagesListParams {
+            let params = GmailMessageListParams {
                 q,
                 label_ids: &label_ids,
                 max_results: Some(max_results),
                 page_token,
                 include_spam_trash,
             };
-            let response = self.messages_list(&params)?;
+            let response = self.message_list(&params)?;
             let ids = response.messages.into_iter().map(|m| m.id).collect();
             Ok((ids, response.next_page_token))
         })?;
@@ -443,7 +443,7 @@ impl GmailClient {
 
         let current = self.label_get(mailbox)?.name;
         let renamed = renamed_path(&current, '/', name);
-        let labels = self.labels_list()?.labels;
+        let labels = self.label_list()?.labels;
 
         let mut renames = vec![(mailbox.to_string(), renamed.clone())];
         renames.extend(sublabel_renames(&labels, &current, &renamed));
@@ -548,14 +548,14 @@ impl GmailClient {
     fn reply_thread_id(&mut self, raw: &[u8]) -> Result<Option<String>> {
         for parent in reply_parents(raw) {
             let q = format!("rfc822msgid:{parent}");
-            let params = GmailMessagesListParams {
+            let params = GmailMessageListParams {
                 q: Some(&q),
                 max_results: Some(1),
                 include_spam_trash: true,
                 ..Default::default()
             };
 
-            let messages = self.messages_list(&params)?.messages;
+            let messages = self.message_list(&params)?.messages;
             if let Some(thread_id) = messages.into_iter().find_map(|m| m.thread_id) {
                 return Ok(Some(thread_id));
             }

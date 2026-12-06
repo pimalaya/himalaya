@@ -97,6 +97,6 @@ pub(crate) fn raw_put(
 ) -> Result<serde_json::Value> {
     let user = client.context.user_id.clone();
     let url = gmail_api_url(&["users", &user, "settings", path])?;
-    let request = gmail_request_json(&client.context.auth, "PUT", url, settings)?;
+    let request = gmail_request_json(&client.context.http_auth, "PUT", url, settings)?;
     Ok(client.run(gmail_send(IO, request))?)
 }

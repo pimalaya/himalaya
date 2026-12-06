@@ -26,7 +26,7 @@ pub struct SieveScriptRenameCommand {
 impl SieveScriptRenameCommand {
     /// Renames the named script.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        client.rename_script(self.name, self.new_name.clone())?;
+        client.script_rename(&self.name, &self.new_name)?;
 
         printer.out(IdReceipt {
             id: self.new_name,

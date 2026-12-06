@@ -11,7 +11,7 @@ use io_msgraph::v1::{
     client::MsgraphClient as _,
     page::MsgraphPage,
     query::to_query_pairs,
-    rest::users::messages::{MsgraphMessage, MsgraphRecipient, list::MsgraphMessagesListParams},
+    rest::users::messages::{MsgraphMessage, MsgraphRecipient, list::MsgraphMessageListParams},
     send::{MSGRAPH_API_BASE, path_segment, user_path},
 };
 use pimalaya_cli::{
@@ -99,7 +99,7 @@ impl MsgraphMessageListCommand {
             None => self.count.then_some(true),
         };
 
-        let params = MsgraphMessagesListParams {
+        let params = MsgraphMessageListParams {
             top: self.top,
             skip: self.skip,
             select: self.select.as_deref(),

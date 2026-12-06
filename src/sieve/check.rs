@@ -23,7 +23,7 @@ pub struct SieveScriptCheckCommand {
 impl SieveScriptCheckCommand {
     /// Asks the server to validate the script without storing it.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        let warnings = client.check_script(self.script.read()?)?;
+        let warnings = client.script_check(&self.script.read()?)?;
 
         printer.out(SieveScriptOutput {
             name: None,

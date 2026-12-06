@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::threads::list::GmailThreadsListParams;
+use io_gmail::v1::rest::threads::list::GmailThreadListParams;
 use pimalaya_cli::{
     listing::{Listing, ListingPage},
     printer::Printer,
@@ -61,7 +61,7 @@ impl GmailThreadsListCommand {
         account: &mut Account,
         client: &mut GmailClient,
     ) -> Result<()> {
-        let params = GmailThreadsListParams {
+        let params = GmailThreadListParams {
             q: self.query.as_deref(),
             label_ids: &self.labels,
             max_results: self.max_results,

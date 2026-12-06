@@ -10,6 +10,10 @@
 //! Each backend hands the host the context its client trait reads (the
 //! credential, the session, the mailbox owner) and implements that trait
 //! over [`HttpHost::pump`], so its adapter calls the methods as before.
+//!
+//! The host follows no redirect itself: a 3xx comes back to the coroutine
+//! unchanged, and a redirect the coroutine may follow is decided as the
+//! coroutine proposes, the layer answering `HttpRedirectDecide`.
 
 use std::{
     future::Future,
@@ -173,13 +177,16 @@ mod tests {
 
     use io_free::{io::Io, net::NetError};
     use io_http::{
-        coroutine::{Http, HttpSendError, HttpSendParams, http_send},
-        rfc9110::request::HttpRequest,
+        coroutine::{
+            Http, HttpRedirectDecideParams, HttpRedirectDecision, HttpSendError, HttpSendParams,
+            http_redirect_decide, http_send,
+        },
+        rfc9110::{request::HttpRequest, status::HttpStatusCode},
     };
     use pimalaya_stream::{proxy::Proxy, tls::Tls};
     use url::Url;
 
-    use crate::http::HttpHost;
+    use crate::{http::HttpHost, http_script::Script};
 
     /// The read timeout the deadline tests give the host.
     const DEADLINE: Duration = Duration::from_millis(200);
@@ -197,6 +204,53 @@ mod tests {
         });
 
         rx.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
+    /// A 3xx comes back to the coroutine as its response, the host
+    /// sending nothing more.
+    #[test]
+    fn a_redirect_comes_back_unfollowed() {
+        let response = "HTTP/1.1 302 Found\r\nLocation: https://other.example/\r\n\
+                        Content-Length: 0\r\n\r\n";
+        let (script, requests) = Script::new(vec![response.as_bytes().to_vec()]);
+        let mut host = HttpHost::scripted(script, ());
+
+        let url = Url::parse("https://example.com/").unwrap();
+        let params = HttpSendParams::new(HttpRequest::get(url));
+        let output = host.pump(pin!(http_send(Io::<Http>::new(), params)));
+
+        assert_eq!(output.unwrap().status, HttpStatusCode(302));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    /// The host decides each redirect as the coroutine proposes, whatever
+    /// the origin.
+    #[test]
+    fn a_redirect_is_decided_as_the_coroutine_proposes() {
+        let (script, requests) = Script::new(Vec::new());
+        let mut host = HttpHost::scripted(script, ());
+        let proposals = [
+            HttpRedirectDecision::Stop,
+            HttpRedirectDecision::FollowWithoutAuth,
+            HttpRedirectDecision::FollowWithAuth,
+        ];
+
+        for proposed in proposals {
+            for same_origin in [true, false] {
+                let params = HttpRedirectDecideParams {
+                    status: HttpStatusCode(302),
+                    method: String::from("GET"),
+                    from: Url::parse("https://example.com/").unwrap(),
+                    to: Url::parse("https://other.example/").unwrap(),
+                    same_origin,
+                    proposed,
+                };
+                let decide = pin!(http_redirect_decide(Io::<Http>::new(), params));
+                assert_eq!(host.pump(decide), proposed);
+            }
+        }
+
+        assert!(requests.lock().unwrap().is_empty());
     }
 
     /// A server accepting the connection and never answering the

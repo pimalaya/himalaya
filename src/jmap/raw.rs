@@ -191,7 +191,7 @@ fn send(
         method_calls: calls,
         created_ids: None,
     };
-    let response = client.send_raw(request)?;
+    let response = client.raw(request)?;
 
     let mut answers = Vec::new();
     for (name, args, call_id) in response.method_responses {

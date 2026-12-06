@@ -28,7 +28,7 @@ pub struct GmailMessageBatchModifyCommand {
 impl GmailMessageBatchModifyCommand {
     /// Applies the label changes to every named message.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        client.messages_batch_modify(&self.ids, &self.add, &self.remove)?;
+        client.message_batch_modify(&self.ids, &self.add, &self.remove)?;
 
         printer.out(IdsReceipt {
             ids: self.ids,

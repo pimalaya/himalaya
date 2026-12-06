@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::messages::list::GmailMessagesListParams;
+use io_gmail::v1::rest::messages::list::GmailMessageListParams;
 use pimalaya_cli::{
     listing::{Listing, ListingPage},
     printer::Printer,
@@ -58,7 +58,7 @@ impl GmailMessagesListCommand {
         account: &mut Account,
         client: &mut GmailClient,
     ) -> Result<()> {
-        let params = GmailMessagesListParams {
+        let params = GmailMessageListParams {
             q: self.query.as_deref(),
             label_ids: &self.labels,
             max_results: self.max_results,

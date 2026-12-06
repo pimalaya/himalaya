@@ -14,12 +14,12 @@ use std::{pin::pin, time::Duration};
 use io_free::{
     buffer::ReadBuffer,
     io::Io,
-    net::{Handle, NetConnect, NetConnectTo, NetRead, NetTlsUpgrade},
+    net::Handle,
     pump::{Pump, PumpState},
 };
 use io_managesieve::{
     client::{ManagesieveClient, ManagesieveClientError},
-    coroutine::{Managesieve, ManagesieveOutput, ManagesieveYield},
+    coroutine::{Managesieve, ManagesieveYield},
     send::MAX_RESPONSE,
     session::{
         ManagesieveSessionOpenOptions, ManagesieveSessionTransport, managesieve_session_open,
@@ -113,37 +113,8 @@ impl ManagesieveClient for SieveHost {
 
         let output = loop {
             match pump.resume() {
-                PumpState::Yielded {
-                    request,
-                    mut answer,
-                } => match request {
-                    ManagesieveYield::Connect(NetConnectTo { endpoint, profile }) => {
-                        match self.net.connect(endpoint, profile) {
-                            Ok(handle) => answer.reply(ManagesieveOutput::Connect(Ok(handle))),
-                            Err(err) => answer.fail::<NetConnect>(err),
-                        }
-                    }
-                    ManagesieveYield::TlsUpgrade((handle, name, alpn)) => {
-                        match self.net.tls_upgrade(handle, &name, alpn) {
-                            Ok(()) => answer.reply(ManagesieveOutput::TlsUpgrade(Ok(()))),
-                            Err(err) => answer.fail::<NetTlsUpgrade>(err),
-                        }
-                    }
-                    ManagesieveYield::Read((handle, timeout)) => {
-                        let read = match answer.spare(handle) {
-                            Ok(spare) => self.net.read(handle, spare, timeout),
-                            Err(err) => Err(err.into()),
-                        };
-
-                        match read {
-                            Ok(n) => answer.filled(handle, n),
-                            Err(err) => answer.fail::<NetRead>(err),
-                        }
-                    }
-                    ManagesieveYield::Write((handle, bytes)) => {
-                        let written = self.net.write(handle, &bytes);
-                        answer.reply(ManagesieveOutput::Write(written));
-                    }
+                PumpState::Yielded { request, answer } => match request {
+                    ManagesieveYield::Net(ask) => self.net.answer(ask, answer),
                 },
                 PumpState::Complete(output) => break output,
             }
@@ -285,7 +256,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
 
         thread::spawn(move || {
-            let put = host.put_script(String::from("big"), vec![b'#'; 64 << 20]);
+            let put = host.script_put("big", &vec![b'#'; 64 << 20]);
             let _ = tx.send((put.map(|_| ()), host.noop(None).map(|_| ())));
         });
 

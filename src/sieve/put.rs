@@ -31,9 +31,9 @@ impl SieveScriptPutCommand {
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
         let script = self.script.read()?;
 
-        client.have_space(self.name.clone(), script.len() as u32)?;
+        client.have_space(&self.name, script.len() as u32)?;
 
-        let warnings = client.put_script(self.name.clone(), script)?;
+        let warnings = client.script_put(&self.name, &script)?;
 
         printer.out(SieveScriptOutput {
             name: Some(self.name),

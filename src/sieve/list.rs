@@ -26,7 +26,7 @@ impl SieveScriptListCommand {
         client: &mut SieveClient,
     ) -> Result<()> {
         let scripts = client
-            .list_scripts()?
+            .script_list()?
             .into_iter()
             .map(|script| SieveScript {
                 name: script.name,

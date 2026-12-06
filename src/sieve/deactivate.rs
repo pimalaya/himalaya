@@ -25,12 +25,12 @@ impl SieveScriptDeactivateCommand {
     /// Reads which script is active, then leaves the account with none.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
         let id = client
-            .list_scripts()?
+            .script_list()?
             .into_iter()
             .find(|script| script.active)
             .map(|script| script.name);
 
-        client.activate_script(None)?;
+        client.script_activate(None)?;
         printer.out(SieveDeactivateOutput { id })
     }
 }

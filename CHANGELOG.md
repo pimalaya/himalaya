@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changed `message send --save` on an IMAP account to file the copy on the storage's own IMAP session through io-pim, opening no second IMAP connection.
 - Changed the `rustls-ring`, `rustls-aws` and `native-tls` features to enable pimalaya-stream's alone, the io-* crates declaring no TLS feature any more.
 - Changed `account check` to open its SMTP session as `smtp send` does, so over a `unix://` socket it negotiates no SASL.
+- Changed the URL a JMAP or Gmail "unexpected redirect" error names to show its query keys, their values redacted, and a userinfo as `[REDACTED]@`, where it dropped both.
 
 ### Fixed
 

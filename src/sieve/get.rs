@@ -24,7 +24,7 @@ pub struct SieveScriptGetCommand {
 impl SieveScriptGetCommand {
     /// Downloads the named script and prints it.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        let script = client.get_script(self.name.clone())?;
+        let script = client.script_get(&self.name)?;
         let script = String::from_utf8(script)
             .map_err(|_| anyhow!("Sieve script `{}` is not valid UTF-8", self.name))?;
 

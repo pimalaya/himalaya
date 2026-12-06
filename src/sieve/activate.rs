@@ -21,7 +21,7 @@ pub struct SieveScriptActivateCommand {
 impl SieveScriptActivateCommand {
     /// Makes the named script the active one.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        client.activate_script(Some(self.name.clone()))?;
+        client.script_activate(Some(&self.name))?;
 
         printer.out(IdReceipt {
             id: self.name,

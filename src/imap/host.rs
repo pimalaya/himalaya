@@ -14,7 +14,7 @@ use std::{pin::pin, time::Duration};
 use io_free::{
     buffer::ReadBuffers,
     io::Io,
-    net::{Handle, NetConnect, NetConnectTo, NetRead, NetTlsUpgrade},
+    net::Handle,
     pump::{Pump, PumpState},
 };
 use io_imap::{
@@ -113,38 +113,9 @@ impl ImapClient for ImapHost {
 
         let output = loop {
             match pump.resume() {
-                PumpState::Yielded {
-                    request,
-                    mut answer,
-                } => match request {
+                PumpState::Yielded { request, answer } => match request {
                     ImapYield::Tag(()) => answer.reply(ImapOutput::Tag(self.tags.generate())),
-                    ImapYield::Connect(NetConnectTo { endpoint, profile }) => {
-                        match self.net.connect(endpoint, profile) {
-                            Ok(handle) => answer.reply(ImapOutput::Connect(Ok(handle))),
-                            Err(err) => answer.fail::<NetConnect>(err),
-                        }
-                    }
-                    ImapYield::TlsUpgrade((handle, name, alpn)) => {
-                        match self.net.tls_upgrade(handle, &name, alpn) {
-                            Ok(()) => answer.reply(ImapOutput::TlsUpgrade(Ok(()))),
-                            Err(err) => answer.fail::<NetTlsUpgrade>(err),
-                        }
-                    }
-                    ImapYield::Read((handle, timeout)) => {
-                        let read = match answer.spare(handle) {
-                            Ok(spare) => self.net.read(handle, spare, timeout),
-                            Err(err) => Err(err.into()),
-                        };
-
-                        match read {
-                            Ok(n) => answer.filled(handle, n),
-                            Err(err) => answer.fail::<NetRead>(err),
-                        }
-                    }
-                    ImapYield::Write((handle, bytes)) => {
-                        let written = self.net.write(handle, &bytes);
-                        answer.reply(ImapOutput::Write(written));
-                    }
+                    ImapYield::Net(ask) => self.net.answer(ask, answer),
                 },
                 PumpState::Complete(output) => break output,
             }

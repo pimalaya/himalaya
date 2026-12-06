@@ -9,7 +9,7 @@ use anyhow::Result;
 use clap::Parser;
 use io_msgraph::v1::{
     query::to_query_pairs,
-    rest::users::mail_folders::{MsgraphMailFolder, list::MsgraphMailFoldersListParams},
+    rest::users::mail_folders::{MsgraphMailFolder, list::MsgraphMailFolderListParams},
 };
 use pimalaya_cli::{
     clap::args::PageTokenArg,
@@ -65,7 +65,7 @@ impl MsgraphMailFolderListCommand {
         account: &mut Account,
         client: &mut MsgraphClient,
     ) -> Result<()> {
-        let params = MsgraphMailFoldersListParams {
+        let params = MsgraphMailFolderListParams {
             top: self.top,
             skip: self.skip,
             select: self.select.as_deref(),

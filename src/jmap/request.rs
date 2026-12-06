@@ -62,7 +62,7 @@ impl JmapRequestCommand {
             method_calls,
             created_ids: None,
         };
-        let response = client.send_raw(request)?;
+        let response = client.raw(request)?;
 
         let response = json!({
             "methodResponses": response.method_responses,

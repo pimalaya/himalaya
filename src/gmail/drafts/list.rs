@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::drafts::list::GmailDraftsListParams;
+use io_gmail::v1::rest::drafts::list::GmailDraftListParams;
 use pimalaya_cli::{
     listing::{Listing, ListingPage},
     printer::Printer,
@@ -53,7 +53,7 @@ impl GmailDraftsListCommand {
         account: &mut Account,
         client: &mut GmailClient,
     ) -> Result<()> {
-        let params = GmailDraftsListParams {
+        let params = GmailDraftListParams {
             q: self.query.as_deref(),
             max_results: self.max_results,
             page_token: self.page_token.as_deref(),

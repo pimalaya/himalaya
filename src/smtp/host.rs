@@ -15,13 +15,13 @@ use std::{borrow::Cow, pin::pin, time::Duration};
 use io_free::{
     buffer::ReadBuffer,
     io::Io,
-    net::{Handle, NetConnect, NetConnectTo, NetRead, NetTlsUpgrade},
+    net::Handle,
     pump::{Pump, PumpState},
 };
 use io_sasl::mechanism::Sasl;
 use io_smtp::{
     client::{SmtpClient, SmtpClientError},
-    coroutine::{Smtp, SmtpOutput, SmtpYield},
+    coroutine::{Smtp, SmtpYield},
     rfc5321::SmtpEhloDomain,
     send::SMTP_MAX_REPLY_LEN,
     session::{SmtpSessionOpenOptions, SmtpSessionTransport, smtp_session_open},
@@ -117,37 +117,8 @@ impl SmtpClient for SmtpHost {
 
         let output = loop {
             match pump.resume() {
-                PumpState::Yielded {
-                    request,
-                    mut answer,
-                } => match request {
-                    SmtpYield::Connect(NetConnectTo { endpoint, profile }) => {
-                        match self.net.connect(endpoint, profile) {
-                            Ok(handle) => answer.reply(SmtpOutput::Connect(Ok(handle))),
-                            Err(err) => answer.fail::<NetConnect>(err),
-                        }
-                    }
-                    SmtpYield::TlsUpgrade((handle, name, alpn)) => {
-                        match self.net.tls_upgrade(handle, &name, alpn) {
-                            Ok(()) => answer.reply(SmtpOutput::TlsUpgrade(Ok(()))),
-                            Err(err) => answer.fail::<NetTlsUpgrade>(err),
-                        }
-                    }
-                    SmtpYield::Read((handle, timeout)) => {
-                        let read = match answer.spare(handle) {
-                            Ok(spare) => self.net.read(handle, spare, timeout),
-                            Err(err) => Err(err.into()),
-                        };
-
-                        match read {
-                            Ok(n) => answer.filled(handle, n),
-                            Err(err) => answer.fail::<NetRead>(err),
-                        }
-                    }
-                    SmtpYield::Write((handle, bytes)) => {
-                        let written = self.net.write(handle, &bytes);
-                        answer.reply(SmtpOutput::Write(written));
-                    }
+                PumpState::Yielded { request, answer } => match request {
+                    SmtpYield::Net(ask) => self.net.answer(ask, answer),
                 },
                 PumpState::Complete(output) => break output,
             }

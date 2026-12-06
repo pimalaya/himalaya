@@ -18,10 +18,10 @@ use std::{
 use anyhow::{Result, anyhow};
 use io_gmail::v1::{
     client::{GmailClient as GmailClientMethods, GmailClientError, IO},
+    history_poll::GmailHistoryPollError,
     query::to_query_pairs,
     send::{GmailApiError, GmailSendError, gmail_api_url, gmail_request, gmail_send},
 };
-use io_http::rfc6750::bearer::HttpAuthBearer;
 use pimalaya_config::secret::SecretResolver;
 use pimalaya_stream::{proxy::Proxy, tls::Tls};
 use secrecy::{ExposeSecret, SecretString};
@@ -46,8 +46,9 @@ pub type GmailHost = HttpHost<GmailContext>;
 
 /// What io-gmail's client trait reads off the host.
 pub struct GmailContext {
-    /// The OAuth 2.0 bearer credential every request carries.
-    pub auth: HttpAuthBearer,
+    /// The `Authorization` header value every request carries (`Bearer
+    /// <token>`).
+    pub http_auth: SecretString,
     /// The owner of the mailbox the requests target (usually `me`).
     pub user_id: String,
 }
@@ -62,8 +63,8 @@ impl GmailClientMethods for GmailHost {
         Ok(self.pump(coroutine)?)
     }
 
-    fn auth(&self) -> &HttpAuthBearer {
-        &self.context.auth
+    fn http_auth(&self) -> &SecretString {
+        &self.context.http_auth
     }
 
     fn user_id(&self) -> &str {
@@ -75,7 +76,7 @@ impl GmailHost {
     /// A host sending the bearer `token` for the mailbox of `user_id`.
     pub fn connect(token: &SecretString, user_id: String, tls: Tls, proxy: Proxy) -> Self {
         let context = GmailContext {
-            auth: HttpAuthBearer::new(token.expose_secret()),
+            http_auth: SecretString::from(format!("Bearer {}", token.expose_secret())),
             user_id,
         };
 
@@ -203,7 +204,7 @@ impl GmailClient {
             url.query_pairs_mut().extend_pairs(pairs);
         }
 
-        let request = gmail_request(&self.context.auth, "GET", url)?;
+        let request = gmail_request(&self.context.http_auth, "GET", url)?;
         Ok(self.run(gmail_send(IO, request))?)
     }
 
@@ -223,7 +224,7 @@ impl GmailClient {
     /// `me`, its labels not fetched yet.
     pub(crate) fn over(script: crate::http_script::Script) -> Self {
         let context = GmailContext {
-            auth: HttpAuthBearer::new("token"),
+            http_auth: SecretString::from("Bearer token"),
             user_id: String::from("me"),
         };
 
@@ -293,13 +294,20 @@ pub fn gmail_token(config: GmailAuthConfig, resolver: &mut SecretResolver) -> Re
 /// The code of a Gmail refusal in an error chain, as [`refusal_of`] reads
 /// it.
 pub(crate) fn refusal_code(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorCode> {
-    let err = match cause.downcast_ref::<GmailClientError>() {
-        Some(GmailClientError::Send(err)) => err,
-        Some(_) => return None,
-        None => cause.downcast_ref::<GmailSendError>()?,
-    };
+    refusal_of(send_error(cause)?.api()?)
+}
 
-    refusal_of(err.api()?)
+/// The Gmail exchange error `cause` is, a history poll round's included.
+///
+/// Both variants are transparent, so the chain never shows that exchange
+/// error as a cause of its own.
+fn send_error<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a GmailSendError> {
+    match cause.downcast_ref::<GmailClientError>() {
+        Some(GmailClientError::Send(err)) => Some(err),
+        Some(GmailClientError::HistoryPoll(GmailHistoryPollError::Send(err))) => Some(err),
+        Some(_) => None,
+        None => cause.downcast_ref::<GmailSendError>(),
+    }
 }
 
 /// The code of what Gmail refused: a rate limit (429, or a 403 naming one)
@@ -331,12 +339,7 @@ fn is_daily_limit(err: &GmailApiError) -> bool {
 /// The refusal of a Gmail error in a chain: status, first reason (else the
 /// canonical status) and message.
 pub(crate) fn refusal(cause: &(dyn std::error::Error + 'static)) -> Option<Refusal> {
-    let err = match cause.downcast_ref::<GmailClientError>() {
-        Some(GmailClientError::Send(err)) => err,
-        Some(_) => return None,
-        None => cause.downcast_ref::<GmailSendError>()?,
-    };
-    let err = err.api()?;
+    let err = send_error(cause)?.api()?;
     let reason = err.reasons.first().or(err.google_status.as_ref());
 
     Some(Refusal {
@@ -397,6 +400,29 @@ mod tests {
             code(403, "dailyLimitExceeded"),
             Some(ErrorCode::RateLimited)
         );
+    }
+
+    /// A history poll round refused reads as the exchange it wraps: both
+    /// variants are transparent, so the chain never shows that exchange.
+    #[test]
+    fn a_history_poll_refusal_is_coded_and_read() {
+        use io_gmail::v1::history_poll::GmailHistoryPollError;
+
+        use crate::{gmail::client::refusal, refusal::refusal_of};
+
+        let err = GmailApiError {
+            status: 429,
+            message: String::from("Refused"),
+            reasons: vec![String::from("rateLimitExceeded")],
+            ..Default::default()
+        };
+        let err = GmailHistoryPollError::Send(GmailSendError::Api(err));
+        let err = Error::from(GmailClientError::HistoryPoll(err)).context("Cannot poll");
+
+        assert_eq!(error::code(&err), Some(ErrorCode::RateLimited));
+        let refusal = refusal_of(&[refusal], &err).expect("refusal read");
+        assert_eq!(refusal.status, Some(429));
+        assert_eq!(refusal.reason.as_deref(), Some("rateLimitExceeded"));
     }
 
     /// A label named by no id, name nor role is `mailbox-not-found`.

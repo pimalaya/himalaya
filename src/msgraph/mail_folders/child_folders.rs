@@ -6,7 +6,7 @@
 use anyhow::Result;
 use clap::Parser;
 use io_msgraph::v1::{
-    query::to_query_pairs, rest::users::mail_folders::list::MsgraphMailFoldersListParams,
+    query::to_query_pairs, rest::users::mail_folders::list::MsgraphMailFolderListParams,
     send::path_segment,
 };
 use pimalaya_cli::{clap::args::PageTokenArg, printer::Printer};
@@ -60,7 +60,7 @@ impl MsgraphChildFoldersListCommand {
         account: &mut Account,
         client: &mut MsgraphClient,
     ) -> Result<()> {
-        let params = MsgraphMailFoldersListParams {
+        let params = MsgraphMailFolderListParams {
             top: self.top,
             skip: self.skip,
             select: self.select.as_deref(),

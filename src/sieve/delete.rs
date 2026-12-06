@@ -23,7 +23,7 @@ pub struct SieveScriptDeleteCommand {
 impl SieveScriptDeleteCommand {
     /// Deletes the named script.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        client.delete_script(self.name.clone())?;
+        client.script_delete(&self.name)?;
 
         printer.out(IdReceipt {
             id: self.name,

@@ -119,7 +119,7 @@ impl JmapQueryCommand {
             created_ids: None,
         };
 
-        let response = client.send_raw(request)?;
+        let response = client.raw(request)?;
 
         let method_responses = response
             .method_responses

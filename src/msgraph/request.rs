@@ -47,7 +47,7 @@ impl MsgraphRequestCommand {
     /// Sends the request and prints the raw response.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         let url = api_url(BASE, &self.path)?;
-        let auth = &client.context.auth;
+        let auth = &client.context.http_auth;
         let body = || parse_body(self.body.as_deref());
 
         let request = match self.method.to_ascii_uppercase().as_str() {

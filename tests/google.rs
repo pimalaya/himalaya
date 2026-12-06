@@ -176,7 +176,7 @@ mod credentialed {
             };
             let validity = Duration::from_secs(600);
             let assertion = client
-                .sign_jwt_bearer_assertion(&signer, claims, None, validity)
+                .jwt_bearer_assertion_sign(&signer, claims, None, validity)
                 .unwrap_or_else(|_| panic!("cannot sign the assertion"));
 
             let params = Oauth20JwtBearerGrantRequestParams {
@@ -184,7 +184,7 @@ mod credentialed {
                 scope: BTreeSet::new(),
             };
 
-            match client.request_jwt_bearer_grant(params) {
+            match client.jwt_bearer_grant_request(params) {
                 Ok(Ok(success)) => success.access_token.expose_secret().to_owned(),
                 Ok(Err(err)) => panic!("token refused: {:?}", err.error_description),
                 Err(err) => panic!("token request failed: {err}"),

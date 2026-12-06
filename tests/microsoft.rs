@@ -170,7 +170,7 @@ mod credentialed {
             scope: [scope.into()].into(),
         };
 
-        match client.request_client_credentials(params) {
+        match client.client_credentials_request(params) {
             Ok(Ok(success)) => success.access_token.expose_secret().to_owned(),
             Ok(Err(err)) => panic!("token refused: {:?}", err.error_description),
             Err(err) => panic!("token request failed: {err}"),

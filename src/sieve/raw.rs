@@ -41,7 +41,7 @@ impl SieveRawCommand {
             bail!("ManageSieve raw accepts a single command line; batching is not supported");
         }
 
-        let response = client.raw(command.into())?;
+        let response = client.raw(command.as_bytes())?;
         let data: Vec<String> = response.data.iter().map(ToString::to_string).collect();
 
         if printer.is_json() {

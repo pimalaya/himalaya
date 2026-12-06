@@ -22,7 +22,7 @@ pub struct GmailMessageBatchDeleteCommand {
 impl GmailMessageBatchDeleteCommand {
     /// Deletes every named message for good.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        client.messages_batch_delete(&self.ids)?;
+        client.message_batch_delete(&self.ids)?;
 
         printer.out(IdsReceipt {
             ids: self.ids,

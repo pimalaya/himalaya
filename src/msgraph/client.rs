@@ -17,7 +17,6 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use io_http::rfc6750::bearer::HttpAuthBearer;
 use io_msgraph::v1::{
     client::{IO, MsgraphClient as MsgraphClientMethods, MsgraphClientError},
     send::{
@@ -49,8 +48,9 @@ pub type MsgraphHost = HttpHost<MsgraphContext>;
 
 /// What io-msgraph's client trait reads off the host.
 pub struct MsgraphContext {
-    /// The OAuth 2.0 bearer credential every request carries.
-    pub auth: HttpAuthBearer,
+    /// The `Authorization` header value every request carries (`Bearer
+    /// <token>`).
+    pub http_auth: SecretString,
     /// The mailbox owner: `me`, a user id or a principal name.
     pub user_id: String,
 }
@@ -65,8 +65,8 @@ impl MsgraphClientMethods for MsgraphHost {
         Ok(self.pump(coroutine)?)
     }
 
-    fn http_auth(&self) -> &HttpAuthBearer {
-        &self.context.auth
+    fn http_auth(&self) -> &SecretString {
+        &self.context.http_auth
     }
 
     fn user_id(&self) -> &str {
@@ -78,7 +78,7 @@ impl MsgraphHost {
     /// A host sending the bearer `token` for the mailbox of `user_id`.
     pub fn connect(token: &SecretString, user_id: String, tls: Tls, proxy: Proxy) -> Self {
         let context = MsgraphContext {
-            auth: HttpAuthBearer::new(token.expose_secret()),
+            http_auth: SecretString::from(format!("Bearer {}", token.expose_secret())),
             user_id,
         };
 
@@ -152,7 +152,7 @@ impl MsgraphClient {
         }
 
         let url = Url::parse(MSGRAPH_API_BASE)?.join(&path)?;
-        let request = MsgraphRequest::get(&self.context.auth, url);
+        let request = MsgraphRequest::get(&self.context.http_auth, url);
         Ok(self.run(msgraph_send(IO, request))?.response)
     }
 
@@ -220,7 +220,7 @@ impl MsgraphClient {
     /// `me`, its folders not fetched yet.
     pub(crate) fn over(script: crate::http_script::Script) -> Self {
         let context = MsgraphContext {
-            auth: HttpAuthBearer::new("token"),
+            http_auth: SecretString::from("Bearer token"),
             user_id: String::from("me"),
         };
 

@@ -22,11 +22,11 @@ use io_msgraph::v1::{
     rest::{
         batch::{MsgraphBatchRequest, MsgraphBatchResponse},
         users::{
-            mail_folders::{MsgraphMailFolder, list::MsgraphMailFoldersListParams},
+            mail_folders::{MsgraphMailFolder, list::MsgraphMailFolderListParams},
             messages::{
                 MsgraphFlagStatus, MsgraphFollowupFlag, MsgraphImportance, MsgraphMessage,
                 MsgraphRecipient,
-                list::{MsgraphMessagesListParams, MsgraphMessagesListResponse},
+                list::{MsgraphMessageListParams, MsgraphMessageListResponse},
             },
         },
     },
@@ -133,13 +133,13 @@ impl MsgraphClient {
         path: Option<&str>,
         out: &mut Vec<(String, MsgraphMailFolder)>,
     ) -> Result<()> {
-        let params = MsgraphMailFoldersListParams {
+        let params = MsgraphMailFolderListParams {
             top: Some(100),
             ..Default::default()
         };
         let mut page = match parent {
-            Some(id) => self.mail_child_folders_list(id, &params)?.response,
-            None => self.mail_folders_list(&params)?.response,
+            Some(id) => self.mail_child_folder_list(id, &params)?.response,
+            None => self.mail_folder_list(&params)?.response,
         };
 
         loop {
@@ -163,7 +163,7 @@ impl MsgraphClient {
                 return Ok(());
             };
             let url = Url::parse(&next).context("Cannot parse the folder paging link")?;
-            let request = MsgraphRequest::get(&self.context.auth, url);
+            let request = MsgraphRequest::get(&self.context.http_auth, url);
             page = self.run(msgraph_send(IO, request))?.response;
         }
     }
@@ -318,13 +318,13 @@ impl MsgraphClient {
             None => (MESSAGES_MAX_TOP, None),
         };
 
-        let params = MsgraphMessagesListParams {
+        let params = MsgraphMessageListParams {
             top: Some(top),
             skip,
             select: Some(ENVELOPE_SELECT),
             ..Default::default()
         };
-        let response = self.messages_list(Some(mailbox), &params)?.response;
+        let response = self.message_list(Some(mailbox), &params)?.response;
 
         let (messages, more) = match page_size {
             Some(size) if top > size => {
@@ -378,14 +378,14 @@ impl MsgraphClient {
             None => MESSAGES_MAX_TOP,
         };
 
-        let params = MsgraphMessagesListParams {
+        let params = MsgraphMessageListParams {
             top: Some(top),
             select: Some(ENVELOPE_SELECT),
             search: search.as_deref(),
             filter: odata_filter.as_deref(),
             ..Default::default()
         };
-        let mut response = self.messages_list(Some(mailbox), &params)?.response;
+        let mut response = self.message_list(Some(mailbox), &params)?.response;
 
         let (messages, more) = match window {
             Some((start, end)) => {
@@ -420,7 +420,7 @@ impl MsgraphClient {
     /// to.
     fn messages_to_the_end(
         &mut self,
-        mut response: MsgraphMessagesListResponse,
+        mut response: MsgraphMessageListResponse,
     ) -> Result<Vec<MsgraphMessage>> {
         let mut messages = Vec::new();
 
@@ -436,9 +436,9 @@ impl MsgraphClient {
     }
 
     /// Follows one message paging link.
-    fn messages_next_page(&mut self, link: &str) -> Result<MsgraphMessagesListResponse> {
+    fn messages_next_page(&mut self, link: &str) -> Result<MsgraphMessageListResponse> {
         let url = Url::parse(link).context("Cannot parse the message paging link")?;
-        let request = MsgraphRequest::get(&self.context.auth, url);
+        let request = MsgraphRequest::get(&self.context.http_auth, url);
         Ok(self.run(msgraph_send(IO, request))?.response)
     }
 
@@ -597,12 +597,12 @@ impl MsgraphClient {
     /// Whether the folder `parent` holds one named `name`, hidden ones
     /// included, every page read.
     fn holds_child(&mut self, parent: &str, name: &str) -> Result<bool> {
-        let params = MsgraphMailFoldersListParams {
+        let params = MsgraphMailFolderListParams {
             top: Some(100),
             include_hidden_folders: Some(true),
             ..Default::default()
         };
-        let mut page = self.mail_child_folders_list(parent, &params)?.response;
+        let mut page = self.mail_child_folder_list(parent, &params)?.response;
 
         loop {
             if page.value.iter().any(|folder| folder.display_name == name) {
