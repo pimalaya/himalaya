@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use io_jmap::{
     client::JmapClient as _,
@@ -14,7 +14,6 @@ use io_jmap::{
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
-use url::Url;
 
 use crate::{
     jmap::{
@@ -59,10 +58,9 @@ impl JmapEmailImportCommand {
             .get(JMAP_MAIL_CAPABILITY)
             .map(|s| s.as_str())
             .unwrap_or("");
-        let upload_url: Url = session
-            .upload_url
-            .replace("{accountId}", account_id)
-            .parse()?;
+        let upload_url = session
+            .resolve_upload_url(account_id)
+            .context("Resolved JMAP upload URL is invalid")?;
 
         let blob_id = client
             .blob_upload(&upload_url, "message/rfc822", data)?

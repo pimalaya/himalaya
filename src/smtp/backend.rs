@@ -38,7 +38,7 @@ impl SmtpClient {
             .collect::<Result<Vec<_>>>()?;
         let options = SmtpMessageSendOptions::default();
 
-        self.send(reverse_path, forward_paths, &raw, options)
+        self.message_send(reverse_path, forward_paths, &raw, options)
             .map_err(send_error)?;
         Ok(())
     }

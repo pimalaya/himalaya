@@ -8,6 +8,10 @@
 //! as methods. The session connects with network profile 0, the `imap`
 //! block's settings; a send runs on the same host (see [`crate::pim`]),
 //! filing its copy on this session.
+//!
+//! Once a command fails mid-response, the late untagged data would land in
+//! the next command's result, so the host refuses every command after such
+//! a failure, a copy a send lost the connection filing included.
 
 use std::{pin::pin, time::Duration};
 
@@ -45,6 +49,8 @@ pub struct ImapHost {
     #[cfg(feature = "smtp")]
     pub(crate) transport: ImapSessionTransport,
     handle: Handle,
+    /// Whether a command lost the connection, refusing every later one.
+    pub(crate) lost: bool,
 }
 
 impl ImapHost {
@@ -92,6 +98,7 @@ impl ImapHost {
             #[cfg(feature = "smtp")]
             transport: transport.clone(),
             handle: Handle(0),
+            lost: false,
         };
 
         let open = imap_session_open(Io::<Imap>::new(), &transport, sasl, session);
@@ -108,6 +115,10 @@ impl ImapClient for ImapHost {
         F: Future<Output = Result<T, E>>,
         ImapClientError: From<E>,
     {
+        if self.lost {
+            return Err(ImapClientError::ConnectionLost);
+        }
+
         let coroutine = pin!(coroutine);
         let mut pump = Pump::<Imap, _, _>::new(coroutine, &mut self.buffers);
 
@@ -121,7 +132,11 @@ impl ImapClient for ImapHost {
             }
         };
 
-        Ok(output?)
+        let output = output.map_err(ImapClientError::from);
+        self.lost = output
+            .as_ref()
+            .is_err_and(ImapClientError::is_connection_lost);
+        output
     }
 
     fn handle(&self) -> Handle {
@@ -133,7 +148,7 @@ impl ImapClient for ImapHost {
 mod tests {
     use std::{
         error::Error,
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
         sync::mpsc,
         thread,
@@ -287,5 +302,59 @@ mod tests {
             ),
             "{err:?}"
         );
+    }
+
+    /// A command failing mid-response loses the connection: the next one
+    /// is refused unwritten, so the late response cannot answer it.
+    #[test]
+    fn a_command_after_a_lost_connection_is_refused_unwritten() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (late, send_late) = mpsc::channel::<()>();
+        let (done, rest) = mpsc::channel();
+
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n")
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let tag = line.split(' ').next().unwrap().to_owned();
+
+            let _ = send_late.recv();
+            let reply = format!("* LIST () \"/\" Ghost\r\n{tag} OK done\r\n");
+            stream.write_all(reply.as_bytes()).unwrap();
+
+            let mut bytes = Vec::new();
+            let _ = reader.read_to_end(&mut bytes);
+            let _ = done.send(bytes);
+        });
+
+        let mut host = connect(&format!("imap://127.0.0.1:{port}")).unwrap();
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let _ = tx.send((host.noop().map(|_| ()), host));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let (noop, mut host) = res.expect("NOOP still read 10 s after a 200 ms deadline");
+        let err = noop.unwrap_err();
+        assert!(err.is_connection_lost(), "{err:?}");
+
+        late.send(()).unwrap();
+        thread::sleep(Duration::from_millis(100));
+
+        let again = host.noop().map(|_| ());
+        assert!(
+            matches!(again, Err(ImapClientError::ConnectionLost)),
+            "{again:?}"
+        );
+
+        drop(host);
+        let rest = rest.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
     }
 }

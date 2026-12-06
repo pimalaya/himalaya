@@ -7,6 +7,7 @@ use std::fmt;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use io_http::rfc3986::redact::HttpUrlLog;
 use io_msgraph::v1::{
     client::MsgraphClient as _,
     page::MsgraphPage,
@@ -240,6 +241,7 @@ pub(crate) fn resume<T: DeserializeOwned>(
     link: &str,
 ) -> Result<MsgraphPage<T>> {
     let page = client.page_get(link, None).with_context(|| {
+        let link = HttpUrlLog(link);
         format!("Cannot resume a Microsoft Graph listing from page token {link}")
     })?;
 
@@ -376,6 +378,17 @@ mod tests {
         let err = format!("{:#}", refused.unwrap_err());
         assert!(err.contains("page token"), "{err}");
         assert!(requests.is_empty(), "{requests:#?}");
+    }
+
+    /// A refused page token is shown as io-http logs a URL, its query values
+    /// redacted.
+    #[test]
+    fn a_refused_page_token_is_shown_redacted() {
+        let token = "https://example.org/v1.0/me/messages?%24skiptoken=s3cr3t";
+        let (refused, _) = list(Some(token), &[]);
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("page token https://example.org/"), "{err}");
+        assert!(!err.contains("s3cr3t"), "{err}");
     }
 
     /// The query a next link carries is not given again beside it.

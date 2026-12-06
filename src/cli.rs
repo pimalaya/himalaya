@@ -237,7 +237,17 @@ fn run_shared<P: Printer>(
         EmailClient::new(config, &name, account_config, backend)
     };
 
-    account.run(printer, &mut session.email, build, command)
+    let result = account.run(printer, &mut session.email, build, command);
+
+    if session
+        .email
+        .as_ref()
+        .is_some_and(|(_, client)| client.is_lost())
+    {
+        session.email = None;
+    }
+
+    result
 }
 
 /// Runs a `vacation` command over the first configured backend `--backend`

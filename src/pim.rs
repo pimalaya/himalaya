@@ -23,9 +23,10 @@ use io_free::{
 };
 #[cfg(feature = "imap")]
 use io_imap::{
-    client::ImapClient as _,
+    client::{ImapClient as _, ImapClientError},
     coroutine::ImapTagNext,
     pim::{ImapPimBackend, ImapPimConfig},
+    rfc3501::append::ImapMessageAppendError,
     session::ImapSessionOpenOptions,
     types::core::TagGenerator,
 };
@@ -188,8 +189,9 @@ impl<'r> PimHost<'r> {
     /// Submits `raw` through the `smtp` block, then adds its copy to
     /// `collection` with `flags` on the IMAP session the host belongs to.
     ///
-    /// Fails only when the submission fails: a copy the server refused is
-    /// [`PimMailSendOutput::Unfiled`].
+    /// Fails when the submission fails or the session lost its connection
+    /// before (nothing sent): a refused copy is [`PimMailSendOutput::Unfiled`],
+    /// and one losing the connection leaves the session lost.
     #[cfg(feature = "imap")]
     pub fn send_and_file(
         &mut self,
@@ -200,6 +202,10 @@ impl<'r> PimHost<'r> {
         let PimNet::Imap(imap) = &self.net else {
             anyhow::bail!("Cannot file a sent copy without an IMAP session");
         };
+
+        if imap.lost {
+            return Err(ImapClientError::ConnectionLost.into());
+        }
 
         let store = ImapPimConfig {
             transport: imap.transport.clone(),
@@ -215,8 +221,16 @@ impl<'r> PimHost<'r> {
         ];
         let copy = PimMailSendCopy { collection, flags };
         let params = submission(raw, Some(copy))?;
+        let sent = self.send(&mut backends, &params)?;
 
-        self.send(&mut backends, &params)
+        if let (PimNet::Imap(imap), PimMailSendOutput::Unfiled(err)) = (&mut self.net, &sent) {
+            let append = err.backend().and_then(|err| err.downcast_ref());
+            imap.lost = append.is_some_and(|err: &ImapMessageAppendError| {
+                ImapClientError::from(err.clone()).is_connection_lost()
+            });
+        }
+
+        Ok(sent)
     }
 
     /// Sends `params` through `backends`, closes them, and bridges the
@@ -265,6 +279,7 @@ impl<'r> PimHost<'r> {
             session: SmtpSessionOpenOptions {
                 starttls: self.smtp.starttls,
                 alpn: self.smtp.alpn.clone(),
+                allow_cleartext_auth: self.smtp.allow_cleartext_auth,
                 profile: SMTP_PROFILE,
                 ..Default::default()
             },

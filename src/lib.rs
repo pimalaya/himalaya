@@ -67,9 +67,9 @@
 //! ## Sessions
 //!
 //! Every command runs over a [`session`] `Session`, which builds a client on
-//! first use, keeps it, and drops it when a command fails on it. The
-//! [`repl`] and the [`mcp`] server keep one session across their calls, so
-//! each client connects once.
+//! first use, keeps it, and drops it once a command failed on it or lost its
+//! connection. The [`repl`] and the [`mcp`] server keep one session across
+//! their calls, so each client connects once.
 //!
 //! Both run on pimalaya-cli's shared core, which claims stdin, so a command
 //! reading its input there is refused under `stdin-taken`.

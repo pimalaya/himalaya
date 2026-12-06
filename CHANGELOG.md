@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added `imap.allow-cleartext-auth` and `smtp.allow-cleartext-auth`, letting a password or token travel over a cleartext connection, as `sieve.allow-cleartext-auth` does.
+
 ### Changed
 
+- **BREAKING**: Changed IMAP and SMTP to refuse a password or token over a cleartext connection (an `imap://` or `smtp://` server without STARTTLS) before sending it, as ManageSieve does.
+
+  PLAIN, LOGIN, OAUTHBEARER, XOAUTH2 and IMAP's LOGIN command fail with `<MECHANISM> SASL mechanism refuses to travel over a cleartext connection` unless the block sets `allow-cleartext-auth`. SCRAM-SHA-256, ANONYMOUS and `unix://` sockets are not refused.
+
+- **BREAKING**: Changed the minimum Rust version to 1.92.
 - **BREAKING**: Changed a proxy named `https://`, in `proxy.url` or in a proxy environment variable, to be refused: Himalaya speaks no TLS to a proxy, which it reached as a plain HTTP one, its `Proxy-Authorization` in clear. A proxy speaking plain HTTP is named `http://`.
 - **BREAKING**: Changed a connection taking its proxy from the environment to fail when the first proxy variable set (`all_proxy` before `https_proxy`, lowercase before uppercase) is not a proxy URL, naming the variable and never its credentials, where it went on to the next variable and finally connected directly.
 - **BREAKING**: Changed proxy credentials that could never authenticate to be refused when the backend is built, the URL's and `proxy.username` and `proxy.password` alike: SOCKS5 ones outside 1 to 255 octets (a username without a password included, which sent an empty password), an HTTP username holding a colon.
@@ -19,13 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Changed JMAP to send each request to the origin the session names for it (`apiUrl`, `uploadUrl`, `downloadUrl`, RFC 8620 section 2), keeping one connection per origin, where it sent every request but a blob download to the configured server's host. A server naming a host Himalaya cannot reach (a container's own name) now fails with a network error.
 - Changed Gmail and Microsoft Graph to connect at their first request rather than when their client is built, so in a REPL or MCP session an offline account fails its first command instead of the session's start.
-- Changed the network failures of JMAP, Gmail and Microsoft Graph to read through io-http's error chain (`HTTP send failed: connect: Network request failed`, the system error among the sources), which `account check` repeats.
+- Changed the errors of the backend libraries to read as their chain, one level per message, the causes in `sources`: a JMAP connect failure reads `JMAP session-get failed`, then `HTTP send failed: cannot connect`, `Network request failed` and the system error, which `account check` joins on its row.
 - Changed `message send --save` on an IMAP account to file the copy on the storage's own IMAP session through io-pim, opening no second IMAP connection.
 - Changed the `rustls-ring`, `rustls-aws` and `native-tls` features to enable pimalaya-stream's alone, the io-* crates declaring no TLS feature any more.
 - Changed `account check` to open its SMTP session as `smtp send` does, so over a `unix://` socket it negotiates no SASL.
 - Changed the URL a JMAP or Gmail "unexpected redirect" error names to show its query keys, their values redacted, and a userinfo as `[REDACTED]@`, where it dropped both.
 - Changed JMAP, Gmail and Microsoft Graph to offer `http/1.1` by ALPN when their `alpn` list is empty, where an empty list turned ALPN off.
-- Changed the wording of a Maildir or mbox filesystem failure to io-free's (`Permission denied on path` for `Permission denied (os error 13)`), the path still named.
+- Changed the wording of a Maildir or mbox filesystem failure to `Maildir filesystem request on <path> failed` (or `Mbox`), its cause in `sources` in io-free's words (`Permission denied on path` for `Permission denied (os error 13)`).
 - Changed an mbox index sync to fail under `store-busy` when another program kept rewriting the file during three scans in a row, rather than keep scanning it.
 
 ### Fixed
@@ -33,10 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an mbox write whose file another program replaced while it was locked writing into the new file: the write fails under `store-busy`, the new file left whole.
 - Fixed `message send --save` reporting a copy unsaved (`saved: false`, exit 3) when the IMAP server filed it without `APPENDUID` and the search for its `Message-ID` then failed: the copy is saved under no id, so a retry no longer files it twice.
 - Fixed a proxy URL's username and password being sent percent-encoded, so `al%40ice` now authenticates as `al@ice`.
+- Fixed Microsoft Graph sending a `$batch` copy, move, flag change or delete again after a 5xx, which could file a copy twice and report a landed move or delete as failed: after a 5xx only a read is sent again, a throttled call whatever its method.
+- Fixed Gmail sending a batched `messages.delete` or `messages.modify` again after a 5xx, which reported a landed delete as failed: after a 5xx only a read is sent again, a rate-limited call whatever its method.
+- Fixed an IMAP session of `repl` or `mcp` running commands after one lost its connection, a timeout included, where a late answer could land in the next command's result: the host refuses them, and the session builds the client again.
+- Fixed JMAP filling the session's `downloadUrl` and `uploadUrl` with the server's ids unencoded, a `/`, `?` or `#` in a blob id changing the resource fetched.
+- Fixed two runs saving the same mbox cache at once possibly installing a torn cache or removing each other's temporary file.
 
 ### Security
 
-- Fixed Gmail logging request bodies at trace level (a message sent, inserted or imported, a draft, each batch call's body, a label, filter or settings write): the trace names the request and the body's length.
+- Fixed Gmail and Microsoft Graph logging request bodies at trace level (a message sent, inserted, imported or updated, a draft, each batch call's body, a label, filter or settings write): the trace names the request and the body's length.
+- Fixed two JMAP errors printing the resolved download or upload URL, which may carry an access token, and a refused `msgraph` page token being printed whole: the first print no URL, the second goes through io-http's redaction, its query values hidden.
 
 ## [3.0.0] - 2026-11-26
 

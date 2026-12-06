@@ -245,3 +245,70 @@ fn an_account_check_names_no_tls_over_a_cleartext_connection() {
     });
     assert_eq!(row("smtp").unwrap()["tls"], defaults, "{json}");
 }
+
+/// Serves IMAP sessions answering every command `OK`, on the loopback.
+#[cfg(feature = "imap")]
+fn serve_imap() -> String {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut out = stream;
+            let greeting = "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] hi\r\n";
+            let _ = out.write_all(greeting.as_bytes());
+
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                let tag = line.split(' ').next().unwrap_or_default().to_owned();
+                if line.contains(" CAPABILITY") {
+                    let _ = out.write_all(b"* CAPABILITY IMAP4rev1\r\n");
+                }
+
+                line.clear();
+                let _ = write!(out, "{tag} OK done\r\n");
+            }
+        }
+    });
+
+    format!("imap://{addr}")
+}
+
+/// `account check` refuses a password over a cleartext `imap://` server
+/// unless `imap.allow-cleartext-auth` opts in, as every IMAP command does.
+#[cfg(feature = "imap")]
+#[test]
+fn an_account_check_sends_a_password_in_cleartext_only_when_allowed() {
+    let home = TempDir::new().unwrap();
+    let toml = |allowed: bool| {
+        format!(
+            "[accounts.a]\ndefault = true\n\
+             imap.server = \"{}\"\n\
+             imap.allow-cleartext-auth = {allowed}\n\
+             imap.sasl.plain.username = \"a\"\n\
+             imap.sasl.plain.password.raw = \"x\"\n",
+            serve_imap(),
+        )
+    };
+
+    let output = run(home.path(), &toml(false), &["account", "check"]);
+    let json = printed(&output, 3);
+    let row = &json["accounts"][0]["backends"][0];
+    assert_eq!(row["backend"], "imap", "{json}");
+    assert_eq!(row["code"], Value::Null, "{json}");
+    let error = row["error"].as_str().unwrap();
+    assert!(error.contains("cleartext"), "{error}");
+
+    let output = run(home.path(), &toml(true), &["account", "check"]);
+    let json = printed(&output, 0);
+    let row = &json["accounts"][0]["backends"][0];
+    assert_eq!(row["ok"], true, "{json}");
+}

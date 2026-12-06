@@ -17,7 +17,7 @@ status: current
 - THEN the first two answer the failure object `Cannot start a session inside a session`, coded `usage-invalid`, and the third lists the inbox
 
 ### Requirement: A session connects once
-Every command SHALL run over a session holding one optional client per kind: a client SHALL be built the first time a command needs it and kept for the commands after it. A command that fails SHALL drop the client it ran on, so the next command builds it again; the failed command SHALL NOT be retried. A one-shot run SHALL use a fresh session for its single command.
+Every command SHALL run over a session holding one optional client per kind: a client SHALL be built the first time a command needs it and kept for the commands after it. A command that fails SHALL drop the client it ran on, so the next command builds it again; the failed command SHALL NOT be retried. A unified client a command left with its IMAP connection lost (a sent message's copy failing on it, a filed copy's UID lookup, both reported without failing the command) SHALL be dropped as well. A one-shot run SHALL use a fresh session for its single command.
 
 ### Requirement: A session never reads command input from stdin
 A command run inside the session that would read its input from stdin SHALL be refused with the code `stdin-taken`, its input given as a positional or a file path instead. A composer's body given nowhere SHALL be empty, as at a terminal.

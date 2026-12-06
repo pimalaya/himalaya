@@ -144,7 +144,7 @@ impl SmtpSendCommand {
             rcpt_to: rcpt_to.iter().map(ToString::to_string).collect(),
         };
 
-        match client.send(mail_from, rcpt_to, &message, options) {
+        match client.message_send(mail_from, rcpt_to, &message, options) {
             Ok(_) => printer.out(output),
             Err(err) => match SmtpSendRefusalOutput::of(&err) {
                 Some(refusal) => {

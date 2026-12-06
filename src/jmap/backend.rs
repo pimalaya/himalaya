@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, TimeDelta};
 use io_jmap::{
     client::JmapClient as _,
@@ -41,7 +41,6 @@ use io_jmap::{
 };
 use log::warn;
 use pimalaya_cli::{error::CodedError, sanitize};
-use url::Url;
 
 use crate::{
     error::{ErrorCode, ItemError, existing_mailbox, message_not_found, missing_message},
@@ -328,19 +327,13 @@ impl JmapClient {
             .filter_map(|(keyword, set)| set.then(|| Flag::from_raw(keyword)))
             .collect();
 
-        let (template, account_id) = {
-            let session = self
-                .session()
-                .ok_or_else(|| anyhow!("JMAP session is missing"))?;
-            (session.download_url.clone(), account_id_of(session))
-        };
-        let url_str = template
-            .replace("{accountId}", &account_id)
-            .replace("{blobId}", &blob_id)
-            .replace("{type}", "message%2Frfc822")
-            .replace("{name}", "message.eml");
-        let url = Url::parse(&url_str)
-            .map_err(|_| anyhow!("Resolved JMAP download URL is invalid: {url_str}"))?;
+        let session = self
+            .session()
+            .ok_or_else(|| anyhow!("JMAP session is missing"))?;
+        let account_id = account_id_of(session);
+        let url = session
+            .resolve_download_url(&account_id, &blob_id, "message.eml", "message/rfc822")
+            .context("Resolved JMAP download URL is invalid")?;
 
         let raw = self.blob_download(&url)?;
 
@@ -814,15 +807,12 @@ impl JmapClient {
 
     /// Uploads `raw` as a `message/rfc822` blob, returning its blob id.
     fn upload(&mut self, raw: Vec<u8>) -> Result<String> {
-        let (template, account_id) = {
-            let session = self
-                .session()
-                .ok_or_else(|| anyhow!("JMAP session is missing"))?;
-            (session.upload_url.clone(), account_id_of(session))
-        };
-        let url_str = template.replace("{accountId}", &account_id);
-        let url = Url::parse(&url_str)
-            .map_err(|_| anyhow!("Resolved JMAP upload URL is invalid: {url_str}"))?;
+        let session = self
+            .session()
+            .ok_or_else(|| anyhow!("JMAP session is missing"))?;
+        let url = session
+            .resolve_upload_url(&account_id_of(session))
+            .context("Resolved JMAP upload URL is invalid")?;
 
         Ok(self.blob_upload(&url, "message/rfc822", raw)?.blob_id)
     }
@@ -2072,6 +2062,23 @@ mod tests {
             drop(client);
             server.join().unwrap();
             assert!(String::from_utf8(raw).unwrap().contains("/download/A/B1"));
+        }
+
+        /// A blob id the server gives is one path segment of the download
+        /// URL, a `/`, `?` or `#` in it percent-encoded.
+        #[test]
+        fn a_blob_id_fills_the_download_url_encoded() {
+            let email = json!({ "id": "E1", "blobId": "B/1?x#y", "mailboxIds": { "I": true } });
+            let found = json!({ "list": [email], "notFound": [], "state": "s" });
+            let (url, server) = serve(vec![("Email/get", found)]);
+
+            let mut client = client_at(&url);
+            let (raw, _) = client.get_message("I", "E1", false).unwrap();
+            drop(client);
+            server.join().unwrap();
+
+            let raw = String::from_utf8(raw).unwrap();
+            assert!(raw.contains("/download/A/B%2F1%3Fx%23y"), "{raw}");
         }
 
         /// A listing asks for the newest emails first rather than leave the

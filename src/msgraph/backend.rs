@@ -184,8 +184,8 @@ impl MsgraphClient {
         roles_from(responses)
     }
 
-    /// Sends `requests` [`BATCH_CONCURRENCY`] at a time, retrying a 429 or
-    /// 5xx after the delay Graph asks for.
+    /// Sends `requests` [`BATCH_CONCURRENCY`] at a time, retrying a 429, or
+    /// a 5xx to a safe method, after the delay Graph asks for.
     ///
     /// One response per request, one still failing after [`BATCH_RETRIES`]
     /// tries keeping its last error status.
@@ -205,7 +205,7 @@ impl MsgraphClient {
                         continue;
                     };
 
-                    if attempt < BATCH_RETRIES && is_retryable(response.status) {
+                    if attempt < BATCH_RETRIES && is_retryable(&request.method, response.status) {
                         wait = wait.max(response.retry_after().unwrap_or(1));
                         retry.push(request.clone());
                     } else {
@@ -939,10 +939,16 @@ fn json_request(method: &str, url: String, body: &Value) -> MsgraphBatchRequest 
     }
 }
 
-/// Whether a `$batch` sub-response is worth sending again: throttled, or
-/// a transient server failure.
-fn is_retryable(status: u16) -> bool {
-    matches!(status, 429 | 500 | 502 | 503 | 504)
+/// Whether a `$batch` part answered `status` to `method` is worth sending
+/// again.
+///
+/// A throttled one is, whatever the method; one answered a transient server
+/// failure only for a safe method, since a write answered 5xx may have landed.
+fn is_retryable(method: &str, status: u16) -> bool {
+    let transient = matches!(status, 500 | 502 | 503 | 504);
+    let safe = matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE");
+
+    status == 429 || (transient && safe)
 }
 
 /// Folds a Graph message into the unified [`Envelope`] shape. `size` is
@@ -1439,6 +1445,65 @@ mod count_tests {
         let err = format!("{err:#}");
         assert!(err.contains("leaves the Microsoft Graph origin"), "{err}");
         assert_eq!(requests.lock().unwrap().len(), 3);
+    }
+
+    /// A batch part answered 5xx is sent again only for a safe method,
+    /// since a write may have landed; a throttled part whatever its method.
+    #[test]
+    fn a_batch_resends_a_5xx_only_to_a_safe_method() {
+        use io_msgraph::v1::rest::batch::MsgraphBatchRequest;
+
+        let request = |id: &str, method: &str| MsgraphBatchRequest {
+            id: id.into(),
+            method: method.into(),
+            url: format!("/me/messages/{id}"),
+            ..Default::default()
+        };
+        let part = |id: &str, status: u16| {
+            let body = json!({"error": {"code": "Transient"}});
+            json!({"id": id, "status": status, "headers": {"Retry-After": "0"}, "body": body})
+        };
+        let first = json!({"responses": [
+            part("get", 504),
+            part("copy", 504),
+            part("delete", 503),
+            part("patch", 429),
+        ]});
+        let second = json!({"responses": [part("get", 200), part("patch", 200)]});
+        let (mut client, requests) = graph(&[first, second]);
+
+        let requests_sent = vec![
+            request("get", "GET"),
+            request("copy", "POST"),
+            request("delete", "DELETE"),
+            request("patch", "PATCH"),
+        ];
+        let responses = client.batch_all(requests_sent).unwrap();
+
+        let mut statuses: Vec<_> = responses
+            .iter()
+            .map(|response| (response.id.as_str(), response.status))
+            .collect();
+        statuses.sort();
+        let expected = [("copy", 504), ("delete", 503), ("get", 200), ("patch", 200)];
+        assert_eq!(statuses, expected);
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2, "{requests:#?}");
+        for id in ["get", "patch"] {
+            assert!(
+                requests[1].contains(&format!(r#""id":"{id}""#)),
+                "{}",
+                requests[1]
+            );
+        }
+        for id in ["copy", "delete"] {
+            assert!(
+                !requests[1].contains(&format!(r#""id":"{id}""#)),
+                "{}",
+                requests[1]
+            );
+        }
     }
 }
 

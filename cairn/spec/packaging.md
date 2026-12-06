@@ -15,10 +15,13 @@ Himalaya SHALL build as a binary, and as a library whose only consumer is himala
 Every backend SHALL sit behind its own cargo feature (`imap`, `smtp`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox`, `pimdir`), so a build ships only the protocols it needs. A protocol command and its backend adapter compile only when its feature is on. The `imap`, `smtp` and `sieve` features SHALL enable the `scram` feature of io-imap, io-smtp and io-managesieve, so `scram-sha-256` runs wherever the configuration takes it.
 
 ### Requirement: Himalaya is an io-free host
-Himalaya SHALL run every coroutine of the io-free libraries (io-imap, io-smtp, io-managesieve, io-jmap, io-gmail, io-msgraph, io-maildir, io-mbox, io-pim) on a host of its own implementing the library's client trait (`ImapClient`, `SmtpClient`, `ManagesieveClient`, `JmapClient`, `GmailClient`, `MsgraphClient`, `MaildirClient`, `MboxClient`) over pimalaya-stream's `NetHost`, `FsHost` and `ProcessHost`, and send through io-pim's `pim_mail_send` on such a host. src/ SHALL use no std client of a family crate (`*ClientStd`); io-oauth's stays in the live suites alone.
+Himalaya SHALL run every coroutine of the io-free libraries (io-imap, io-smtp, io-managesieve, io-jmap, io-gmail, io-msgraph, io-maildir, io-mbox, io-pim) on a host of its own implementing the library's client trait (`ImapClient`, `SmtpClient`, `ManagesieveClient`, `JmapClient`, `GmailClient`, `MsgraphClient`, `MaildirClient`, `MboxClient`) over pimalaya-stream's `NetHost`, `FsHost`, `ProcessHost` and `TimeHost` (the mbox host answering its locks with io-mbox's `MboxLockHost` besides), and send through io-pim's `pim_mail_send` on such a host. src/ SHALL use no std client of a family crate (`*ClientStd`); io-oauth's stays in the live suites alone.
 
 ### Requirement: TLS provider features
 The TLS providers SHALL be cargo features forwarded to pimalaya-stream alone, the io-* libraries declaring none: `rustls-ring` (default), `rustls-aws`, `native-tls`.
+
+### Requirement: Minimum Rust version
+Himalaya SHALL build with Rust 1.92 or later, the version Cargo.toml's `rust-version` and the README's build instructions name: the first one compiling the client macros of io-imap and io-smtp its default backends use.
 
 ### Requirement: Release profile
 The binary manifest SHALL carry the shared release profile (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`) and omit the library-only manifest fields (the docs.rs metadata block, the documentation field, the no-std category).

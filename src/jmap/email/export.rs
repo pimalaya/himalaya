@@ -3,7 +3,7 @@
 //! The `jmap email export` command, an `Email/get` for the blob id then a
 //! download of that blob.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use io_jmap::{
     client::JmapClient as _,
@@ -13,7 +13,6 @@ use io_jmap::{
     },
 };
 use pimalaya_cli::{output::Bytes, printer::Printer};
-use url::Url;
 
 use crate::jmap::client::JmapClient;
 
@@ -54,13 +53,9 @@ impl JmapEmailExportCommand {
             .and_then(|e| e.blob_id)
             .ok_or_else(|| anyhow!("Email `{}` not found or has no blobId", self.id))?;
 
-        let download_url: Url = session
-            .download_url
-            .replace("{accountId}", account_id)
-            .replace("{blobId}", &blob_id)
-            .replace("{type}", "message%2Frfc822")
-            .replace("{name}", "message.eml")
-            .parse()?;
+        let download_url = session
+            .resolve_download_url(account_id, &blob_id, "message.eml", "message/rfc822")
+            .context("Resolved JMAP download URL is invalid")?;
 
         let data = client.blob_download(&download_url)?;
 

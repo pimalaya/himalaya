@@ -509,7 +509,7 @@ impl MboxClient {
         let path = self.resolve_name(&name)?;
         match self.pump(mbox_create(IO, &path)) {
             Ok(()) => Ok(name),
-            Err(err @ MboxClientError::Create(MboxCreateError::AlreadyExists(_)))
+            Err(err @ MboxClientError::MboxCreate(MboxCreateError::AlreadyExists(_)))
                 if Path::new(path.as_str()).is_file() =>
             {
                 Err(existing_mailbox(&name, err))

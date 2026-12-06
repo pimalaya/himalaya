@@ -168,7 +168,7 @@ $ himalaya envelope search --json --sort newest-first from:alice date:2026-11-02
 <details>
   <summary>Sources</summary>
 
-  Requires [Rust](https://www.rust-lang.org/tools/install) 1.89 or later:
+  Requires [Rust](https://www.rust-lang.org/tools/install) 1.92 or later:
 
   ```sh
   git clone https://github.com/pimalaya/himalaya

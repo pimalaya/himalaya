@@ -286,7 +286,7 @@ mod tests {
             let from = SmtpMailbox::try_from("alice@localhost").unwrap();
             let to = SmtpMailbox::try_from("bob@localhost").unwrap();
             let message = vec![b'x'; 64 << 20];
-            let sent = host.send(
+            let sent = host.message_send(
                 SmtpReversePath::SmtpMailbox(from),
                 vec![SmtpForwardPath::from(to)],
                 &message,

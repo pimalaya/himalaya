@@ -19,6 +19,7 @@ use std::{
 use io_mbox::{index::MboxIndex, path::MboxFsPath};
 use log::debug;
 use pimalaya_cli::file::private_options;
+use rand::{RngExt, distr::Alphanumeric, rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -85,12 +86,18 @@ impl MboxCache {
         self.version = VERSION;
 
         let file = cache_file(dir, path);
-        let tmp = file.with_extension("json.tmp");
+        let suffix: String = rng()
+            .sample_iter(Alphanumeric)
+            .take(12)
+            .map(char::from)
+            .collect();
+        let tmp = file.with_extension(format!("json.{suffix}.tmp"));
         let result = create_private_dir(dir)
             .and_then(|()| write_private(&tmp, &serde_json::to_vec(self).unwrap_or_default()))
             .and_then(|()| fs::rename(&tmp, &file));
 
         if let Err(err) = result {
+            let _ = fs::remove_file(&tmp);
             debug!("cannot save mbox cache {}: {err}", file.display());
         }
     }
@@ -115,9 +122,8 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Writes `bytes` to a new file at `path`, readable by the owner alone,
-/// replacing whatever file was there.
+/// failing when a file is there.
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let _ = fs::remove_file(path);
     private_options()
         .write(true)
         .create_new(true)
@@ -244,5 +250,27 @@ mod tests {
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&cache_file(&dir, &path)), 0o600);
+    }
+
+    /// A save writes a temporary file of its own, another run's left alone,
+    /// and leaves none behind.
+    #[test]
+    fn a_save_leaves_another_run_temporary_file_alone() {
+        let dir = tempdir("concurrent");
+        let path = MboxFsPath::new("/nowhere/mbox");
+        let file = cache_file(&dir, &path);
+        let other = file.with_extension("json.tmp");
+        fs::write(&other, b"half written").unwrap();
+
+        let mut cache = MboxCache {
+            envelopes: BTreeMap::from([("kept".to_string(), Some(envelope("kept")))]),
+            ..Default::default()
+        };
+        cache.save(Some(&dir), &path);
+
+        assert_eq!(fs::read(&other).unwrap(), b"half written");
+        let loaded = MboxCache::load(Some(&dir), &path);
+        assert_eq!(loaded.envelopes.keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     }
 }

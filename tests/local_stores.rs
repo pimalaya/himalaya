@@ -175,9 +175,17 @@ fn an_unsearchable_maildir_names_the_permission_error() {
         return;
     }
     assert!(!ok);
-    let err = out["error"].as_str().unwrap();
-    assert!(err.contains("Permission denied"), "{err}");
-    assert!(!err.contains("missing"), "{err}");
+    let sources = out["sources"].as_array().unwrap().iter();
+    let chain: Vec<&str> = [&out["error"]]
+        .into_iter()
+        .chain(sources)
+        .map(|message| message.as_str().unwrap())
+        .collect();
+    assert!(
+        chain.iter().any(|m| m.contains("Permission denied")),
+        "{out}"
+    );
+    assert!(!chain.iter().any(|m| m.contains("missing")), "{out}");
 }
 
 #[test]

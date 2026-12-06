@@ -955,12 +955,12 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#fa6d4771c9d7448fdc0a5f2391249080c7e3c787"
+source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#f2138ae3402f9852f084705816e9167e9abb67fb"
 
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#2a34ae20a7d152724dfe53c14ff36f30d8733871"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#3329a80cbd89b2eb4fd587c6f68637875c98638a"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -971,14 +971,13 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#a9cc39d66fa493e0f186230cd99cdd131e3ec937"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#8458c3485b2edd13dacb7d741bcbdab8929ae022"
 dependencies = [
  "base64-codec",
  "httparse",
@@ -986,14 +985,13 @@ dependencies = [
  "log",
  "pimalaya-stream",
  "secrecy",
- "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#ce800e6ae0580f0f2bef5ffadc9645616504182e"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#d25a89bb092637926d5fb1b74c27371e8b9d3f04"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1006,14 +1004,13 @@ dependencies = [
  "pimalaya-stream",
  "rand",
  "secrecy",
- "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#d6c4f456f9a2d87c8baa8289530c43710fa1f137"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#417dd31755aa5beec55b00f6fe8109b18087d732"
 dependencies = [
  "io-free",
  "io-http",
@@ -1023,26 +1020,24 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#df1ae57e5700b25202af583aafbcf2cc8dbbdf02"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#ecb0150285501f1811c06e2640384aeb0031ef63"
 dependencies = [
  "gethostname",
  "io-free",
  "log",
  "pimalaya-stream",
- "thiserror",
 ]
 
 [[package]]
 name = "io-managesieve"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#4e8ac327868faba93973ce4757f6070c2334219e"
+source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#cb4cfa74d1a72290827b30bc24ce08933cd01e6e"
 dependencies = [
  "base64",
  "io-free",
@@ -1051,14 +1046,13 @@ dependencies = [
  "pimalaya-stream",
  "rand",
  "secrecy",
- "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#96eed86d8cd35401effa8a295678350569826f45"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#6a01d9f57cc9f2f4e12afd1a115fd92a4dc65a99"
 dependencies = [
  "io-free",
  "libc",
@@ -1068,13 +1062,12 @@ dependencies = [
  "pimalaya-stream",
  "serde",
  "sha2",
- "thiserror",
 ]
 
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#f929198bee80048137d02e89370e9b6e6db52bdb"
+source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#c051d97b6067f6d6e5f68191624d10abab62bd4f"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -1085,14 +1078,13 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-oauth"
 version = "0.8.0"
-source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#2d8079a42ceb4f8c188473c51495ea7fbf8333d6"
+source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#d115f25d7b5551f50bdb5f5a187fe48669b50a23"
 dependencies = [
  "base64-codec",
  "getrandom 0.4.3",
@@ -1106,14 +1098,13 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
- "thiserror",
  "url",
 ]
 
 [[package]]
 name = "io-pim"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim#35a871ed9d56a3f735aef77948ed13cb73fc5075"
+source = "git+https://github.com/pimalaya/io-pim#2479d0cf8d259e10347a95849e0ceb95d04005ac"
 dependencies = [
  "io-free",
  "log",
@@ -1145,13 +1136,12 @@ dependencies = [
 [[package]]
 name = "io-proxy"
 version = "0.3.0"
-source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#14c92a209357f4c12d164dbc44e825cbe271cf5d"
+source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#1bd85bbe44e254e574bb442ab381f50037ebbd28"
 dependencies = [
  "base64-codec",
  "io-free",
  "log",
  "secrecy",
- "thiserror",
 ]
 
 [[package]]
@@ -1174,7 +1164,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#b5256d4b7819f7f24637d30d5e118ba78f0d5778"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#fbc6fbd680a9d9499ce8a075a47087bc3f4f531a"
 dependencies = [
  "base64-codec",
  "bounded-static",
@@ -1187,7 +1177,6 @@ dependencies = [
  "pimalaya-stream",
  "rand",
  "secrecy",
- "thiserror",
  "url",
 ]
 
@@ -1640,7 +1629,7 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#842893a91387b19ce3c880f4ca769cd69fe7e0c5"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#b6de71ee077bf0636ac91a90c62d8c43ad5c978b"
 dependencies = [
  "anyhow",
  "io-free",

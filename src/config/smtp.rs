@@ -34,6 +34,14 @@ pub struct SmtpConfig {
     /// `native-tls` ignoring ALPN.
     #[serde(default = "default_smtp_alpn")]
     pub alpn: Vec<String>,
+    /// Whether a mechanism disclosing a reusable credential may run over a
+    /// cleartext connection.
+    ///
+    /// `plain`, `login`, `oauthbearer` and `xoauth2` hand a passive observer
+    /// something it can replay, so they are refused on an `smtp://` server
+    /// without `starttls`. Set this for a trusted link.
+    #[serde(default)]
+    pub allow_cleartext_auth: bool,
     /// SASL credentials, see [`ImapConfig::sasl`].
     ///
     /// [`ImapConfig::sasl`]: crate::config::imap::ImapConfig::sasl

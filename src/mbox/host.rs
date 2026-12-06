@@ -138,6 +138,9 @@ pub fn now() -> Duration {
 
 /// The directory of a rewrite's temporary file, none for beside the mbox,
 /// and the fallback where that cannot be written to: the system's.
+///
+/// Without the fallback a spool the user cannot write beside could not be
+/// rewritten at all; a copy back failing there names the file it kept.
 pub fn temp_dirs() -> (Option<MboxFsPath>, Option<MboxFsPath>) {
     (None, Some(MboxFsPath::from(env::temp_dir())))
 }

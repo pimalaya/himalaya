@@ -645,8 +645,8 @@ fn names_existing_label(err: &GmailClientError) -> bool {
     matches!(err, GmailClientError::Send(err) if err.api().is_some_and(|api| api.status == 409))
 }
 
-/// Sends `requests` at most [`BATCH_SIZE`] to a batch, retrying a throttled
-/// or transient part after the round's longest `Retry-After`.
+/// Sends `requests` at most [`BATCH_SIZE`] to a batch, retrying a part as
+/// [`is_retryable`] says, after the round's longest `Retry-After`.
 ///
 /// Up to [`BATCH_RETRIES`] times; one answer per request, in order, a part
 /// still failing keeping its last error, an unanswered one missing.
@@ -672,7 +672,10 @@ fn batch_all<T>(
                 };
 
                 match response.result {
-                    Err(err) if attempt < BATCH_RETRIES && is_retryable(&err) => {
+                    Err(err)
+                        if attempt < BATCH_RETRIES
+                            && is_retryable(&requests[index].method, &err) =>
+                    {
                         wait = wait.max(err.retry_after().unwrap_or(BATCH_DEFAULT_WAIT));
                         retry.push(index);
                     }
@@ -689,17 +692,27 @@ fn batch_all<T>(
         pending = retry;
     }
 
-    let missing = || Err(GmailBatchResponseError::Missing);
-    Ok(answers
-        .into_iter()
-        .map(|answer| answer.unwrap_or_else(missing))
-        .collect())
+    let mut done = Vec::with_capacity(answers.len());
+
+    for answer in answers {
+        done.push(answer.unwrap_or(Err(GmailBatchResponseError::Missing)));
+    }
+
+    Ok(done)
 }
 
-/// Whether a batched call is worth sending again: throttled, or a
-/// transient server failure. A part left unanswered is not.
-fn is_retryable(err: &GmailBatchResponseError) -> bool {
-    err.api().is_some_and(GmailApiError::is_retryable)
+/// Whether a batched call sent with `method` is worth sending again.
+///
+/// A rate limit is, whatever the method; a transient server failure only
+/// for a safe method, since a write answered 5xx may have landed. A part
+/// left unanswered is not.
+fn is_retryable(method: &str, err: &GmailBatchResponseError) -> bool {
+    let safe = matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE");
+    let worth = |api: &GmailApiError| {
+        api.is_rate_limited() || (safe && matches!(api.status, 500 | 502 | 503 | 504))
+    };
+
+    err.api().is_some_and(worth)
 }
 
 /// The envelopes of the `answers` to batched `messages.get` of `ids`,
@@ -1016,15 +1029,26 @@ mod tests {
         assert!(parse_addresses("undisclosed-recipients:;").is_empty());
     }
 
-    /// A batch answering each call with what `answer` says for its index
-    /// and round, recording the indexes each round sent.
+    /// A batch of `count` `GET` calls, see [`batch_of`].
     fn batch(
         count: usize,
-        answer: impl Fn(usize, usize) -> Result<u32, GmailBatchResponseError>,
+        answer: impl Fn(usize, usize) -> Result<u32, Box<GmailBatchResponseError>>,
     ) -> (Vec<Result<u32, GmailBatchResponseError>>, Vec<Vec<usize>>) {
-        let requests: Vec<_> = (0..count)
-            .map(|i| GmailBatchRequest {
+        batch_of(&vec!["GET"; count], answer)
+    }
+
+    /// A batch of one call per method, answered as `answer` says for its
+    /// index and round, beside the indexes each round sent.
+    fn batch_of(
+        methods: &[&str],
+        answer: impl Fn(usize, usize) -> Result<u32, Box<GmailBatchResponseError>>,
+    ) -> (Vec<Result<u32, GmailBatchResponseError>>, Vec<Vec<usize>>) {
+        let requests: Vec<_> = methods
+            .iter()
+            .enumerate()
+            .map(|(i, method)| GmailBatchRequest {
                 id: i.to_string(),
+                method: method.to_string(),
                 ..Default::default()
             })
             .collect();
@@ -1040,7 +1064,7 @@ mod tests {
                 .map(|i| GmailBatchResponse {
                     id: i.to_string(),
                     status: None,
-                    result: answer(i, round),
+                    result: answer(i, round).map_err(|err| *err),
                 })
                 .collect())
         })
@@ -1060,9 +1084,9 @@ mod tests {
     #[test]
     fn a_batch_retries_only_the_throttled_parts() {
         let (answers, sent) = batch(52, |i, round| match (i, round) {
-            (1, 0) => Err(throttled()),
-            (2, _) => Err(refused(403, "insufficientPermissions")),
-            (3, _) => Err(GmailBatchResponseError::Missing),
+            (1, 0) => Err(Box::new(throttled())),
+            (2, _) => Err(Box::new(refused(403, "insufficientPermissions"))),
+            (3, _) => Err(Box::new(GmailBatchResponseError::Missing)),
             (i, _) => Ok(i as u32),
         });
 
@@ -1077,11 +1101,33 @@ mod tests {
         assert_eq!(*answers[51].as_ref().unwrap(), 51);
     }
 
+    /// A part answered 5xx is sent again only when its call is safe, since
+    /// a write may have landed; a throttled part whatever its method.
+    #[test]
+    fn a_batch_resends_a_5xx_only_to_a_safe_method() {
+        let unavailable = || {
+            let mut err = api_error(503, "Unavailable");
+            err.retry_after = Some(Duration::ZERO);
+            GmailBatchResponseError::Api(err)
+        };
+        let methods = ["GET", "DELETE", "POST"];
+        let (answers, sent) = batch_of(&methods, |i, round| match (i, round) {
+            (0, 0) | (1, _) => Err(Box::new(unavailable())),
+            (2, 0) => Err(Box::new(throttled())),
+            (i, _) => Ok(i as u32),
+        });
+
+        assert_eq!(sent, [vec![0, 1, 2], vec![0, 2]]);
+        assert_eq!(*answers[0].as_ref().unwrap(), 0);
+        assert_eq!(answers[1].as_ref().unwrap_err().status(), Some(503));
+        assert_eq!(*answers[2].as_ref().unwrap(), 2);
+    }
+
     /// A part still throttled after the retries keeps its last error,
     /// reported `rate-limited`.
     #[test]
     fn a_part_throttled_after_the_retries_is_rate_limited() {
-        let (answers, sent) = batch(1, |_, _| Err(throttled()));
+        let (answers, sent) = batch(1, |_, _| Err(Box::new(throttled())));
 
         assert_eq!(sent.len(), 4);
         let err = answers[0].as_ref().unwrap_err();

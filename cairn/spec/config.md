@@ -15,7 +15,12 @@ The `sieve` block SHALL accept `sieve://`, `sieves://`, and `unix://` servers, a
 
 A bare authority SHALL resolve to `sieve://`, where the `imap` and `smtp` blocks resolve theirs to the implicit-TLS scheme: RFC 5804 registers one port, 4190, and defines STARTTLS as the way to TLS on it, so an implicit-TLS default would reach nothing on a stock server. `sieves://` SHALL stay accepted for the deployments listening for a TLS handshake straight away. `sieve.starttls` left unset SHALL follow the scheme, on for `sieve://` and off for the other two, and setting it on a `sieves://` server SHALL be an error.
 
-A mechanism disclosing a reusable credential SHALL be refused over a cleartext connection unless `sieve.allow-cleartext-auth` is set, which is the configuration RFC 5804 section 5 asks for.
+A mechanism disclosing a reusable credential (`plain`, `login`, `oauthbearer`, `xoauth2`, and IMAP's `LOGIN` command) SHALL be refused over a cleartext connection (an `imap://`, `smtp://` or `sieve://` server without STARTTLS) unless the block's `allow-cleartext-auth` is set (`imap.allow-cleartext-auth`, `smtp.allow-cleartext-auth`, `sieve.allow-cleartext-auth`, off by default), the configuration RFC 5804 section 5 asks of ManageSieve, applied to IMAP and SMTP alike, before the credential is sent: the failure names the mechanism (`PLAIN SASL mechanism refuses to travel over a cleartext connection`), uncoded, exit 1, and `account check` reports it on the backend's row. `scram-sha-256`, which discloses no password, `anonymous` and a `unix://` socket are not refused.
+
+#### Scenario: A password over a cleartext IMAP server
+- GIVEN an account whose `imap.server` is `imap://mail.example.org` without `imap.starttls`, signing in with `imap.sasl.plain`
+- WHEN a command connects
+- THEN it fails before sending the password, unless `imap.allow-cleartext-auth = true`
 
 ### Requirement: Config loading and merge
 Without `-c/--config`, the config SHALL load every existing canonical path as a layer, in this order: `$XDG_CONFIG_HOME/himalaya/config.toml`, `$HOME/.config/himalaya/config.toml`, `$HOME/.himalayarc`. Each layer SHALL be deep-merged on top of the ones before, so `$HOME/.himalayarc` overrides. Paths naming the same file SHALL be read once.

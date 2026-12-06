@@ -368,7 +368,7 @@ mod tests {
             reasons: vec![reason.into()],
             ..Default::default()
         };
-        let err = GmailClientError::Send(GmailSendError::Api(err));
+        let err = GmailClientError::Send(GmailSendError::Api(Box::new(err)));
         Error::from(err).context("Cannot list Gmail labels")
     }
 
@@ -416,7 +416,7 @@ mod tests {
             reasons: vec![String::from("rateLimitExceeded")],
             ..Default::default()
         };
-        let err = GmailHistoryPollError::Send(GmailSendError::Api(err));
+        let err = GmailHistoryPollError::Send(GmailSendError::Api(Box::new(err)));
         let err = Error::from(GmailClientError::HistoryPoll(err)).context("Cannot poll");
 
         assert_eq!(error::code(&err), Some(ErrorCode::RateLimited));
