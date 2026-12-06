@@ -516,10 +516,10 @@ impl GmailClient {
 
     /// Sends a raw message via `messages.send`, which also stores it in Sent,
     /// in the thread it answers, returning the sent message's id.
-    pub fn send_message(&mut self, raw: Vec<u8>) -> Result<String> {
+    pub fn send_message(&mut self, raw: &[u8]) -> Result<String> {
         let message = GmailMessage {
-            thread_id: self.reply_thread_id(&raw)?,
-            raw: Some(encode_raw(&raw)),
+            thread_id: self.reply_thread_id(raw)?,
+            raw: Some(encode_raw(raw)),
             ..Default::default()
         };
         Ok(self.message_send(&message)?.id)

@@ -638,8 +638,8 @@ impl MsgraphClient {
 
     /// Sends a raw RFC 5322 message via `POST /sendMail` (MIME form);
     /// Graph saves it to Sent Items.
-    pub fn send_message(&mut self, raw: Vec<u8>) -> Result<()> {
-        self.mail_send_mime(&raw)?;
+    pub fn send_message(&mut self, raw: &[u8]) -> Result<()> {
+        self.mail_send_mime(raw)?;
         Ok(())
     }
 }

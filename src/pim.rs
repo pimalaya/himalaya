@@ -178,7 +178,7 @@ impl<'r> PimHost<'r> {
     ///
     /// A credential command the account's other backends already ran is
     /// not run again, and one this send ran is handed back to them.
-    pub fn send_message(&mut self, raw: Vec<u8>) -> Result<()> {
+    pub fn send_message(&mut self, raw: &[u8]) -> Result<()> {
         let config = self.smtp_config()?;
         let mut backends = [HimalayaBackend::Smtp(SmtpPimBackend::new(config))];
         let params = submission(raw, None)?;
@@ -195,7 +195,7 @@ impl<'r> PimHost<'r> {
     #[cfg(feature = "imap")]
     pub fn send_and_file(
         &mut self,
-        raw: Vec<u8>,
+        raw: &[u8],
         collection: String,
         flags: Vec<String>,
     ) -> Result<PimMailSendOutput> {
@@ -238,7 +238,7 @@ impl<'r> PimHost<'r> {
     fn send(
         &mut self,
         backends: &mut [HimalayaBackend],
-        params: &PimMailSendParams,
+        params: &PimMailSendParams<'_>,
     ) -> Result<PimMailSendOutput> {
         for command in &self.commands {
             if let Some(value) = self.resolver.get(command) {
@@ -439,8 +439,8 @@ fn smtp_network(smtp: &SmtpConfig, resolver: &mut SecretResolver) -> Result<(Tls
 
 /// The submission of `raw`, its envelope read from its headers, with the
 /// copy asked, if any.
-fn submission(raw: Vec<u8>, copy: Option<PimMailSendCopy>) -> Result<PimMailSendParams> {
-    let envelope = SubmissionEnvelope::parse(&raw)?;
+fn submission(raw: &[u8], copy: Option<PimMailSendCopy>) -> Result<PimMailSendParams<'_>> {
+    let envelope = SubmissionEnvelope::parse(raw)?;
 
     Ok(PimMailSendParams {
         from: envelope.from,

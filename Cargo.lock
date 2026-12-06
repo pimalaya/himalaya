@@ -991,7 +991,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#927947e3b5b7d9418efd41ceea26ee257449e9bb"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#dffd6ff66cb560f5a5a6c0cf2cc021a8ebe71577"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1026,7 +1026,7 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#ecb0150285501f1811c06e2640384aeb0031ef63"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#aa0d809447c32413ef26b1f35d040352f68ca134"
 dependencies = [
  "gethostname",
  "io-free",
@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "io-managesieve"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#cb4cfa74d1a72290827b30bc24ce08933cd01e6e"
+source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#a16ba6fa958bcb6c19948f599abd230d7b0c364d"
 dependencies = [
  "base64",
  "io-free",
@@ -1104,7 +1104,7 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim#2479d0cf8d259e10347a95849e0ceb95d04005ac"
+source = "git+https://github.com/pimalaya/io-pim#93f65f166fbdeac418171c1d84e768a50881375f"
 dependencies = [
  "io-free",
  "log",
@@ -1164,7 +1164,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#6a969b1acb61015b1368c0156eda0e0998a1d06f"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#e26396c992a57bd783d767927045c8ca43ee2e7a"
 dependencies = [
  "base64-codec",
  "bounded-static",

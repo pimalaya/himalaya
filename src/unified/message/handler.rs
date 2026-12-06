@@ -89,7 +89,7 @@ pub fn apply(
         if let Some(mailbox) = mailbox {
             debug!("the backend files the sent copy itself, ignoring `{mailbox}`");
         }
-        client.send_message(None, flags, raw, false)?;
+        client.send_message(None, flags, &raw, false)?;
         return Ok(Outcome::Saved {
             id: None,
             sent: true,
@@ -103,7 +103,7 @@ pub fn apply(
     let copy = match send {
         true => {
             let sent = mailbox.or_else(|| account.mailbox_alias.get("sent").map(String::as_str));
-            client.send_message(sent, flags, raw.clone(), mailbox.is_some())?
+            client.send_message(sent, flags, &raw, mailbox.is_some())?
         }
         false => SentCopy::Owed,
     };

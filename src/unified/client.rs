@@ -731,13 +731,13 @@ impl EmailClient {
         &mut self,
         mailbox: Option<&str>,
         flags: &[Flag],
-        raw: Vec<u8>,
+        raw: &[u8],
         copy: bool,
     ) -> Result<SentCopy> {
         match &mut self.storage {
             #[cfg(feature = "jmap")]
             Some(BackendClient::Jmap(client)) => {
-                return client.send_message(raw).map(|()| SentCopy::Owed);
+                return client.send_message(raw.to_vec()).map(|()| SentCopy::Owed);
             }
             #[cfg(feature = "gmail")]
             Some(BackendClient::Gmail(client)) => {
@@ -762,7 +762,7 @@ impl EmailClient {
             }
             #[cfg(feature = "pimdir")]
             Some(BackendClient::Pimdir(client)) => {
-                let sent = client.send_message(mailbox, raw, copy)?;
+                let sent = client.send_message(mailbox, raw.to_vec(), copy)?;
                 return Ok(match sent.carried {
                     true => SentCopy::Filed(None),
                     false => SentCopy::Owed,
@@ -801,7 +801,7 @@ impl EmailClient {
         smtp: SmtpConfig,
         mailbox: &str,
         flags: &[Flag],
-        raw: Vec<u8>,
+        raw: &[u8],
     ) -> Result<SentCopy> {
         let context = || format!("Message sent, but saving a copy to {mailbox} failed");
 
@@ -826,11 +826,11 @@ impl EmailClient {
 
         let flags = flags.iter().map(|f| flag_from(f).to_string()).collect();
         let mut host = PimHost::with_imap(smtp, &mut self.resolver, client)?;
-        let sent = host.send_and_file(raw.clone(), target.clone(), flags)?;
+        let sent = host.send_and_file(raw, target.clone(), flags)?;
 
         Ok(match sent {
             PimMailSendOutput::Filed(Some(uid)) => SentCopy::Filed(Some(uid)),
-            PimMailSendOutput::Filed(None) => match client.appended_uid(&target, &raw) {
+            PimMailSendOutput::Filed(None) => match client.appended_uid(&target, raw) {
                 Ok(uid) => SentCopy::Filed(uid),
                 Err(err) => {
                     log::debug!("copy filed, its UID lookup failed: {err:#}");
@@ -1129,7 +1129,7 @@ mod tests {
             EmailClient::new(Config::default(), "alice", account_config, Backend::Auto).unwrap();
 
         let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-        assert!(client.send_message(None, &[], raw, false).is_err());
+        assert!(client.send_message(None, &[], &raw, false).is_err());
         assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n");
     }
 
@@ -1161,7 +1161,7 @@ mod tests {
                     .unwrap();
 
             let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-            let Err(err) = client.send_message(None, &[], raw, false) else {
+            let Err(err) = client.send_message(None, &[], &raw, false) else {
                 panic!("send succeeded");
             };
 
@@ -1248,7 +1248,9 @@ mod tests {
             EmailClient::new(Config::default(), "alice", account_config, Backend::Auto).unwrap();
 
         let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-        let sent = client.send_message(Some("Copies"), &[], raw, true).unwrap();
+        let sent = client
+            .send_message(Some("Copies"), &[], &raw, true)
+            .unwrap();
         assert!(matches!(sent, SentCopy::Unfiled(_)));
         assert!(client.is_lost());
 
