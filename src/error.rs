@@ -112,6 +112,9 @@ pub enum ErrorCode {
     SyncVersion,
     /// Another writer holds the pimdir write lock, or an mbox dotlock or
     /// fcntl lock past `mbox.lock.timeout`. Retry.
+    ///
+    /// Also when another program replaced an mbox under a write, or kept
+    /// rewriting it during a scan.
     StoreBusy,
     /// A sync owns the pimdir store: retry once it ends.
     StoreOwned,

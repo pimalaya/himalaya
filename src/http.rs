@@ -72,8 +72,9 @@ impl<C> HttpHost<C> {
     /// A host opening its connections with `tls` and `proxy` as the
     /// requests need them, offering the ALPN protocols of `tls`.
     ///
-    /// A read asking no deadline, the connect, the TLS handshake and each
-    /// write wait [`NET_TIMEOUT`] at most. Nothing is sent yet.
+    /// It offers `http/1.1` when `tls` names none. A read asking no
+    /// deadline, the connect, the TLS handshake and each write wait
+    /// [`NET_TIMEOUT`] at most. Nothing is sent yet.
     pub fn new(tls: Tls, proxy: Proxy, context: C) -> Self {
         Self::with_timeout(tls, proxy, context, Some(NET_TIMEOUT))
     }
@@ -82,7 +83,9 @@ impl<C> HttpHost<C> {
     /// handshake and write waiting `read_timeout` at most.
     fn with_timeout(tls: Tls, proxy: Proxy, context: C, read_timeout: Option<Duration>) -> Self {
         let mut layer = HttpLayer::default();
-        layer.alpn = tls.rustls.alpn.clone();
+        if !tls.rustls.alpn.is_empty() {
+            layer.alpn = tls.rustls.alpn.clone();
+        }
 
         let mut net = NetHost::new(tls, proxy);
         net.set_read_timeout(read_timeout);
@@ -167,7 +170,7 @@ impl HttpNet {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::{BufRead, BufReader},
+        io::{BufRead, BufReader, Read},
         net::TcpListener,
         pin::pin,
         sync::mpsc,
@@ -326,5 +329,50 @@ mod tests {
             matches!(err, HttpSendError::Net(NetError::TimedOut)),
             "{err:?}"
         );
+    }
+
+    /// The ClientHello a host built on `tls` sends, read by a peer that
+    /// answers nothing.
+    fn client_hello(tls: Tls) -> Vec<u8> {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let peer = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = vec![0; 5];
+            stream.read_exact(&mut hello).unwrap();
+            let len = usize::from(u16::from_be_bytes([hello[3], hello[4]]));
+            hello.resize(5 + len, 0);
+            stream.read_exact(&mut hello[5..]).unwrap();
+            hello
+        });
+
+        let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+        let mut host = HttpHost::with_timeout(tls, Proxy::None, (), Some(DEADLINE));
+        let params = HttpSendParams::new(HttpRequest::get(url));
+        let _ = host.pump(pin!(http_send(Io::<Http>::new(), params)));
+
+        peer.join().unwrap()
+    }
+
+    /// Whether `hello` offers the ALPN protocol `id`, its length first.
+    fn offers(hello: &[u8], id: &str) -> bool {
+        let mut entry = vec![id.len() as u8];
+        entry.extend_from_slice(id.as_bytes());
+        hello.windows(entry.len()).any(|window| window == entry)
+    }
+
+    /// The host offers `http/1.1` by ALPN when the configuration names no
+    /// protocol, and the configured ones alone otherwise.
+    #[test]
+    fn the_host_offers_http_1_1_unless_the_configuration_names_others() {
+        let hello = client_hello(Tls::default());
+        assert!(offers(&hello, "http/1.1"));
+
+        let mut tls = Tls::default();
+        tls.rustls.alpn = vec![String::from("h2")];
+        let hello = client_hello(tls);
+        assert!(offers(&hello, "h2"));
+        assert!(!offers(&hello, "http/1.1"));
     }
 }

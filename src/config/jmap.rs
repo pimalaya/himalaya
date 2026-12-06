@@ -27,7 +27,7 @@ pub struct JmapConfig {
     /// ALPN identifiers offered during the TLS handshake, defaulting to
     /// `["http/1.1"]`, JMAP riding on HTTP/1.1.
     ///
-    /// An empty list skips ALPN negotiation. Only rustls reads it,
+    /// An empty list offers `http/1.1` too. Only rustls reads it,
     /// `native-tls` ignoring ALPN.
     #[serde(default = "default_jmap_alpn")]
     pub alpn: Vec<String>,

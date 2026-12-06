@@ -312,7 +312,7 @@ fn connect_msgraph(
 /// a store the listing cannot walk fails here rather than on first use.
 #[cfg(feature = "maildir")]
 fn connect_maildir(maildir_config: &crate::config::maildir::MaildirConfig) -> Result<()> {
-    let client = crate::maildir::client::MaildirClient::new(maildir_config.clone());
+    let mut client = crate::maildir::client::MaildirClient::new(maildir_config.clone());
     client.list_mailboxes(false)?;
 
     Ok(())

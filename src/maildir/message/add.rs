@@ -7,7 +7,7 @@ use std::{fmt, path::PathBuf};
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_maildir::flag::MaildirFlags;
+use io_maildir::{client::MaildirClient as _, flag::MaildirFlags};
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -52,7 +52,9 @@ impl MaildirMessageAddCommand {
         let msg = self.message.parse()?;
         let flags = MaildirFlags::from_iter(self.flags.into_iter().map(Into::into));
 
-        let (id, path) = client.store(maildir, self.subdir.into(), flags, msg)?;
+        let stored = client.entry_store(&maildir, self.subdir.into(), &flags, msg)?;
+        let id = stored.id;
+        let path = stored.path;
         let path = PathBuf::from(path.into_string());
 
         printer.out(MaildirMessageAddOutput { id, path })

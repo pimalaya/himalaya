@@ -30,7 +30,7 @@ pub struct MsgraphConfig {
     /// ALPN identifiers offered during the TLS handshake, defaulting to
     /// `["http/1.1"]`, the Graph API riding on HTTP/1.1.
     ///
-    /// An empty list skips ALPN negotiation. Only rustls reads it,
+    /// An empty list offers `http/1.1` too. Only rustls reads it,
     /// `native-tls` ignoring ALPN.
     #[serde(default = "default_msgraph_alpn")]
     pub alpn: Vec<String>,

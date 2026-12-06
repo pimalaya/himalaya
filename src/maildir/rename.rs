@@ -7,6 +7,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use clap::Parser;
+use io_maildir::client::MaildirClient as _;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -63,7 +64,7 @@ impl MaildirMailboxRenameCommand {
         }
 
         let from = client.relative_name(&maildir);
-        client.rename_maildir(from, to)?;
+        client.maildir_rename(&from, &to)?;
 
         printer.out(IdReceipt {
             id: target.as_str().to_owned(),

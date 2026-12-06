@@ -1,7 +1,7 @@
 //! # Maildir backend
 //!
 //! The Maildir adapter of the unified client, glue over the
-//! io-maildir client [`MaildirClient`] wraps.
+//! Maildir host [`MaildirClient`] wraps.
 //!
 //! Each method takes and returns the CLI's own [`crate::unified::email`]
 //! types, so the work here is converting between those and io-maildir's.
@@ -25,9 +25,10 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use io_maildir::{
-    client::{MaildirClientError, MaildirUnreadableEntry},
+    client::{MaildirClient as _, MaildirClientError},
     entry::{
         MaildirEntry, MaildirFullEntry, get::MaildirEntryGetError, locate::MaildirEntryLocateError,
+        read::MaildirUnreadableEntry,
     },
     flag::{MaildirFlag, MaildirFlags},
     maildir::{Maildir, MaildirSubdir},
@@ -41,11 +42,11 @@ impl MaildirClient {
     /// role; an unreadable folder is an item error.
     ///
     /// `with_counts` is ignored: Maildir does not surface counts cheaply.
-    pub fn list_mailboxes(&self, _with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
+    pub fn list_mailboxes(&mut self, _with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
         self.ensure_root()?;
 
         let inbox = self.inbox().map(|inbox| inbox.path().to_string());
-        let listing = self.list_maildirs()?;
+        let listing = self.maildir_list()?;
         let mut mailboxes: Vec<Mailbox> = listing
             .maildirs
             .into_iter()
@@ -79,7 +80,7 @@ impl MaildirClient {
     /// Lists envelopes of `mailbox` by `Date:` descending, paginated; a file
     /// unreadable or holding no header field is a first-page item error.
     pub fn list_envelopes(
-        &self,
+        &mut self,
         mailbox: &str,
         page: Option<u32>,
         page_size: Option<u32>,
@@ -92,14 +93,14 @@ impl MaildirClient {
     /// Lists envelopes as [`Self::list_envelopes`] does, beside how many
     /// messages the mailbox holds: the entries the listing read.
     pub fn list_envelopes_counted(
-        &self,
+        &mut self,
         mailbox: &str,
         page: Option<u32>,
         page_size: Option<u32>,
         _with_attachment: bool,
     ) -> Result<(Outcome<EnvelopePage>, Option<u64>)> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entries: Vec<_> = self.list_entries(maildir.clone())?.into_iter().collect();
+        let entries: Vec<_> = self.entry_list(&maildir)?.into_iter().collect();
         let total = u64::try_from(entries.len()).ok();
         let mut envelopes = Vec::new();
         let mut headerless = Vec::new();
@@ -110,7 +111,7 @@ impl MaildirClient {
                     Some(envelope) => envelopes.push(envelope),
                     None => headerless.push(entry.id().unwrap_or_default().to_owned()),
                 }
-            });
+            })?;
 
         envelopes.sort_by_key(|envelope| std::cmp::Reverse(envelope.date));
 
@@ -128,7 +129,7 @@ impl MaildirClient {
     /// Searches envelopes of `mailbox` client-side, body clauses reusing the
     /// already-read message bytes.
     pub fn search_envelopes(
-        &self,
+        &mut self,
         mailbox: &str,
         query: Option<&SearchEmailsQuery>,
         page: Option<u32>,
@@ -136,7 +137,7 @@ impl MaildirClient {
         _with_attachment: bool,
     ) -> Result<Outcome<EnvelopePage>> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entries: Vec<_> = self.list_entries(maildir.clone())?.into_iter().collect();
+        let entries: Vec<_> = self.entry_list(&maildir)?.into_iter().collect();
         let mut hits: Vec<Envelope> = Vec::new();
         let mut headerless = Vec::new();
 
@@ -152,7 +153,7 @@ impl MaildirClient {
             if keep {
                 hits.push(envelope);
             }
-        });
+        })?;
 
         sort_envelopes(&mut hits, query.and_then(|q| q.sort.as_deref()));
 
@@ -168,26 +169,26 @@ impl MaildirClient {
     /// Reads `entries` [`READ_CHUNK`] files at a time into `visit`, so a
     /// listing holds a chunk, never the mailbox; returns the unreadable ones.
     fn visit_entries(
-        &self,
+        &mut self,
         maildir: &Maildir,
         entries: &[MaildirEntry],
         mut visit: impl FnMut(&MaildirFullEntry),
-    ) -> Vec<MaildirUnreadableEntry> {
+    ) -> Result<Vec<MaildirUnreadableEntry>> {
         let mut unreadable = Vec::new();
 
         for chunk in entries.chunks(READ_CHUNK) {
-            let read = self.read_readable_entries(maildir, chunk);
+            let read = self.entry_read_readable(maildir, chunk)?;
             read.entries.iter().for_each(&mut visit);
             unreadable.extend(read.unreadable);
         }
 
-        unreadable
+        Ok(unreadable)
     }
 
     /// Adds, sets, or removes `flags` on the messages of `ids` the Maildir
     /// holds, returning how many it found beside the unknown ids.
     pub fn store_flags(
-        &self,
+        &mut self,
         mailbox: &str,
         ids: &[&str],
         flags: &[Flag],
@@ -199,9 +200,9 @@ impl MaildirClient {
 
         for id in &found {
             match op {
-                FlagOp::Add => self.add_flags(maildir.clone(), *id, maildir_flags.clone())?,
-                FlagOp::Set => self.set_flags(maildir.clone(), *id, maildir_flags.clone())?,
-                FlagOp::Remove => self.remove_flags(maildir.clone(), *id, maildir_flags.clone())?,
+                FlagOp::Add => self.flags_add(&maildir, id, &maildir_flags)?,
+                FlagOp::Set => self.flags_set(&maildir, id, &maildir_flags)?,
+                FlagOp::Remove => self.flags_remove(&maildir, id, &maildir_flags)?,
             }
         }
 
@@ -214,13 +215,13 @@ impl MaildirClient {
     /// Reads one message's raw RFC 5322 bytes and its flags from
     /// `mailbox`.
     pub fn get_message(
-        &self,
+        &mut self,
         mailbox: &str,
         id: &str,
         seen: bool,
     ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entry = match self.get(maildir.clone(), id) {
+        let entry = match self.entry_get(&maildir, id) {
             Ok(entry) => entry,
             Err(MaildirClientError::EntryGet(MaildirEntryGetError::Locate(
                 MaildirEntryLocateError::NotFound(_),
@@ -246,22 +247,22 @@ impl MaildirClient {
 
     /// Stores `raw` under `mailbox`'s `cur/` with `flags`, returning the
     /// assigned Maildir id.
-    pub fn add_message(&self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
+    pub fn add_message(&mut self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
         let maildir_flags = flags_to_maildir(flags);
-        let (id, _path) = self.store(maildir, MaildirSubdir::Cur, maildir_flags, raw)?;
-        Ok(id)
+        let stored = self.entry_store(&maildir, MaildirSubdir::Cur, &maildir_flags, raw)?;
+        Ok(stored.id)
     }
 
     /// Copies the messages of `ids` `from` holds to `to`, returning how
     /// many it found beside the unknown ids.
-    pub fn copy_messages(&self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
+    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
         let source = self.resolve_maildir(Path::new(from))?;
         let target = self.resolve_maildir(Path::new(to))?;
         let (found, errors) = self.found(&source, ids)?;
 
         for id in &found {
-            self.copy(*id, source.clone(), target.clone(), None)?;
+            self.entry_copy(id, &source, &target, None)?;
         }
 
         Ok(Outcome {
@@ -275,14 +276,14 @@ impl MaildirClient {
     ///
     /// A move within one Maildir changes nothing, the ids kept, rather
     /// than re-delivering each message under a new id.
-    pub fn move_messages(&self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
+    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
         let source = self.resolve_maildir(Path::new(from))?;
         let target = self.resolve_maildir(Path::new(to))?;
         let (found, errors) = self.found(&source, ids)?;
 
         if source.path() != target.path() {
             for id in &found {
-                self.r#move(*id, source.clone(), target.clone(), None)?;
+                self.entry_move(id, &source, &target, None)?;
             }
         }
 
@@ -297,12 +298,13 @@ impl MaildirClient {
     ///
     /// An existing folder is refused under `mailbox-duplicate`, as IMAP's
     /// `CREATE` refuses one.
-    pub fn create_mailbox(&self, name: &str, parent: Option<&str>) -> Result<(String, String)> {
+    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<(String, String)> {
         self.validate_level(name)?;
 
         let path = match parent {
             Some(parent) => {
-                let parent = self.relative_name(&self.resolve_maildir(Path::new(parent))?);
+                let parent = self.resolve_maildir(Path::new(parent))?;
+                let parent = self.relative_name(&parent);
                 match parent.is_empty() {
                     true => name.to_string(),
                     false => child_path(&parent, '/', name),
@@ -314,7 +316,7 @@ impl MaildirClient {
         validate_maildir_name(Path::new(&path))?;
         let target = self.store.resolve(&path.as_str().into());
         refuse_existing(Path::new(target.as_str()), &path)?;
-        self.create_maildir(path.clone())?;
+        self.maildir_create(&path)?;
 
         let id = self.resolve_maildir(Path::new(&path))?.path().to_string();
         Ok((id, path))
@@ -322,7 +324,7 @@ impl MaildirClient {
 
     /// Renames the last level of `mailbox` to `name`, returning its new id
     /// and name; an existing target and the root are refused.
-    pub fn rename_mailbox(&self, mailbox: &str, name: &str) -> Result<(String, String)> {
+    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<(String, String)> {
         self.validate_level(name)?;
 
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
@@ -339,7 +341,7 @@ impl MaildirClient {
         if Path::new(target.as_str()).exists() {
             bail!("Cannot rename Maildir `{from}` to `{to}`: `{to}` already exists");
         }
-        self.rename_maildir(from, to.clone())?;
+        self.maildir_rename(&from, &to)?;
 
         let id = self.resolve_maildir(Path::new(&to))?.path().to_string();
         Ok((id, to))
@@ -351,7 +353,7 @@ impl MaildirClient {
     /// Refuses the root (the whole store), a Maildir holding others (naming
     /// them, as IMAP servers keeping inferiors do), and one holding any
     /// directory besides `cur`, `new` and `tmp`, which removal would take.
-    pub fn delete_mailbox(&self, mailbox: &str) -> Result<String> {
+    pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<String> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
         if self.is_root(&maildir) {
             let name = self.mailbox_name(&maildir);
@@ -362,7 +364,7 @@ impl MaildirClient {
         let prefix = format!("{name}/");
 
         let mut children: Vec<String> = self
-            .list_maildirs()?
+            .maildir_list()?
             .maildirs
             .iter()
             .map(|maildir| self.relative_name(maildir))
@@ -388,7 +390,7 @@ impl MaildirClient {
             bail!("Cannot delete Maildir `{name}`: it holds `{children}`; delete them first");
         }
 
-        self.delete_maildir(name)?;
+        self.maildir_delete(&name)?;
         Ok(maildir.path().to_string())
     }
 
@@ -403,12 +405,12 @@ impl MaildirClient {
 
     /// Permanently unlinks the messages of `ids`, returning how many it
     /// found beside the unknown ids.
-    pub fn delete_messages(&self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
+    pub fn delete_messages(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
         let (found, errors) = self.found(&maildir, ids)?;
 
         for id in &found {
-            self.delete_entry(maildir.clone(), *id)?;
+            self.entry_delete(&maildir, id)?;
         }
 
         Ok(Outcome {
@@ -420,7 +422,7 @@ impl MaildirClient {
     /// The ids of `ids` `maildir` holds, each entry once, every id checked
     /// before the first write, beside the error of each unknown one.
     fn found<'a>(
-        &self,
+        &mut self,
         maildir: &Maildir,
         ids: &[&'a str],
     ) -> Result<(Vec<&'a str>, Vec<ItemError>)> {
@@ -431,7 +433,7 @@ impl MaildirClient {
 
     /// The ids of `ids`, each entry once, all checked before any write: one
     /// unknown id refuses the whole set, naming the unknown ones.
-    pub fn found_all<'a>(&self, maildir: &Maildir, ids: &[&'a str]) -> Result<Vec<&'a str>> {
+    pub fn found_all<'a>(&mut self, maildir: &Maildir, ids: &[&'a str]) -> Result<Vec<&'a str>> {
         let (found, missing) = self.locate_all(maildir, ids)?;
 
         if !missing.is_empty() {
@@ -448,11 +450,11 @@ impl MaildirClient {
     /// Splits `ids` into the ones `maildir` holds, each entry once, and
     /// the unknown ones.
     fn locate_all<'a>(
-        &self,
+        &mut self,
         maildir: &Maildir,
         ids: &[&'a str],
     ) -> Result<(Vec<&'a str>, Vec<&'a str>)> {
-        let located = self.locate_many(maildir.clone(), ids)?;
+        let located = self.entry_locate_many(maildir, ids)?;
         let mut paths = HashSet::new();
         let mut unknown = HashSet::new();
         let mut found = Vec::with_capacity(ids.len());
@@ -473,7 +475,7 @@ impl MaildirClient {
 
 /// Converts one [`Maildir`] into the unified [`Mailbox`] shape: `id` is
 /// the on-disk path, `name` the [`MaildirClient::mailbox_name`].
-fn mailbox_from(client: &MaildirClient, maildir: Maildir) -> Mailbox {
+fn mailbox_from(client: &mut MaildirClient, maildir: Maildir) -> Mailbox {
     Mailbox {
         name: client.mailbox_name(&maildir),
         id: maildir.path().to_string(),
@@ -585,7 +587,7 @@ mod tests {
     /// message, returning its id.
     fn fixture() -> (tempfile::TempDir, MaildirClient, String) {
         let dir = tempdir().unwrap();
-        let client = MaildirClient::new(MaildirConfig {
+        let mut client = MaildirClient::new(MaildirConfig {
             root: dir.path().to_path_buf(),
             keywords: Default::default(),
             layout: Default::default(),
@@ -599,7 +601,7 @@ mod tests {
 
     #[test]
     fn unknown_ids_are_item_errors_before_any_write_and_repeats_count_once() {
-        let (_dir, client, id) = fixture();
+        let (_dir, mut client, id) = fixture();
         client.create_mailbox("B", None).unwrap();
         let flagged = [Flag::from_iana(IanaFlag::Flagged)];
         let missing = |outcome: &Outcome<usize>| -> Vec<Option<String>> {
@@ -639,7 +641,7 @@ mod tests {
 
     #[test]
     fn a_store_with_dovecot_files_lists_and_a_missing_root_fails() {
-        let (dir, client, _) = fixture();
+        let (dir, mut client, _) = fixture();
         fs::write(dir.path().join("A/dovecot-uidlist"), b"").unwrap();
         fs::write(dir.path().join("A/dovecot-keywords"), b"").unwrap();
 
@@ -652,7 +654,7 @@ mod tests {
             .collect();
         assert_eq!(names, ["A"]);
 
-        let missing = MaildirClient::new(MaildirConfig {
+        let mut missing = MaildirClient::new(MaildirConfig {
             root: dir.path().join("missing"),
             keywords: Default::default(),
             layout: Default::default(),
@@ -663,7 +665,7 @@ mod tests {
 
     #[test]
     fn a_mailbox_write_keeps_one_listable_level() {
-        let (dir, client, _) = fixture();
+        let (dir, mut client, _) = fixture();
 
         for name in ["cur", ".hidden", "x/y"] {
             assert!(client.create_mailbox(name, None).is_err(), "{name}");
@@ -690,7 +692,7 @@ mod tests {
     /// messages; a file in the way is no mailbox, refused uncoded.
     #[test]
     fn an_existing_folder_is_not_created_again() {
-        let (dir, client, id) = fixture();
+        let (dir, mut client, id) = fixture();
         client.create_mailbox("Kid", Some("A")).unwrap();
 
         for (name, parent, path) in [("A", None, "A"), ("Kid", Some("A"), "A/Kid")] {
@@ -709,7 +711,7 @@ mod tests {
 
     #[test]
     fn deleting_or_renaming_the_root_leaves_the_store_whole() {
-        let (dir, client, id) = fixture();
+        let (dir, mut client, id) = fixture();
         for subdir in ["cur", "new", "tmp"] {
             fs::create_dir(dir.path().join(subdir)).unwrap();
         }
@@ -733,7 +735,7 @@ mod tests {
 
     #[test]
     fn a_maildir_holding_an_unlisted_folder_is_not_deleted() {
-        let (dir, client, _) = fixture();
+        let (dir, mut client, _) = fixture();
         fs::create_dir_all(dir.path().join("A/.hidden/cur")).unwrap();
         fs::create_dir_all(dir.path().join("A/Half/cur")).unwrap();
 
@@ -744,7 +746,7 @@ mod tests {
 
     #[test]
     fn a_page_counts_the_whole_mailbox() {
-        let (_dir, client, _) = fixture();
+        let (_dir, mut client, _) = fixture();
         client
             .add_message("A", &[], b"Subject: Two\r\n\r\nbody".to_vec())
             .unwrap();
@@ -767,7 +769,7 @@ mod tests {
 
     #[test]
     fn a_move_within_one_maildir_keeps_the_id() {
-        let (dir, client, id) = fixture();
+        let (dir, mut client, id) = fixture();
         let path = dir.path().join("A").to_string_lossy().into_owned();
 
         assert_eq!(client.move_messages("A", &path, &[&id]).unwrap().value, 1);
@@ -786,7 +788,7 @@ mod tests {
 
     #[test]
     fn the_raw_lookup_refuses_a_set_holding_an_unknown_id() {
-        let (_dir, client, id) = fixture();
+        let (_dir, mut client, id) = fixture();
         let maildir = client.resolve_maildir(Path::new("A")).unwrap();
 
         let err = client.found_all(&maildir, &[&id, "nope", &id]).unwrap_err();
@@ -802,7 +804,7 @@ mod tests {
     fn an_unreadable_message_is_an_item_error_of_the_first_page() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (dir, client, _) = fixture();
+        let (dir, mut client, _) = fixture();
         let locked = client
             .add_message("A", &[], b"Subject: Locked\r\n\r\nbody".to_vec())
             .unwrap();
@@ -841,7 +843,7 @@ mod tests {
     fn an_unreadable_folder_is_an_item_error() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (dir, client, _) = fixture();
+        let (dir, mut client, _) = fixture();
         let locked = dir.path().join("Locked");
         for subdir in ["cur", "new", "tmp"] {
             fs::create_dir_all(locked.join(subdir)).unwrap();
@@ -917,7 +919,7 @@ mod tests {
     /// error out of the rows, as an unreadable file is.
     #[test]
     fn a_file_holding_no_header_field_is_an_item_error_of_the_first_page() {
-        let (dir, client, _) = fixture();
+        let (dir, mut client, _) = fixture();
         let files: [(&str, &[u8]); 4] = [
             ("1.empty", b""),
             ("2.bytes", b"\x00\x01\xff\xfe"),

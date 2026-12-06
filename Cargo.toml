@@ -21,8 +21,8 @@ smtp = ["dep:io-smtp", "dep:io-free", "dep:io-pim", "dep:mime-rs", "io-smtp/std"
 jmap = ["dep:io-jmap", "dep:io-free", "dep:io-http", "dep:mime-rs", "io-jmap/std", "io-jmap/schemars", "pimalaya-stream/net"]
 gmail = ["dep:io-gmail", "dep:io-free", "dep:io-http", "dep:mime-rs", "io-gmail/std", "io-gmail/schemars", "pimalaya-stream/net"]
 msgraph = ["dep:io-msgraph", "dep:io-free", "dep:io-http", "dep:mime-rs", "io-msgraph/std", "io-msgraph/schemars", "pimalaya-stream/net"]
-maildir = ["dep:io-maildir", "dep:mime-rs", "io-maildir/client", "io-pimdir/mail"]
-mbox = ["dep:io-mbox", "dep:mime-rs", "dep:sha2", "io-mbox/client", "io-mbox/serde", "io-pimdir/mail"]
+maildir = ["dep:io-maildir", "dep:io-free", "dep:mime-rs", "io-maildir/std", "io-pimdir/mail", "pimalaya-stream/fs"]
+mbox = ["dep:io-mbox", "dep:io-free", "dep:mime-rs", "dep:sha2", "io-mbox/std", "io-mbox/serde", "io-pimdir/mail", "pimalaya-stream/fs", "pimalaya-stream/time"]
 sieve = ["dep:io-managesieve", "dep:io-free", "io-managesieve/std", "io-managesieve/scram", "pimalaya-stream/net"]
 pimdir = ["dep:mime-rs", "io-pimdir/client", "io-pimdir/search", "io-pimdir/mail", "pimalaya-cli/prompt"]
 vendored = ["pimalaya-stream/vendored", "io-pimdir/vendored"]
@@ -89,7 +89,9 @@ io-gmail = { git = "https://github.com/pimalaya/io-gmail", branch = "coroutine-v
 io-http = { git = "https://github.com/pimalaya/io-http", branch = "coroutine-v2" }
 io-imap = { git = "https://github.com/pimalaya/io-imap", branch = "coroutine-v2" }
 io-jmap = { git = "https://github.com/pimalaya/io-jmap", branch = "coroutine-v2" }
+io-maildir = { git = "https://github.com/pimalaya/io-maildir", branch = "coroutine-v2" }
 io-managesieve = { git = "https://github.com/pimalaya/io-managesieve", branch = "coroutine-v2" }
+io-mbox = { git = "https://github.com/pimalaya/io-mbox", branch = "coroutine-v2" }
 io-msgraph = { git = "https://github.com/pimalaya/io-msgraph", branch = "coroutine-v2" }
 io-oauth = { git = "https://github.com/pimalaya/io-oauth", branch = "coroutine-v2" }
 io-pim.git = "https://github.com/pimalaya/io-pim"

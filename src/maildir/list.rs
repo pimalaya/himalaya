@@ -7,6 +7,7 @@ use std::{fmt, path::PathBuf};
 
 use anyhow::Result;
 use clap::Parser;
+use io_maildir::client::MaildirClient as _;
 use log::warn;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
@@ -30,7 +31,7 @@ impl MaildirMailboxListCommand {
         client: &mut MaildirClient,
     ) -> Result<()> {
         client.ensure_root()?;
-        let listing = client.list_maildirs()?;
+        let listing = client.maildir_list()?;
 
         for folder in &listing.unreadable {
             let error = folder.error.to_string();

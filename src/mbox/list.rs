@@ -29,7 +29,7 @@ impl MboxMailboxListCommand {
         client: &mut MboxClient,
     ) -> Result<()> {
         client.check_root()?;
-        let mboxes = client.list_mboxes()?;
+        let mboxes = client.mbox_list_readable()?;
 
         printer.out(MboxListOutput {
             account: account.name().to_string(),

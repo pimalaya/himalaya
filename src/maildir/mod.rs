@@ -10,6 +10,7 @@ pub mod client;
 pub mod create;
 pub mod delete;
 pub mod flag;
+pub mod host;
 pub mod list;
 pub mod message;
 pub mod rename;

@@ -397,7 +397,7 @@ mod tests {
             std::fs::create_dir_all(dir.path().join("Trash").join(subdir)).unwrap();
             std::fs::create_dir_all(dir.path().join("Sent").join(subdir)).unwrap();
         }
-        let client = MaildirClient::new(MaildirConfig {
+        let mut client = MaildirClient::new(MaildirConfig {
             root: dir.path().to_path_buf(),
             keywords: Default::default(),
             layout: Default::default(),

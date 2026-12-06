@@ -1030,11 +1030,12 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c41dd642096f7d5c04ce782a72e6664a0d11cad8bd67738a1fa15eacdf83118"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#1ae53983302b03dbf2113d95eede0993fe2f1277"
 dependencies = [
  "gethostname",
+ "io-free",
  "log",
+ "pimalaya-stream",
  "thiserror",
 ]
 
@@ -1057,13 +1058,14 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5afb6bc225097db1e17c4937fe365d29fb4a1b2f7e66416579bc6e6b7ee88da3"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#957915924512010f3c526bd361e9b2fc417546a2"
 dependencies = [
+ "io-free",
  "libc",
  "log",
  "mail-parser",
  "memchr",
+ "pimalaya-stream",
  "serde",
  "sha2",
  "thiserror",
@@ -1638,7 +1640,7 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#0d79cfe96d2f6c1ddc678a998d592d070c023ae1"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#52e718f9dfb6232017372dc08ee1534f9bbc6ac0"
 dependencies = [
  "anyhow",
  "io-free",
@@ -1647,6 +1649,7 @@ dependencies = [
  "native-tls",
  "rustls",
  "rustls-platform-verifier",
+ "same-file",
  "secrecy",
  "uds_windows",
  "url",

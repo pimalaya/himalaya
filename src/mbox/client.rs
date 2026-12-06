@@ -1,6 +1,6 @@
 //! # mbox client
 //!
-//! The wrapper around io-mbox's client every mbox-specific subcommand
+//! The wrapper around Himalaya's mbox host every mbox-specific subcommand
 //! receives, plus the index sync both the subcommands and the unified
 //! adapter go through.
 //!
@@ -16,11 +16,16 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use io_mbox::{
-    client::{MboxClient as Inner, MboxClientError},
-    coroutine::{MboxCoroutine, MboxYield},
+    client::{IO, MboxClientError},
+    entry::{
+        append::MboxEntryAppendError, copy::MboxEntryCopyError, r#move::MboxEntryMoveError,
+        update::MboxEntryUpdateError,
+    },
     format::MboxFormat,
     from_line::MboxFromLine,
-    index::sync::{MboxIndexSync, MboxIndexSyncOptions, MboxIndexSyncOutcome},
+    index::sync::{
+        MboxIndexSyncError, MboxIndexSyncOptions, MboxIndexSyncOutcome, mbox_index_sync,
+    },
     lock::MboxLockOptions,
     path::{MboxFsPath, MboxPath},
     store::{INBOX, SBD},
@@ -34,11 +39,11 @@ use crate::{
         mbox::{MboxConfig, MboxFormatConfig},
     },
     error::{ErrorCode, mailbox_not_found},
-    mbox::cache::MboxCache,
+    mbox::{
+        cache::MboxCache,
+        host::{HEAD_LEN, MboxHost},
+    },
 };
-
-/// How many bytes of a file tell whether it opens an mbox.
-const HEAD_LEN: usize = 1024;
 
 impl From<MboxFormatConfig> for MboxFormat {
     fn from(format: MboxFormatConfig) -> Self {
@@ -53,7 +58,7 @@ impl From<MboxFormatConfig> for MboxFormat {
 
 /// An mbox client rooted at the configured directory.
 pub struct MboxClient {
-    inner: Inner,
+    host: MboxHost,
     /// Where the per-file caches live, `None` when the platform has no
     /// cache directory.
     pub cache_dir: Option<PathBuf>,
@@ -63,12 +68,12 @@ impl MboxClient {
     /// Builds a client rooted at the configured directory, with the
     /// configured spool, format and locks.
     pub fn new(config: MboxConfig) -> Self {
-        let mut inner = Inner::new(config.root.as_path());
-        inner.store.inbox = config.inbox.as_deref().map(Into::into);
-        inner.store.thunderbird = config.thunderbird;
-        inner.format = config.format.into();
-        inner.scanner.content_length = inner.format.has_content_length();
-        inner.lock = MboxLockOptions {
+        let mut host = MboxHost::new(config.root.as_path());
+        host.store.inbox = config.inbox.as_deref().map(Into::into);
+        host.store.thunderbird = config.thunderbird;
+        host.format = config.format.into();
+        host.scanner.content_length = host.format.has_content_length();
+        host.lock = MboxLockOptions {
             skip_dotlock: !config.lock.dotlock,
             skip_fcntl: !config.lock.fcntl,
             timeout_secs: config.lock.timeout,
@@ -77,7 +82,7 @@ impl MboxClient {
 
         let cache_dir = dirs::cache_dir().map(|dir| dir.join("himalaya").join("mbox"));
 
-        Self { inner, cache_dir }
+        Self { host, cache_dir }
     }
 
     /// Resolves a mailbox argument to its file.
@@ -156,13 +161,14 @@ impl MboxClient {
         Ok(path)
     }
 
-    /// Runs an io-mbox coroutine like [`Inner::run`], its failure coded.
-    pub fn exec<C, T, E>(&self, coroutine: C) -> Result<T>
+    /// Runs an io-mbox coroutine like [`MboxHost::pump`], its failure
+    /// coded.
+    pub fn exec<F, T, E>(&self, coroutine: F) -> Result<T>
     where
-        C: MboxCoroutine<Yield = MboxYield, Return = std::result::Result<T, E>>,
+        F: Future<Output = std::result::Result<T, E>>,
         MboxClientError: From<E>,
     {
-        self.run(coroutine).map_err(mbox_error)
+        self.pump(coroutine).map_err(mbox_error)
     }
 
     /// Fails when the root is no directory, so a mistyped `mbox.root` does
@@ -187,7 +193,7 @@ impl MboxClient {
             scanner: self.scanner.clone(),
             chunk_size: self.chunk_size,
         };
-        let output = self.exec(MboxIndexSync::new(path.clone(), index, opts))?;
+        let output = self.exec(mbox_index_sync(IO, path, index, &opts))?;
         cache.index = Some(output.index);
 
         if output.outcome != MboxIndexSyncOutcome::Reused {
@@ -199,16 +205,16 @@ impl MboxClient {
 }
 
 impl Deref for MboxClient {
-    type Target = Inner;
+    type Target = MboxHost;
 
     fn deref(&self) -> &Self::Target {
-        &self.inner
+        &self.host
     }
 }
 
 impl DerefMut for MboxClient {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
+        &mut self.host
     }
 }
 
@@ -232,8 +238,10 @@ pub fn build_mbox_client(
     Ok((account, MboxClient::new(mbox_config)))
 }
 
-/// An io-mbox failure, `store-busy` past `mbox.lock.timeout`; a dotlock
-/// the user may not create names the key that skips it.
+/// An io-mbox failure, `store-busy` when a lock or a rewrite of another
+/// program is worth a retry.
+///
+/// A dotlock the user may not create names the key that skips it.
 pub fn mbox_error(err: MboxClientError) -> anyhow::Error {
     if err.lock_busy().is_some() {
         return CodedError::new(
@@ -243,13 +251,54 @@ pub fn mbox_error(err: MboxClientError) -> anyhow::Error {
         .into();
     }
 
-    if let MboxClientError::DotlockDenied(path) = &err {
+    if is_replaced(&err) {
+        return CodedError::new(ErrorCode::StoreBusy, format!("{err}; retry")).into();
+    }
+
+    if is_changing(&err) {
+        return CodedError::new(ErrorCode::StoreBusy, err.to_string()).into();
+    }
+
+    if let Some(path) = err.dotlock_denied() {
         return anyhow!(
             "Cannot create dotlock {path}: permission denied; set `mbox.lock.dotlock = false` to rely on fcntl locks alone"
         );
     }
 
     err.into()
+}
+
+/// Whether a write failed because another program replaced the mbox it
+/// had locked, which a retry writes to anew.
+fn is_replaced(err: &MboxClientError) -> bool {
+    use MboxClientError as Client;
+    use MboxEntryAppendError as Append;
+    use MboxEntryCopyError as Copy;
+
+    matches!(
+        err,
+        Client::EntryAppend(Append::Replaced(_))
+            | Client::EntryCopy(Copy::Append(Append::Replaced(_)))
+            | Client::EntryUpdate(MboxEntryUpdateError::Replaced(_))
+            | Client::EntryMove(MboxEntryMoveError::Copy(Copy::Append(Append::Replaced(_))))
+            | Client::EntryMove(MboxEntryMoveError::Update(MboxEntryUpdateError::Replaced(
+                _
+            )))
+    )
+}
+
+/// Whether an index sync gave up on an mbox another program kept changing
+/// while it was scanned, which a retry scans anew.
+fn is_changing(err: &MboxClientError) -> bool {
+    use MboxEntryUpdateError as Update;
+    use MboxIndexSyncError::Changing;
+
+    matches!(
+        err,
+        MboxClientError::IndexSync(Changing(_))
+            | MboxClientError::EntryUpdate(Update::Sync(Changing(_)))
+            | MboxClientError::EntryMove(MboxEntryMoveError::Update(Update::Sync(Changing(_))))
+    )
 }
 
 /// Suffixes of the side files of other tools, which a listing hides.
@@ -385,11 +434,42 @@ mod tests {
             Some(ErrorCode::StoreBusy)
         );
 
-        let err = mbox_error(MboxClientError::DotlockDenied(MboxFsPath::new("/m/a.lock")));
+        let denied = MboxLockAcquireError::DotlockDenied(MboxFsPath::new("/m/a.lock"));
+        let err = mbox_error(MboxClientError::EntryAppend(MboxEntryAppendError::Lock(
+            denied,
+        )));
         assert!(
             err.to_string().contains("mbox.lock.dotlock = false"),
             "{err}"
         );
+    }
+
+    /// A write finding its mbox replaced while locked, and a sync finding it
+    /// rewritten on every pass, are worth a retry, so coded `store-busy`.
+    #[test]
+    fn a_replaced_or_changing_mbox_is_coded_busy() {
+        use io_mbox::entry::{
+            append::MboxEntryAppendError, r#move::MboxEntryMoveError, update::MboxEntryUpdateError,
+        };
+
+        let path = MboxFsPath::new("/m/a");
+        let errs = [
+            MboxClientError::EntryAppend(MboxEntryAppendError::Replaced(path.clone())),
+            MboxClientError::EntryMove(MboxEntryMoveError::Update(MboxEntryUpdateError::Replaced(
+                path.clone(),
+            ))),
+            MboxClientError::IndexSync(MboxIndexSyncError::Changing(path.clone())),
+            MboxClientError::EntryUpdate(MboxEntryUpdateError::Sync(MboxIndexSyncError::Changing(
+                path,
+            ))),
+        ];
+
+        for err in errs {
+            let err = mbox_error(err);
+            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+            assert_eq!(code, Some(ErrorCode::StoreBusy), "{err}");
+            assert!(err.to_string().contains("retry"), "{err}");
+        }
     }
 
     #[test]

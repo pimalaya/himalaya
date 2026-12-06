@@ -10,8 +10,8 @@
 //! ## Place in the stack
 //!
 //! The top of the Pimalaya stack: no protocol or storage logic of its own,
-//! a thin shell over the io-* libraries, IMAP, ManageSieve and the HTTP APIs
-//! on io-free hosts of its own. The library exists for himalaya-tui alone,
+//! a thin shell over the io-* libraries, every one but io-pimdir on io-free
+//! hosts of its own. The library exists for himalaya-tui alone,
 //! pinned by git revision: no semver promise beyond the CLI and `--json`.
 //!
 //! ## Backends and plumbing
@@ -20,7 +20,7 @@
 //! io-smtp and io-managesieve, the local ones io-maildir, io-mbox and
 //! io-pimdir.
 //!
-//! The CLI plumbing, TOML loading and network answers (`NetHost`) come
+//! The CLI plumbing, TOML loading and host answers (`NetHost`, `FsHost`) come
 //! from pimalaya-cli, pimalaya-config and pimalaya-stream. Every backend
 //! sits behind its own cargo feature, so a build ships only the protocols
 //! it needs.
