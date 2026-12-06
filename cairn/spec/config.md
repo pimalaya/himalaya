@@ -82,7 +82,7 @@ An expansion that fails, an undefined variable being the case, SHALL leave the r
 A reader SHALL therefore receive an already-expanded path and SHALL NOT expand again: expansion at a call site holds only where somebody remembered it, which is how `maildir.root = "~/Mail"` came to open a literal `./~/Mail`.
 
 ### Requirement: A credential command is spawned once per run
-A command backing a secret SHALL be spawned once per command run, however many blocks of the account name it, and its value SHALL be handed to every field naming it. A run that reaches IMAP, SMTP and ManageSieve therefore unlocks a `pass` or `gpg` entry once rather than three times.
+A command backing a secret SHALL be spawned once per command run, however many blocks of the account name it, and its value SHALL be handed to every field naming it. A run that reaches IMAP, SMTP and ManageSieve therefore unlocks a `pass` or `gpg` entry once rather than three times. A send through io-pim SHALL resolve its credentials through the same resolver, and a command failing there SHALL fail with the resolver's error.
 
 Two commands SHALL count as one only where the configuration wrote them identically: the shell-string form and the argv-array form are distinct even when they run the same program.
 
@@ -94,9 +94,9 @@ The resolved value SHALL live no longer than the run that resolved it, and SHALL
 - THEN the command runs once, the SMTP transport connecting on the send with the value the IMAP session resolved
 
 ### Requirement: A proxy is set per account and per backend
-An account's `proxy` SHALL apply to every network backend of that account (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) whose own block names no `proxy`, and a backend's own `proxy` SHALL win over it. With neither, the connection SHALL read the `all_proxy` and `https_proxy` environment variables, honouring `no_proxy`.
+An account's `proxy` SHALL apply to every network backend of that account (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) whose own block names no `proxy`, and a backend's own `proxy` SHALL win over it. With neither, the connection SHALL read the `all_proxy` and `https_proxy` environment variables (`all_proxy` first, lowercase before uppercase, an empty value unset), honouring `no_proxy`; only the first variable set SHALL be read, and one that is not a proxy URL SHALL fail the connection, naming the variable and never its credentials, rather than connect around it.
 
-`proxy.url` SHALL take `socks5://`, `socks5h://` or `http://`. `proxy.username` and `proxy.password` SHALL override the URL's user info, the password being a secret like any credential; a password without a username SHALL be rejected.
+`proxy.url` SHALL take `socks5://`, `socks5h://` or `http://`, its user info percent-decoded; an `https://` proxy SHALL be refused, Himalaya speaking no TLS to a proxy. `proxy.username` and `proxy.password` SHALL override the URL's user info, the password being a secret like any credential; a password without a username SHALL be rejected. Credentials that could never authenticate SHALL be refused when the backend is built, the URL's and the overriding ones alike, the error never showing them: SOCKS5 ones outside 1 to 255 octets (RFC 1929), a username without a password included, and an HTTP username holding a colon (RFC 7617).
 
 ### Requirement: One TLS policy per account
 An account's `tls` table SHALL apply to every network backend of that account (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph), field by field: each of `provider`, `rustls.crypto`, `cert` and `client` a backend's own `tls` leaves unset SHALL take the account's, and one it sets SHALL win. A certificate an account trusts is so trusted on every transport, a JMAP download host and an SMTP submission after IMAP alike. The account table SHALL take the keys a backend's does, unknown ones refused. A `cert`, `client.cert` or `client.key` file, the account's or a backend's, that cannot be opened SHALL fail the command before it connects, the message naming the file and its path.

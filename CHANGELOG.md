@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING**: Changed a proxy named `https://`, in `proxy.url` or in a proxy environment variable, to be refused: Himalaya speaks no TLS to a proxy, which it reached as a plain HTTP one, its `Proxy-Authorization` in clear. A proxy speaking plain HTTP is named `http://`.
+- **BREAKING**: Changed a connection taking its proxy from the environment to fail when the first proxy variable set (`all_proxy` before `https_proxy`, lowercase before uppercase) is not a proxy URL, naming the variable and never its credentials, where it went on to the next variable and finally connected directly.
+- **BREAKING**: Changed proxy credentials that could never authenticate to be refused when the backend is built, the URL's and `proxy.username` and `proxy.password` alike: SOCKS5 ones outside 1 to 255 octets (a username without a password included, which sent an empty password), an HTTP username holding a colon.
+- Changed JMAP, Gmail and Microsoft Graph to send a `GET` again once, on a new connection, when the reused connection it went out on closed before any answer. A write (`POST`, `PUT`, `PATCH`, `DELETE`) is never sent twice, its first attempt possibly landed: it fails with the lost connection, as every request did.
 - Changed every network backend (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) to wait one minute at most for a read, the connect, the TLS handshake and each write, each socket operation its own budget, as the specification asks.
 
   JMAP reads waited 5 s, Gmail and Microsoft Graph reads 30 s, and the connects and TLS handshakes as long as the system let them. A connect slower than a minute now fails; a silent SMTP server fails `message send`, `smtp send`, `smtp raw` and `account check` after a minute, as a silent IMAP server does.
@@ -28,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed an mbox write whose file another program replaced while it was locked writing into the new file: the write fails under `store-busy`, the new file left whole.
 - Fixed `message send --save` reporting a copy unsaved (`saved: false`, exit 3) when the IMAP server filed it without `APPENDUID` and the search for its `Message-ID` then failed: the copy is saved under no id, so a retry no longer files it twice.
+- Fixed a proxy URL's username and password being sent percent-encoded, so `al%40ice` now authenticates as `al@ice`.
+
+### Security
+
+- Fixed Gmail logging request bodies at trace level (a message sent, inserted or imported, a draft, each batch call's body, a label, filter or settings write): the trace names the request and the body's length.
 
 ## [3.0.0] - 2026-11-26
 

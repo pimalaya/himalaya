@@ -6,7 +6,7 @@ status: current
 
 # Packaging
 
-Himalaya is an application, the top layer of the Pimalaya stack. It writes no protocol or storage logic of its own: it is a thin shell driving the sans-I/O io-* libraries below it, consuming their blocking `*Std` clients and orchestrating and rendering the results. The CLI plumbing (clap args, printer, logger), TOML config loading and the blocking stream runtime come from pimalaya-cli, pimalaya-config and pimalaya-stream.
+Himalaya is an application, the top layer of the Pimalaya stack. It writes no protocol or storage logic of its own: it is a thin shell driving the io-* libraries below it, running the coroutines of the I/O-free ones on hosts of its own, and orchestrating and rendering the results. The CLI plumbing (clap args, printer, logger), TOML config loading and the network, filesystem and process hosts come from pimalaya-cli, pimalaya-config and pimalaya-stream.
 
 ### Requirement: A binary, and a library for himalaya-tui
 Himalaya SHALL build as a binary, and as a library whose only consumer is himalaya-tui: src/lib.rs declaring the modules, src/main.rs holding `main` alone over it. The library SHALL carry no semver promise of its own, the contract being the CLI's grammar and its versioned `--json` output, and a consumer SHALL pin it by git revision. A user needing the protocol or storage logic still reaches for the io-* library that owns it (io-imap, io-jmap, io-gmail, io-msgraph, io-smtp, io-managesieve, io-maildir, io-mbox, io-pimdir).
@@ -14,8 +14,11 @@ Himalaya SHALL build as a binary, and as a library whose only consumer is himala
 ### Requirement: Feature-gated backends
 Every backend SHALL sit behind its own cargo feature (`imap`, `smtp`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox`, `pimdir`), so a build ships only the protocols it needs. A protocol command and its backend adapter compile only when its feature is on. The `imap`, `smtp` and `sieve` features SHALL enable the `scram` feature of io-imap, io-smtp and io-managesieve, so `scram-sha-256` runs wherever the configuration takes it.
 
+### Requirement: Himalaya is an io-free host
+Himalaya SHALL run every coroutine of the io-free libraries (io-imap, io-smtp, io-managesieve, io-jmap, io-gmail, io-msgraph, io-maildir, io-mbox, io-pim) on a host of its own implementing the library's client trait (`ImapClient`, `SmtpClient`, `ManagesieveClient`, `JmapClient`, `GmailClient`, `MsgraphClient`, `MaildirClient`, `MboxClient`) over pimalaya-stream's `NetHost`, `FsHost` and `ProcessHost`, and send through io-pim's `pim_mail_send` on such a host. src/ SHALL use no std client of a family crate (`*ClientStd`); io-oauth's stays in the live suites alone.
+
 ### Requirement: TLS provider features
-The TLS providers SHALL be cargo features forwarded to pimalaya-stream and every network backend: `rustls-ring` (default), `rustls-aws`, `native-tls`.
+The TLS providers SHALL be cargo features forwarded to pimalaya-stream alone, the io-* libraries declaring none: `rustls-ring` (default), `rustls-aws`, `native-tls`.
 
 ### Requirement: Release profile
 The binary manifest SHALL carry the shared release profile (`lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`) and omit the library-only manifest fields (the docs.rs metadata block, the documentation field, the no-std category).

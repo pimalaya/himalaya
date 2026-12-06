@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, FixedOffset};
 use io_msgraph::v1::{
-    client::{IO, MsgraphClient as _, MsgraphClientError},
+    client::{MsgraphClient as _, MsgraphClientError},
     field::MsgraphField,
     page::MsgraphPage,
     rest::{
@@ -30,11 +30,10 @@ use io_msgraph::v1::{
             },
         },
     },
-    send::{MsgraphRequest, MsgraphSendError, msgraph_send, path_segment, user_path},
+    send::{MsgraphSendError, path_segment, user_path},
 };
 use pimalaya_cli::sanitize;
 use serde_json::{Value, json};
-use url::Url;
 
 use crate::{
     error::{
@@ -125,7 +124,8 @@ impl MsgraphClient {
     /// `out`, each followed by its own children, every page read.
     ///
     /// With `path`, only the folder named by that path is appended, and
-    /// only the folders whose path leads to it are walked.
+    /// only the folders whose path leads to it are walked. A next link
+    /// off Graph's origin is refused before any request.
     pub(super) fn list_folders_under(
         &mut self,
         parent: Option<&str>,
@@ -162,9 +162,7 @@ impl MsgraphClient {
             let Some(next) = page.next_link else {
                 return Ok(());
             };
-            let url = Url::parse(&next).context("Cannot parse the folder paging link")?;
-            let request = MsgraphRequest::get(&self.context.http_auth, url);
-            page = self.run(msgraph_send(IO, request))?.response;
+            page = self.page_get(&next, None)?.response;
         }
     }
 
@@ -436,10 +434,11 @@ impl MsgraphClient {
     }
 
     /// Follows one message paging link.
+    ///
+    /// A link off Graph's origin is refused before any request, so the
+    /// bearer token never leaves it.
     fn messages_next_page(&mut self, link: &str) -> Result<MsgraphMessageListResponse> {
-        let url = Url::parse(link).context("Cannot parse the message paging link")?;
-        let request = MsgraphRequest::get(&self.context.http_auth, url);
-        Ok(self.run(msgraph_send(IO, request))?.response)
+        Ok(self.page_get(link, None)?.response)
     }
 
     /// Applies `flags` to the ids the folder `mailbox` holds, one PATCH
@@ -1423,6 +1422,24 @@ mod count_tests {
         assert_eq!(outcome.value[0].total, None);
         assert_eq!(requests.lock().unwrap().len(), 3);
     }
+
+    /// A folder page whose next link leaves Graph's origin fails the
+    /// listing before the bearer token is sent there.
+    #[test]
+    fn a_folder_link_off_the_graph_origin_is_refused_unsent() {
+        let [inbox, junk] = roles();
+        let link = "https://graph.example.com/v1.0/me/mailFolders?$skiptoken=x";
+        let folders = json!({
+            "value": [{"id": "D", "displayName": "Deleted Items"}],
+            "@odata.nextLink": link,
+        });
+        let (mut client, requests) = graph(&[inbox, junk, folders, json!({"value": []})]);
+
+        let err = client.list_mailboxes(false).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("leaves the Microsoft Graph origin"), "{err}");
+        assert_eq!(requests.lock().unwrap().len(), 3);
+    }
 }
 
 #[cfg(test)]
@@ -1492,6 +1509,20 @@ mod page_tests {
         let ids: Vec<&str> = found.envelopes.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["3", "4"]);
         assert!(found.more);
+    }
+
+    /// A message page whose next link leaves Graph's origin fails the
+    /// listing before the bearer token is sent there.
+    #[test]
+    fn a_message_link_off_the_graph_origin_is_refused_unsent() {
+        let link = "https://graph.example.com/v1.0/me/messages?$skiptoken=x";
+        let first = json!({"value": [{"id": "1"}], "@odata.nextLink": link});
+        let (mut client, requests) = graph(&[first, json!({"value": []})]);
+
+        let err = client.list_envelopes("A", None, None, false).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("leaves the Microsoft Graph origin"), "{err}");
+        assert_eq!(requests.lock().unwrap().len(), 1);
     }
 }
 

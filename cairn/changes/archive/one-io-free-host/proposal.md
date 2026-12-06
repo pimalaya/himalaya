@@ -1,7 +1,7 @@
 ---
 cairn: change
 id: one-io-free-host
-status: active
+status: landed
 created: 2026-12-05
 ---
 

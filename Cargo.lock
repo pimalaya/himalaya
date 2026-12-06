@@ -955,12 +955,12 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#d0ef73b72590e3ee1ba269677fecbddad3bb573a"
+source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#fa6d4771c9d7448fdc0a5f2391249080c7e3c787"
 
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#9a2662765f754f7debcc9d570f6ca3ba21f1b930"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#2a34ae20a7d152724dfe53c14ff36f30d8733871"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -978,7 +978,7 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#910c3087c06fd9fa5dd14f37c9c1259556483f4c"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#a9cc39d66fa493e0f186230cd99cdd131e3ec937"
 dependencies = [
  "base64-codec",
  "httparse",
@@ -993,7 +993,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#4793591b42ca2525f875d805bce8c9ac312a0334"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#ce800e6ae0580f0f2bef5ffadc9645616504182e"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1013,7 +1013,7 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#e497db59086f81398f6a0e1a1eef9463176d3875"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#d6c4f456f9a2d87c8baa8289530c43710fa1f137"
 dependencies = [
  "io-free",
  "io-http",
@@ -1030,7 +1030,7 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#1ae53983302b03dbf2113d95eede0993fe2f1277"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#df1ae57e5700b25202af583aafbcf2cc8dbbdf02"
 dependencies = [
  "gethostname",
  "io-free",
@@ -1058,7 +1058,7 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#957915924512010f3c526bd361e9b2fc417546a2"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#96eed86d8cd35401effa8a295678350569826f45"
 dependencies = [
  "io-free",
  "libc",
@@ -1074,7 +1074,7 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#d3a9846b5325801d1444850167286cf2e366c84c"
+source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#f929198bee80048137d02e89370e9b6e6db52bdb"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -1145,10 +1145,10 @@ dependencies = [
 [[package]]
 name = "io-proxy"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08d43e8139aa88f8248928a607a60767b93fc4bebf1e1d36ce761554b7397b3c"
+source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#14c92a209357f4c12d164dbc44e825cbe271cf5d"
 dependencies = [
  "base64-codec",
+ "io-free",
  "log",
  "secrecy",
  "thiserror",
@@ -1174,7 +1174,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#805fbd86af492eb948146bc8ede0aced18600dfd"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#b5256d4b7819f7f24637d30d5e118ba78f0d5778"
 dependencies = [
  "base64-codec",
  "bounded-static",
@@ -1640,13 +1640,14 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#52e718f9dfb6232017372dc08ee1534f9bbc6ac0"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#842893a91387b19ce3c880f4ca769cd69fe7e0c5"
 dependencies = [
  "anyhow",
  "io-free",
  "io-proxy",
  "log",
  "native-tls",
+ "percent-encoding",
  "rustls",
  "rustls-platform-verifier",
  "same-file",

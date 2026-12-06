@@ -48,7 +48,7 @@ Each protocol command SHALL build its own `<Proto>Client` via a `build_<proto>_c
 
 When built with the `sieve` feature, the protocol-specific API SHALL expose `sieve capability`, `list`, `get`, `put`, `check`, `activate`, `deactivate`, `rename`, `delete`, and `raw`. Every command SHALL print a dedicated serializable output type: `activate`, `rename` and `delete` the receipt `{id}` naming the script, `activate` refusing an empty name as a usage error, exit 2, before connecting (RFC 5804 reads `SETACTIVE ""` as a deactivation), `deactivate` `{id}` naming the script active before it, `null` when none was, `check` and `put` `{name, warnings}`, `warnings` being the lines of the text a server attaches to an accepted script, one entry per line, `[]` when it sends none, and `name` `null` for a check. `put` and `check` SHALL accept script bytes from a file, inline arguments, or stdin.
 
-The protocol SHALL live in io-managesieve, so this repository holds a `SieveClient` wrapping `ManagesieveClientStd`, one file per subcommand, and its own serializable output types, exactly as the other protocol modules do.
+The protocol SHALL live in io-managesieve, so this repository holds a `SieveClient` over `SieveHost`, its own host implementing io-managesieve's `ManagesieveClient`, one file per subcommand, and its own serializable output types, exactly as the other protocol modules do.
 
 ### Requirement: Raw passthrough is byte-verbatim
 The `imap raw` and `smtp raw` commands SHALL forward the command bytes to the server verbatim, resolving the argument through the shared `RawCommandArg` (positional or stdin read whole, refused when not valid UTF-8). It decodes literal `\r` / `\n` escapes into real CRLF so a shell-typed command survives intact. `imap raw` sends a batch of caller-tagged commands: it appends a trailing CRLF when missing and delegates tagging, framing and out-of-order completion tracking to io-imap. `smtp raw` stays a single command line: it strips the trailing CRLF (io-smtp appends its own) and rejects a multi-line batch, since the SMTP exchange reads exactly one reply. `sieve raw` sends one command line and reads the complete ManageSieve response; literal-bearing Sieve commands use their typed commands so the response reader remains synchronized.
@@ -238,7 +238,7 @@ A command SHALL exit 0 when it succeeds and 1 when it prints the failure object.
 | `store-not-current` | a pimdir store holds no schema yet and the verb creates none; its sync engine creates it |
 | `store-hash-algo` | a pimdir store names its bodies with a hash Himalaya does not compute |
 | `sync-version` | a pimdir store's sync state was written by another version of its sync engine |
-| `store-busy` | another writer holds a pimdir store's write lock, or another process an mbox file's dotlock or fcntl lock past `mbox.lock.timeout`; retry |
+| `store-busy` | another writer holds a pimdir store's write lock, or another process an mbox file's dotlock or fcntl lock past `mbox.lock.timeout`, replaced the mbox file under a write, or kept rewriting it through an index scan; retry |
 | `store-owned` | a sync owns a pimdir store; retry once it ends |
 | `store-staging` | a producer is staging a body in a pimdir store; retry |
 | `store-in-flight` | a pimdir store verb is between two of its chunks; retry |

@@ -1,7 +1,7 @@
 ---
 cairn: change
 id: send-through-the-capability-catalogue
-status: active
+status: landed
 created: 2026-12-05
 ---
 

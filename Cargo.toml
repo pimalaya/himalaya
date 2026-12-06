@@ -95,6 +95,7 @@ io-mbox = { git = "https://github.com/pimalaya/io-mbox", branch = "coroutine-v2"
 io-msgraph = { git = "https://github.com/pimalaya/io-msgraph", branch = "coroutine-v2" }
 io-oauth = { git = "https://github.com/pimalaya/io-oauth", branch = "coroutine-v2" }
 io-pim.git = "https://github.com/pimalaya/io-pim"
+io-proxy = { git = "https://github.com/pimalaya/io-proxy", branch = "coroutine-v2" }
 io-smtp = { git = "https://github.com/pimalaya/io-smtp", branch = "coroutine-v2" }
 pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "coroutine-v2" }
 pimalaya-stream = { git = "https://github.com/pimalaya/stream", branch = "coroutine-v2" }
