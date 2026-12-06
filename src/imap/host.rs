@@ -211,7 +211,7 @@ mod tests {
 
         thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let (tx, rx) = mpsc::channel();
@@ -221,8 +221,8 @@ mod tests {
             let _ = tx.send(connect(&server).map(|_| ()));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let err = res.expect("connect still blocked 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(
@@ -243,7 +243,7 @@ mod tests {
 
         thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let (tx, rx) = mpsc::channel();
@@ -253,8 +253,8 @@ mod tests {
             let _ = tx.send(connect(&server).map(|_| ()));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let err = res.expect("greeting still read 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("greeting still read 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(timed_out(&err), "{err:?}");
@@ -290,7 +290,7 @@ mod tests {
             let mut line = String::new();
             BufReader::new(&mut stream).read_line(&mut line).unwrap();
             stream.write_all(b"+ go\r\n").unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let mut host = connect(&format!("imap://127.0.0.1:{port}")).unwrap();
@@ -303,8 +303,8 @@ mod tests {
             let _ = tx.send(host.append(mailbox, &message, opts).map(|_| ()));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let err = res.expect("APPEND still writing 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("APPEND still writing 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(

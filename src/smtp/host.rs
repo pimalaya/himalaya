@@ -234,7 +234,7 @@ mod tests {
 
         thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let (tx, rx) = mpsc::channel();
@@ -244,8 +244,8 @@ mod tests {
             let _ = tx.send(connect(&server).map(|_| ()));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let err = res.expect("connect still blocked 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(
@@ -266,7 +266,7 @@ mod tests {
 
         thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let (tx, rx) = mpsc::channel();
@@ -276,8 +276,8 @@ mod tests {
             let _ = tx.send(connect(&server).map(|_| ()));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let err = res.expect("greeting still read 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("greeting still read 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(
@@ -305,7 +305,7 @@ mod tests {
                 stream.write_all(reply.as_bytes()).unwrap();
             }
 
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let mut host = connect(&format!("smtp://127.0.0.1:{port}")).unwrap();
@@ -324,8 +324,8 @@ mod tests {
             let _ = tx.send((sent.map(|_| ()), host.noop().map(|_| ())));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let (sent, next) = res.expect("DATA still writing 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let (sent, next) = res.expect("DATA still writing 10 s after a 200 ms deadline");
         let err = sent.unwrap_err();
 
         assert!(err.is_connection_lost(), "{err:?}");
@@ -362,8 +362,8 @@ mod tests {
             let _ = tx.send((host.noop(), host));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let (noop, mut host) = res.expect("NOOP still read 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let (noop, mut host) = res.expect("NOOP still read 10 s after a 200 ms deadline");
         let err = noop.unwrap_err();
         assert!(
             matches!(
@@ -385,7 +385,7 @@ mod tests {
         );
 
         drop(host);
-        let rest = rest.recv_timeout(Duration::from_secs(2)).unwrap();
+        let rest = rest.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
     }
 }

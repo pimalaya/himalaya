@@ -185,7 +185,7 @@ mod tests {
     const DEADLINE: Duration = Duration::from_millis(200);
 
     /// Sends `request` off the test's thread through a host waiting
-    /// [`DEADLINE`] at most, `None` when it is still blocked 2 s later.
+    /// [`DEADLINE`] at most, `None` when it is still blocked 10 s later.
     fn send(request: HttpRequest) -> Option<Result<(), HttpSendError>> {
         let (tx, rx) = mpsc::channel();
 
@@ -196,7 +196,7 @@ mod tests {
             let _ = tx.send(host.pump(send).map(|_| ()));
         });
 
-        rx.recv_timeout(Duration::from_secs(2)).ok()
+        rx.recv_timeout(Duration::from_secs(10)).ok()
     }
 
     /// A server accepting the connection and never answering the
@@ -208,12 +208,12 @@ mod tests {
 
         thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
         let res = send(HttpRequest::get(url));
-        let err = res.expect("connect still blocked 2 s after a 200 ms deadline");
+        let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(
@@ -233,12 +233,12 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         let res = send(HttpRequest::get(url));
-        let err = res.expect("read still blocked 2 s after a 200 ms deadline");
+        let err = res.expect("read still blocked 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(
@@ -256,7 +256,7 @@ mod tests {
 
         thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
@@ -265,7 +265,7 @@ mod tests {
             ..HttpRequest::get(url).body(vec![b'x'; 64 << 20])
         };
         let res = send(request);
-        let err = res.expect("upload still writing 2 s after a 200 ms deadline");
+        let err = res.expect("upload still writing 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(

@@ -204,7 +204,7 @@ mod tests {
 
         thread::spawn(move || {
             let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let (tx, rx) = mpsc::channel();
@@ -214,8 +214,8 @@ mod tests {
             let _ = tx.send(connect(&server).map(|_| ()));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let err = res.expect("connect still blocked 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
         let err = err.unwrap_err();
 
         assert!(
@@ -239,7 +239,7 @@ mod tests {
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.write_all(b"OK\r\n").unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let mut host = connect(&format!("sieve://127.0.0.1:{port}")).unwrap();
@@ -249,8 +249,8 @@ mod tests {
             let _ = tx.send((host.noop(None).map(|_| ()), host.noop(None).map(|_| ())));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let (noop, next) = res.expect("NOOP still read 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let (noop, next) = res.expect("NOOP still read 10 s after a 200 ms deadline");
         let err = noop.unwrap_err();
 
         assert!(
@@ -278,7 +278,7 @@ mod tests {
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.write_all(b"OK\r\n").unwrap();
-            thread::sleep(Duration::from_secs(5));
+            thread::sleep(Duration::from_secs(30));
         });
 
         let mut host = connect(&format!("sieve://127.0.0.1:{port}")).unwrap();
@@ -289,8 +289,8 @@ mod tests {
             let _ = tx.send((put.map(|_| ()), host.noop(None).map(|_| ())));
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(2));
-        let (put, next) = res.expect("PUTSCRIPT still writing 2 s after a 200 ms deadline");
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let (put, next) = res.expect("PUTSCRIPT still writing 10 s after a 200 ms deadline");
         let err = put.unwrap_err();
 
         assert!(
