@@ -145,8 +145,7 @@ mod tests {
     use io_free::net::NetError;
     use io_managesieve::{
         client::{ManagesieveClient, ManagesieveClientError},
-        rfc5804::{noop::ManagesieveNoopError, putscript::ManagesieveScriptPutError},
-        send::ManagesieveCommandSendError,
+        send::{ManagesieveCommandError, ManagesieveCommandFailure, ManagesieveCommandSendError},
         session::{ManagesieveSessionOpenError, ManagesieveSessionOpenOptions},
     };
     use pimalaya_stream::{proxy::Proxy, tls::Tls};
@@ -227,9 +226,12 @@ mod tests {
         assert!(
             matches!(
                 err,
-                ManagesieveClientError::Noop(ManagesieveNoopError::Send(
-                    ManagesieveCommandSendError::Net(NetError::TimedOut)
-                ))
+                ManagesieveClientError::Command(ManagesieveCommandError {
+                    command: "NOOP",
+                    failure: ManagesieveCommandFailure::Send(ManagesieveCommandSendError::Net(
+                        NetError::TimedOut
+                    )),
+                })
             ),
             "{err:?}"
         );
@@ -267,9 +269,12 @@ mod tests {
         assert!(
             matches!(
                 err,
-                ManagesieveClientError::ScriptPut(ManagesieveScriptPutError::Send(
-                    ManagesieveCommandSendError::Net(NetError::TimedOut)
-                ))
+                ManagesieveClientError::Command(ManagesieveCommandError {
+                    command: "PUTSCRIPT",
+                    failure: ManagesieveCommandFailure::Send(ManagesieveCommandSendError::Net(
+                        NetError::TimedOut
+                    )),
+                })
             ),
             "{err:?}"
         );

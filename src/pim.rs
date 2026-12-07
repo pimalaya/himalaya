@@ -28,7 +28,7 @@ use io_imap::{
     client::{ImapClient as _, ImapClientError},
     coroutine::ImapTagNext,
     pim::{ImapPimBackend, ImapPimConfig},
-    rfc3501::append::ImapMessageAppendError,
+    send::ImapCommandError,
     session::ImapSessionOpenOptions,
     types::core::TagGenerator,
 };
@@ -229,8 +229,8 @@ impl<'r> PimHost<'r> {
         let sent = self.send(&mut backends, &params)?;
 
         if let (PimNet::Imap(imap), PimMailSendOutput::Unfiled(err)) = (&mut self.net, &sent) {
-            let append = err.backend().and_then(|err| err.downcast_ref());
-            imap.lost = append.is_some_and(|err: &ImapMessageAppendError| {
+            let command = err.backend().and_then(|err| err.downcast_ref());
+            imap.lost = command.is_some_and(|err: &ImapCommandError| {
                 ImapClientError::from(err.clone()).is_connection_lost()
             });
         }

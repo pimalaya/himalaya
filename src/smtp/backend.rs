@@ -13,7 +13,8 @@ use anyhow::{Result, anyhow};
 use io_smtp::{
     client::SmtpClientError,
     message::{SmtpMessageSendError, SmtpMessageSendOptions},
-    rfc5321::{SmtpForwardPath, SmtpMailbox, SmtpReversePath, rcpt::SmtpRcptError},
+    rfc5321::{SmtpForwardPath, SmtpMailbox, SmtpReversePath},
+    send::{SmtpCommandError, SmtpCommandFailure},
 };
 use pimalaya_cli::{error::CodedError, sanitize};
 
@@ -61,7 +62,11 @@ fn send_error(err: SmtpClientError) -> anyhow::Error {
 pub fn recipient_refused(err: &SmtpMessageSendError) -> Option<anyhow::Error> {
     let SmtpMessageSendError::RcptTo {
         forward_path,
-        error: SmtpRcptError::Rejected { code, message },
+        error:
+            SmtpCommandError {
+                failure: SmtpCommandFailure::Rejected { code, message },
+                ..
+            },
     } = err
     else {
         return None;
@@ -87,7 +92,8 @@ mod tests {
     use io_smtp::{
         client::SmtpClientError,
         message::SmtpMessageSendError,
-        rfc5321::{SmtpForwardPath, rcpt::SmtpRcptError},
+        rfc5321::SmtpForwardPath,
+        send::{SmtpCommandError, SmtpCommandFailure},
     };
     use pimalaya_cli::error::code_of;
 
@@ -102,10 +108,13 @@ mod tests {
     fn a_refused_recipient_is_coded_and_named() {
         let mailbox = parse_smtp_mailbox("bob@example.org").unwrap();
         let err = SmtpClientError::MessageSend(SmtpMessageSendError::RcptTo {
-            forward_path: SmtpForwardPath::from(mailbox),
-            error: SmtpRcptError::Rejected {
-                code: 550,
-                message: String::from("No such user"),
+            forward_path: Box::new(SmtpForwardPath::from(mailbox)),
+            error: SmtpCommandError {
+                command: "RCPT TO",
+                failure: SmtpCommandFailure::Rejected {
+                    code: 550,
+                    message: String::from("No such user"),
+                },
             },
         });
 

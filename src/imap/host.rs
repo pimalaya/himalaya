@@ -158,8 +158,8 @@ mod tests {
     use io_free::net::NetError;
     use io_imap::{
         client::{ImapClient, ImapClientError},
-        rfc3501::append::{ImapMessageAppendError, ImapMessageAppendOptions},
-        send::ImapSendError,
+        rfc3501::append::ImapMessageAppendOptions,
+        send::{ImapCommandError, ImapCommandFailure, ImapSendError},
         session::{ImapSessionOpenError, ImapSessionOpenOptions},
         types::mailbox::Mailbox,
     };
@@ -296,9 +296,10 @@ mod tests {
         assert!(
             matches!(
                 err,
-                ImapClientError::MessageAppend(ImapMessageAppendError::Send(ImapSendError::Net(
-                    NetError::TimedOut
-                )))
+                ImapClientError::Command(ImapCommandError {
+                    command: "APPEND",
+                    failure: ImapCommandFailure::Send(ImapSendError::Net(NetError::TimedOut)),
+                })
             ),
             "{err:?}"
         );

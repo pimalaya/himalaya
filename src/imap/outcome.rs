@@ -10,19 +10,9 @@ use std::fmt;
 use anyhow::{Error, Result};
 use io_imap::{
     client::ImapClientError,
-    rfc2971::id::ImapServerIdError,
-    rfc3501::{
-        append::ImapMessageAppendError, close::ImapMailboxCloseError, copy::ImapMessageCopyError,
-        create::ImapMailboxCreateError, delete::ImapMailboxDeleteError,
-        expunge::ImapMailboxExpungeError, fetch::ImapMessageFetchError, list::ImapMailboxListError,
-        lsub::ImapMailboxLsubError, rename::ImapMailboxRenameError, search::ImapMessageSearchError,
-        select::ImapMailboxSelectError, status::ImapMailboxStatusError,
-        store::ImapMessageStoreError, subscribe::ImapMailboxSubscribeError,
-        unsubscribe::ImapMailboxUnsubscribeError,
-    },
-    rfc3691::unselect::ImapMailboxUnselectError,
+    rfc3501::fetch::ImapMessageFetchError,
     rfc5256::{sort::ImapMessageSortError, thread::ImapMessageThreadError},
-    rfc6851::r#move::ImapMessageMoveError,
+    send::ImapCommandFailure,
 };
 use pimalaya_cli::{error::PartialOutcome, printer::Printer};
 use schemars::JsonSchema;
@@ -105,50 +95,30 @@ where
 
 /// The status and text of the tagged `NO` or `BAD` an IMAP call failed
 /// on, if that is how it failed.
+///
+/// Any command with no failure of its own counts: the `imap` subcommands
+/// run none whose refusal is not their result. The SEARCH and the FETCH
+/// of a sort done on the client are steps of it, and stay failures.
 fn refusal_of(err: &Error) -> Option<(ImapStatus, String)> {
     let err = err
         .chain()
         .find_map(|cause| cause.downcast_ref::<ImapClientError>())?;
 
-    macro_rules! refusal {
-        ($($variant:ident($ty:ident)),* $(,)?) => {
-            match err {
-                $(
-                    ImapClientError::$variant($ty::No(status)) => {
-                        Some((ImapStatus::No, status.text.clone()))
-                    }
-                    ImapClientError::$variant($ty::Bad(status)) => {
-                        Some((ImapStatus::Bad, status.text.clone()))
-                    }
-                )*
-                _ => None,
-            }
-        };
-    }
+    let command = match err {
+        ImapClientError::Command(err) => err,
+        ImapClientError::MessageSort(ImapMessageSortError::Command(err)) => err,
+        ImapClientError::MessageThread(ImapMessageThreadError::Command(err)) => err,
+        ImapClientError::MessageFetch(ImapMessageFetchError::Command(err)) => err,
+        _ => return None,
+    };
 
-    refusal!(
-        ServerId(ImapServerIdError),
-        MailboxSelect(ImapMailboxSelectError),
-        MailboxCreate(ImapMailboxCreateError),
-        MailboxDelete(ImapMailboxDeleteError),
-        MailboxRename(ImapMailboxRenameError),
-        MailboxSubscribe(ImapMailboxSubscribeError),
-        MailboxUnsubscribe(ImapMailboxUnsubscribeError),
-        MailboxList(ImapMailboxListError),
-        MailboxLsub(ImapMailboxLsubError),
-        MailboxStatus(ImapMailboxStatusError),
-        MailboxClose(ImapMailboxCloseError),
-        MailboxUnselect(ImapMailboxUnselectError),
-        MailboxExpunge(ImapMailboxExpungeError),
-        MessageSearch(ImapMessageSearchError),
-        MessageSort(ImapMessageSortError),
-        MessageThread(ImapMessageThreadError),
-        MessageStore(ImapMessageStoreError),
-        MessageFetch(ImapMessageFetchError),
-        MessageAppend(ImapMessageAppendError),
-        MessageCopy(ImapMessageCopyError),
-        MessageMove(ImapMessageMoveError),
-    )
+    match &command.failure {
+        ImapCommandFailure::No(status) => Some((ImapStatus::No, status.text.clone())),
+        ImapCommandFailure::Bad(status) => Some((ImapStatus::Bad, status.text.clone())),
+        ImapCommandFailure::Bye(_)
+        | ImapCommandFailure::MissingTagged
+        | ImapCommandFailure::Send(_) => None,
+    }
 }
 
 /// What an `imap` command acting on one mailbox understood: the mailbox.
@@ -187,8 +157,7 @@ mod tests {
     use anyhow::Error;
     use io_imap::{
         client::ImapClientError,
-        rfc3501::{lsub::ImapMailboxLsubError, select::ImapMailboxSelectError},
-        send::ImapStatusError,
+        send::{ImapCommandError, ImapCommandFailure, ImapStatusError},
         types::response::StatusKind,
     };
     use serde_json::json;
@@ -205,9 +174,11 @@ mod tests {
 
     #[test]
     fn a_tagged_no_reads_as_a_refusal() {
-        let err = Error::from(ImapClientError::MailboxSelect(ImapMailboxSelectError::No(
-            status(StatusKind::No, "Mailbox does not exist"),
-        )))
+        let status = status(StatusKind::No, "Mailbox does not exist");
+        let err = Error::from(ImapClientError::Command(ImapCommandError {
+            command: "SELECT",
+            failure: ImapCommandFailure::No(Box::new(status)),
+        }))
         .context("Select mailbox");
 
         assert_eq!(
@@ -219,9 +190,11 @@ mod tests {
 
     #[test]
     fn a_refused_lsub_reads_as_a_refusal() {
-        let err = Error::from(ImapClientError::MailboxLsub(ImapMailboxLsubError::Bad(
-            status(StatusKind::Bad, "Parse Error"),
-        )));
+        let status = status(StatusKind::Bad, "Parse Error");
+        let err = Error::from(ImapClientError::Command(ImapCommandError {
+            command: "LSUB",
+            failure: ImapCommandFailure::Bad(Box::new(status)),
+        }));
 
         assert_eq!(
             refusal_of(&err),

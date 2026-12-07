@@ -10,13 +10,7 @@ use std::fmt;
 use anyhow::{Error, Result};
 use io_managesieve::{
     client::ManagesieveClientError,
-    rfc5804::{
-        capability::ManagesieveCapabilityGetError, checkscript::ManagesieveScriptCheckError,
-        deletescript::ManagesieveScriptDeleteError, getscript::ManagesieveScriptGetError,
-        havespace::ManagesieveHaveSpaceError, listscripts::ManagesieveScriptListError,
-        putscript::ManagesieveScriptPutError, renamescript::ManagesieveScriptRenameError,
-        response::ManagesieveCompletion, setactive::ManagesieveScriptActivateError,
-    },
+    rfc5804::{getscript::ManagesieveScriptGetError, response::ManagesieveCompletion},
 };
 use pimalaya_cli::{error::PartialOutcome, printer::Printer, sanitize};
 use schemars::JsonSchema;
@@ -90,33 +84,21 @@ pub fn print(printer: &mut impl Printer, result: Result<()>) -> Result<()> {
 
 /// The completion a typed ManageSieve call was refused with, if that is
 /// how it failed.
+///
+/// Any command of the client counts: the `sieve` subcommands run none
+/// whose refusal is not their result.
 fn refusal_of(err: &Error) -> Option<SieveRefusalOutput> {
     let err = err
         .chain()
         .find_map(|cause| cause.downcast_ref::<ManagesieveClientError>())?;
 
-    macro_rules! refusal {
-        ($($variant:ident($ty:ident)),* $(,)?) => {
-            match err {
-                $(ManagesieveClientError::$variant($ty::Rejected(completion)) => {
-                    Some(SieveRefusalOutput::from(completion))
-                })*
-                _ => None,
-            }
-        };
-    }
+    let command = match err {
+        ManagesieveClientError::Command(err) => err,
+        ManagesieveClientError::ScriptGet(ManagesieveScriptGetError::Command(err)) => err,
+        _ => return None,
+    };
 
-    refusal!(
-        Capability(ManagesieveCapabilityGetError),
-        HaveSpace(ManagesieveHaveSpaceError),
-        ScriptList(ManagesieveScriptListError),
-        ScriptGet(ManagesieveScriptGetError),
-        ScriptPut(ManagesieveScriptPutError),
-        ScriptCheck(ManagesieveScriptCheckError),
-        ScriptActivate(ManagesieveScriptActivateError),
-        ScriptDelete(ManagesieveScriptDeleteError),
-        ScriptRename(ManagesieveScriptRenameError),
-    )
+    command.rejection().map(SieveRefusalOutput::from)
 }
 
 #[cfg(test)]
@@ -124,10 +106,8 @@ mod tests {
     use anyhow::{Error, anyhow};
     use io_managesieve::{
         client::ManagesieveClientError,
-        rfc5804::{
-            deletescript::ManagesieveScriptDeleteError,
-            response::{ManagesieveCompletion, ManagesieveStatus},
-        },
+        rfc5804::response::{ManagesieveCompletion, ManagesieveStatus},
+        send::{ManagesieveCommandError, ManagesieveCommandFailure},
     };
     use pimalaya_cli::printer::CapturePrinter;
     use serde_json::json;
@@ -143,8 +123,11 @@ mod tests {
             code: None,
             text: Some("Script is active".into()),
         };
-        let err = ManagesieveScriptDeleteError::Rejected(completion);
-        let err = Error::from(ManagesieveClientError::ScriptDelete(err));
+        let err = ManagesieveCommandError {
+            command: "DELETESCRIPT",
+            failure: ManagesieveCommandFailure::Rejected(completion),
+        };
+        let err = Error::from(ManagesieveClientError::Command(err));
         let mut printer = CapturePrinter::default();
 
         let err = print(&mut printer, Err(err.context("Cannot delete"))).unwrap_err();

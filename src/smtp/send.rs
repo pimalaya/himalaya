@@ -16,10 +16,8 @@ use io_smtp::{
         capability::DSN,
         parameter::{SmtpDsnNotify, SmtpDsnRet},
     },
-    rfc5321::{
-        SmtpForwardPath, SmtpMailbox, SmtpParameter, SmtpReversePath, data::SmtpDataError,
-        mail::SmtpMailError, rcpt::SmtpRcptError,
-    },
+    rfc5321::{SmtpForwardPath, SmtpMailbox, SmtpParameter, SmtpReversePath, data::SmtpDataError},
+    send::{SmtpCommandError, SmtpCommandFailure},
 };
 use pimalaya_cli::{
     error::{PartialOutcome, usage_error},
@@ -215,12 +213,17 @@ impl SmtpSendRefusalOutput {
         };
 
         let refusals = match err {
-            SmtpMessageSendError::MailFrom(SmtpMailError::Rejected { code, message }) => {
-                vec![refusal(None, *code, message)]
-            }
+            SmtpMessageSendError::MailFrom(SmtpCommandError {
+                failure: SmtpCommandFailure::Rejected { code, message },
+                ..
+            }) => vec![refusal(None, *code, message)],
             SmtpMessageSendError::RcptTo {
                 forward_path,
-                error: SmtpRcptError::Rejected { code, message },
+                error:
+                    SmtpCommandError {
+                        failure: SmtpCommandFailure::Rejected { code, message },
+                        ..
+                    },
             } => vec![refusal(Some(forward_path.to_string()), *code, message)],
             SmtpMessageSendError::NoRecipient(refused) => refused
                 .iter()

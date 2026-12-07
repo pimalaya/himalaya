@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow, bail};
 #[cfg(all(feature = "smtp", feature = "imap"))]
-use io_imap::rfc3501::append::ImapMessageAppendError;
+use io_imap::send::ImapCommandError;
 #[cfg(all(feature = "smtp", feature = "imap"))]
 use io_pim::mail::send::PimMailSendOutput;
 use pimalaya_config::secret::SecretResolver;
@@ -793,8 +793,8 @@ impl EmailClient {
     /// storage's IMAP session, the send running on its host.
     ///
     /// [`Self::add_message`]'s checks come first, a failing one sending
-    /// without a copy; a copy without UID is looked up by its `Message-ID`
-    /// (still filed if that fails), a refused one explained.
+    /// with no copy; a copy without UID is looked up by `Message-ID` (filed
+    /// even if that fails), a refused APPEND (told by its label) explained.
     #[cfg(all(feature = "smtp", feature = "imap"))]
     fn send_and_file_over_imap(
         &mut self,
@@ -844,7 +844,8 @@ impl EmailClient {
             PimMailSendOutput::Unfiled(err) => {
                 let append = err
                     .backend()
-                    .and_then(|source| source.downcast_ref::<ImapMessageAppendError>())
+                    .and_then(|source| source.downcast_ref::<ImapCommandError>())
+                    .filter(|err| err.command == "APPEND")
                     .cloned();
                 let err = match append {
                     Some(append) => client.explain_append(&target, append),

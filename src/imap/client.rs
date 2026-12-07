@@ -188,8 +188,7 @@ mod tests {
     use anyhow::Error;
     use io_imap::{
         client::ImapClientError,
-        rfc3501::{copy::ImapMessageCopyError, create::ImapMailboxCreateError},
-        send::ImapStatusError,
+        send::{ImapCommandError, ImapCommandFailure, ImapStatusError},
         types::response::{Capability, Code, CodeOther, StatusKind},
     };
 
@@ -198,12 +197,18 @@ mod tests {
         imap::client::default_sort_fallback,
     };
 
-    fn refused(code: Code<'static>) -> ImapStatusError {
-        ImapStatusError {
+    /// The NO `command` was refused with, under `code`.
+    fn refused(command: &'static str, code: Code<'static>) -> ImapClientError {
+        let status = ImapStatusError {
             kind: StatusKind::No,
             code: Some(code),
             text: String::from("refused"),
-        }
+        };
+
+        ImapClientError::Command(ImapCommandError {
+            command,
+            failure: ImapCommandFailure::No(Box::new(status)),
+        })
     }
 
     /// A `NOPERM` or `OVERQUOTA` refusal codes the whole command through
@@ -211,20 +216,13 @@ mod tests {
     #[test]
     fn a_refusal_naming_its_reason_is_coded() {
         let noperm = Code::Other(CodeOther::unvalidated(b"NOPERM".as_slice()));
-        let err = Error::from(ImapClientError::MailboxCreate(ImapMailboxCreateError::No(
-            refused(noperm),
-        )))
-        .context("Create IMAP mailbox `X`");
+        let err = Error::from(refused("CREATE", noperm)).context("Create IMAP mailbox `X`");
         assert_eq!(error::code(&err), Some(ErrorCode::PermissionDenied));
 
-        let err = Error::from(ImapClientError::MessageCopy(ImapMessageCopyError::No(
-            refused(Code::OverQuota),
-        )));
+        let err = Error::from(refused("COPY", Code::OverQuota));
         assert_eq!(error::code(&err), Some(ErrorCode::QuotaExceeded));
 
-        let err = Error::from(ImapClientError::MessageCopy(ImapMessageCopyError::No(
-            refused(Code::TryCreate),
-        )));
+        let err = Error::from(refused("COPY", Code::TryCreate));
         assert_eq!(error::code(&err), None);
     }
 

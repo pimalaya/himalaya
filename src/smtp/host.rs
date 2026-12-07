@@ -152,9 +152,9 @@ mod tests {
         message::SmtpMessageSendOptions,
         rfc5321::{
             SmtpEhloDomain, SmtpForwardPath, SmtpMailbox, SmtpReversePath,
-            greeting::SmtpGreetingGetError, noop::SmtpNoopError,
+            greeting::SmtpGreetingGetError,
         },
-        send::SmtpCommandSendError,
+        send::{SmtpCommandError, SmtpCommandFailure, SmtpCommandSendError},
         session::{SmtpSessionOpenError, SmtpSessionOpenOptions},
     };
     use pimalaya_stream::{proxy::Proxy, tls::Tls};
@@ -339,9 +339,12 @@ mod tests {
         assert!(
             matches!(
                 err,
-                SmtpClientError::Noop(SmtpNoopError::Send(SmtpCommandSendError::Net(
-                    NetError::TimedOut
-                )))
+                SmtpClientError::Command(SmtpCommandError {
+                    command: "NOOP",
+                    failure: SmtpCommandFailure::Send(SmtpCommandSendError::Net(
+                        NetError::TimedOut
+                    )),
+                })
             ),
             "{err:?}"
         );

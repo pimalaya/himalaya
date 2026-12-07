@@ -19,7 +19,7 @@ use chrono::{DateTime, FixedOffset};
 use io_imap::{
     client::ImapClientError,
     rfc3501::{
-        append::{ImapMessageAppendError, ImapMessageAppendOptions},
+        append::ImapMessageAppendOptions,
         copy::{ImapCopyUid, ImapMessageCopyOptions},
         fetch::ImapMessageFetchOptions,
         search::ImapMessageSearchOptions,
@@ -28,7 +28,7 @@ use io_imap::{
     },
     rfc5256::sort::ImapMessageSortOptions,
     rfc6851::r#move::ImapMessageMoveOptions,
-    send::ImapCommandOutput,
+    send::{ImapCommandError, ImapCommandOutput},
     types::{
         body::{BodyStructure, SpecificFields},
         core::{AString, Atom, Vec1},
@@ -553,8 +553,8 @@ impl ImapClient {
 
     /// A failed APPEND to `mailbox`, explained as [`Self::add_message`]
     /// explains its own: no such mailbox is `mailbox-not-found`.
-    pub fn explain_append(&mut self, mailbox: &str, err: ImapMessageAppendError) -> anyhow::Error {
-        self.explain(mailbox, ImapClientError::MessageAppend(err), None)
+    pub fn explain_append(&mut self, mailbox: &str, err: ImapCommandError) -> anyhow::Error {
+        self.explain(mailbox, ImapClientError::Command(err), None)
     }
 
     /// Copies a UID set between two mailboxes, a UID not copied being an
