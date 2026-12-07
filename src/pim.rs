@@ -2,7 +2,8 @@
 //!
 //! Himalaya's host for io-pim: its vocabulary, the secret sources and
 //! backends it compiles in, the conversion of its configuration into
-//! them, and the host answering their network requests and program runs.
+//! them, and the host answering their network requests, program runs and
+//! random bytes.
 //!
 //! `mail.submit` goes through SMTP. With an IMAP store, the send runs on
 //! the host of the storage's session and files its copy there through
@@ -19,6 +20,7 @@ use io_free::{
     net::NetProfile,
     process::ProcessExec,
     pump::{Pump, PumpState},
+    random::RandomBytes,
     vocab,
 };
 #[cfg(feature = "imap")]
@@ -51,7 +53,9 @@ use pimalaya_config::{
     command::CommandConfig,
     secret::{Secret, SecretError, SecretResolver},
 };
-use pimalaya_stream::{net::NetHost, process::ProcessHost, proxy::Proxy, tls::Tls};
+use pimalaya_stream::{
+    net::NetHost, process::ProcessHost, proxy::Proxy, random::RandomHost, tls::Tls,
+};
 
 #[cfg(feature = "imap")]
 use crate::imap::host::ImapHost;
@@ -66,6 +70,7 @@ vocab! {
     HimalayaPim, HimalayaPimYield, HimalayaPimOutput {
         Net(group io_free::net_group),
         Exec(ProcessExec),
+        Random(RandomBytes),
         #[cfg(feature = "imap")]
         Tag(ImapTagNext),
     }
@@ -332,6 +337,8 @@ impl<'r> PimHost<'r> {
 
     /// Runs `coroutine`, answering each of its requests, a read asking no
     /// deadline waiting the host's.
+    ///
+    /// Random bytes come from the system's secure source.
     fn run<F: Future>(&mut self, coroutine: F) -> F::Output {
         let coroutine = pin!(coroutine);
         let process = &mut self.process;
@@ -361,6 +368,7 @@ impl<'r> PimHost<'r> {
                     HimalayaPimYield::Exec(command) => {
                         answer.reply(HimalayaPimOutput::Exec(process.exec(command)));
                     }
+                    HimalayaPimYield::Random(len) => RandomHost.answer_bytes(len, answer),
                     #[cfg(feature = "imap")]
                     HimalayaPimYield::Tag(()) => {
                         answer.reply(HimalayaPimOutput::Tag(tags.generate()));
@@ -473,6 +481,7 @@ impl Error for PimCause {
 
 #[cfg(test)]
 mod tests {
+    use io_free::io::Io;
     use io_pim::{
         capability::{MAIL_MESSAGE_ADD, MAIL_SUBMIT, MAIL_SUBMIT_COPY},
         pim::Pim,
@@ -481,9 +490,11 @@ mod tests {
         pim::{SmtpPimBackend, SmtpPimConfig},
         session::{SmtpSessionOpenOptions, SmtpSessionTransport},
     };
+    use pimalaya_config::secret::SecretResolver;
 
     use crate::{
-        pim::HimalayaBackend,
+        config::{smtp::SmtpConfig, tls::TlsConfig},
+        pim::{HimalayaBackend, HimalayaPim, PimHost},
         unified::{
             backend::Backend,
             capability::{Capability, Support, support},
@@ -510,5 +521,28 @@ mod tests {
             let full = matches!(support(Backend::Smtp, row), Support::Full);
             assert_eq!(states(capability), full, "{capability}");
         }
+    }
+
+    /// The host answers the random bytes a backend asks for its SCRAM
+    /// nonce: as many as asked, and others at the next request.
+    #[test]
+    fn the_host_answers_the_random_bytes_asked() {
+        let smtp = SmtpConfig {
+            server: String::from("localhost"),
+            tls: TlsConfig::default(),
+            proxy: None,
+            starttls: false,
+            alpn: Vec::new(),
+            sasl: None,
+        };
+        let mut resolver = SecretResolver::new();
+        let mut host = PimHost::new(smtp, &mut resolver).unwrap();
+        let io = Io::<HimalayaPim>::new();
+
+        let nonce = host.run(io.random_bytes(18)).unwrap();
+        let other = host.run(io.random_bytes(18)).unwrap();
+
+        assert_eq!(nonce.len(), 18);
+        assert_ne!(nonce, other);
     }
 }

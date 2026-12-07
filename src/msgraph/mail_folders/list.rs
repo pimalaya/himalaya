@@ -7,9 +7,10 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_http::rfc3986::query::http_query_serialize;
 use io_msgraph::v1::{
-    query::to_query_pairs,
     rest::users::mail_folders::{MsgraphMailFolder, list::MsgraphMailFolderListParams},
+    send::MsgraphSendError,
 };
 use pimalaya_cli::{
     clap::args::PageTokenArg,
@@ -75,7 +76,10 @@ impl MsgraphMailFolderListCommand {
         let token = self.page_token.token.as_deref();
         let response = match token {
             Some(link) => resume(client, link)?,
-            None => raw_page(client, "mailFolders", &to_query_pairs(&params))?,
+            None => {
+                let pairs = http_query_serialize(&params).map_err(MsgraphSendError::from)?;
+                raw_page(client, "mailFolders", &pairs)?
+            }
         };
         let next = next_page(response.next_link, token.map_or(self.skip, skip_of));
 

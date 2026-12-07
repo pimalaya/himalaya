@@ -19,9 +19,9 @@ use anyhow::{Result, anyhow};
 use io_gmail::v1::{
     client::{GmailClient as GmailClientMethods, GmailClientError, IO},
     history_poll::GmailHistoryPollError,
-    query::to_query_pairs,
     send::{GmailApiError, GmailSendError, gmail_api_url, gmail_request, gmail_send},
 };
+use io_http::rfc3986::query::http_query_serialize;
 use pimalaya_config::secret::SecretResolver;
 use pimalaya_stream::{proxy::Proxy, tls::Tls};
 use secrecy::{ExposeSecret, SecretString};
@@ -153,7 +153,7 @@ impl GmailClient {
     ///
     /// The items are `[]` when Gmail leaves the key out of an empty page.
     pub fn raw_list<P: Serialize>(&mut self, collection: &str, params: &P) -> Result<GmailRawPage> {
-        let pairs = to_query_pairs(params).map_err(GmailSendError::from)?;
+        let pairs = http_query_serialize(params).map_err(GmailSendError::from)?;
         self.raw_list_at(&[collection], collection, pairs)
     }
 

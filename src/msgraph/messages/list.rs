@@ -7,13 +7,12 @@ use std::fmt;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use io_http::rfc3986::redact::HttpUrlLog;
+use io_http::rfc3986::{query::http_query_serialize, redact::HttpUrlLog};
 use io_msgraph::v1::{
     client::MsgraphClient as _,
     page::MsgraphPage,
-    query::to_query_pairs,
     rest::users::messages::{MsgraphMessage, MsgraphRecipient, list::MsgraphMessageListParams},
-    send::{MSGRAPH_API_BASE, path_segment, user_path},
+    send::{MSGRAPH_API_BASE, MsgraphSendError, path_segment, user_path},
 };
 use pimalaya_cli::{
     clap::args::PageTokenArg,
@@ -119,7 +118,8 @@ impl MsgraphMessageListCommand {
                     Some(folder) => format!("mailFolders/{}/messages", path_segment(folder)?),
                     None => String::from("messages"),
                 };
-                raw_page(client, &path, &to_query_pairs(&params))?
+                let pairs = http_query_serialize(&params).map_err(MsgraphSendError::from)?;
+                raw_page(client, &path, &pairs)?
             }
         };
 

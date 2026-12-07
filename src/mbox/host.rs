@@ -23,7 +23,7 @@ use std::{
 };
 
 use io_free::{
-    buffer::ReadBuffer,
+    buffer::ReadBufferNone,
     pump::{Pump, PumpState},
 };
 use io_mbox::{
@@ -41,9 +41,6 @@ use pimalaya_stream::{fs::FsHost, time::TimeHost};
 
 /// How many bytes of a file tell whether it opens an mbox.
 pub const HEAD_LEN: usize = 1024;
-
-/// The size of the read buffer a run needs, which no mbox request uses.
-const READ_BUFFER_SIZE: usize = 16;
 
 /// The mbox files of one store over Himalaya's own host, beside the
 /// options its writes and reads take.
@@ -84,8 +81,7 @@ impl MboxHost {
         let mut fs = FsHost::new();
         let mut locks = MboxLockHost::new();
         let time = TimeHost::new();
-        let mut buffer = ReadBuffer::new(READ_BUFFER_SIZE, READ_BUFFER_SIZE);
-        let mut pump = Pump::<MboxVocab, _, _>::new(coroutine, &mut buffer);
+        let mut pump = Pump::<MboxVocab, _, _>::new(coroutine, ReadBufferNone::default());
 
         let output = loop {
             match pump.resume() {

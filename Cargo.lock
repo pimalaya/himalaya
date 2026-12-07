@@ -955,12 +955,12 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#d7b276a0eff282cddc6e3108f60d1c89f6d3bb83"
+source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#840cad1d32474b0dc03031ea3513a40468492d3c"
 
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#3329a80cbd89b2eb4fd587c6f68637875c98638a"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#5884502101eea16173b01952f31cf3b92e0ca51f"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -977,7 +977,7 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#8458c3485b2edd13dacb7d741bcbdab8929ae022"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#08724f7ba54eeea92d7f20f07926bc4b38a4ce3e"
 dependencies = [
  "base64-codec",
  "httparse",
@@ -985,13 +985,14 @@ dependencies = [
  "log",
  "pimalaya-stream",
  "secrecy",
+ "serde",
  "url",
 ]
 
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#dffd6ff66cb560f5a5a6c0cf2cc021a8ebe71577"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#8e3843ef45203b684fe7925ad7cce5511c797342"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1052,7 +1053,7 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#5aa1cca5d4ad948fd7cfd5c0ee7a249122843716"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#03df400751dac725c5ed77262c9d64f07d2eee88"
 dependencies = [
  "io-free",
  "libc",
@@ -1067,7 +1068,7 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#c051d97b6067f6d6e5f68191624d10abab62bd4f"
+source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#679362f989673f7be6acf15fe15b94c21deb3438"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -1164,7 +1165,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#e26396c992a57bd783d767927045c8ca43ee2e7a"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#c541fc16214bbc0e97496b44df72d908e8b5a810"
 dependencies = [
  "base64-codec",
  "bounded-static",
@@ -1629,9 +1630,10 @@ dependencies = [
 [[package]]
 name = "pimalaya-stream"
 version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#aeb0910a3addedf8f6ebac4f5a76c5d31d0dc329"
+source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#89f78700bbccf118834f3fb1fb939bd967e7eb91"
 dependencies = [
  "anyhow",
+ "getrandom 0.4.3",
  "io-free",
  "io-proxy",
  "log",
