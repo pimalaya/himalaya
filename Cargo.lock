@@ -955,7 +955,7 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=coroutine-v2#840cad1d32474b0dc03031ea3513a40468492d3c"
+source = "git+https://github.com/pimalaya/io-free?branch=master#840cad1d32474b0dc03031ea3513a40468492d3c"
 
 [[package]]
 name = "io-gmail"
