@@ -63,7 +63,7 @@ impl ImapClient {
     /// session with the settings of the `imap` block alone.
     ///
     /// A send filing its copy here adds the [`net::SMTP`] profile to the
-    /// catalogue at the send (see [`crate::app::late`]).
+    /// catalogue's net module at the send (`NetHostStd::profile_add`).
     pub fn new(config: ImapConfig, secrets: &mut SecretResolver) -> Result<Self> {
         secret::resolve(secrets, imap_secrets(&config)?)?;
         let backend = NetBackend {

@@ -11,6 +11,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[cfg(all(feature = "imap", feature = "smtp"))]
+use io_free::net::connect::NetProfile;
 use io_free::{
     app::{self, Serve},
     buffer::HostBuffers,
@@ -26,25 +28,30 @@ use io_free::{
     slot,
     vocab::{Vocab, Yields},
 };
-use io_free_hosts::net::view::NetView;
-
-use crate::app::late::NetHost;
+use io_free_hosts::net::{std::NetHostStd, view::NetView};
+#[cfg(all(feature = "imap", feature = "smtp"))]
+use io_free_hosts::net::{std::NetProfileAddError, view::NetProfileView};
 
 /// The net module of the tests.
 pub enum NetModule {
     /// The binary's own, over real sockets.
-    Std(Box<NetHost>),
+    Std(Box<NetHostStd>),
     /// A script answering canned responses.
     Script(Script),
 }
 
 impl NetModule {
-    /// Opens the streams of the profiles of `view` on a host of their
-    /// own, as the binary's module does.
+    /// Adds `profile` to the binary's module, as
+    /// [`NetHostStd::profile_add`] does; a script takes any.
     #[cfg(all(feature = "imap", feature = "smtp"))]
-    pub fn add_profiles(&mut self, view: NetView) {
-        if let Self::Std(host) = self {
-            host.add_profiles(view);
+    pub fn profile_add(
+        &mut self,
+        profile: NetProfile,
+        settings: NetProfileView,
+    ) -> Result<(), NetProfileAddError> {
+        match self {
+            Self::Std(host) => host.profile_add(profile, settings),
+            Self::Script(_) => Ok(()),
         }
     }
 }
@@ -55,7 +62,7 @@ impl app::Module<'_> for NetModule {
     type View = Arc<NetView>;
 
     fn new(view: Arc<NetView>) -> Self {
-        Self::Std(Box::new(<NetHost as app::Module>::new(view)))
+        Self::Std(Box::new(NetHostStd::new(view)))
     }
 }
 
@@ -76,7 +83,7 @@ where
         ask: NetYield,
     ) -> Result<impl Future<Output = <V as Vocab>::Output<'static>> + use<V>, NetYield> {
         match self {
-            Self::Std(host) => <NetHost as Serve<Net, V>>::front(host, io, ask),
+            Self::Std(host) => <NetHostStd as Serve<Net, V>>::front(host, io, ask),
             Self::Script(_) => Err(ask),
         }
     }

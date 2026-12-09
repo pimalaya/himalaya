@@ -7,8 +7,10 @@
 //! An [`App`] is built from the [`NetView`] of the backends it connects
 //! (see [`crate::net`]), which it shares: a client owns one, its sessions
 //! being handles into it.
-
-pub mod late;
+//!
+//! A send on the App of an IMAP session adds its SMTP profile then
+//! (`NetHostStd::profile_add`), so the `smtp` proxy's password command runs
+//! at the send, never when the session opens.
 
 use std::sync::Arc;
 
@@ -55,11 +57,11 @@ impl App<'static> {
     }
 }
 
-/// The net module: [`late`], a script beside it in the tests.
+/// The net module: io-free-hosts' own, a script beside it in the tests.
 #[cfg(not(test))]
-pub use late as net;
+pub use io_free_hosts::net::std as net;
 
-/// The net module: [`late`], a script beside it in the tests.
+/// The net module: io-free-hosts' own, a script beside it in the tests.
 #[cfg(test)]
 pub use crate::http_script as net;
 

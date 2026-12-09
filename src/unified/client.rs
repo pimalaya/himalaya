@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow, bail};
 #[cfg(all(feature = "smtp", feature = "imap"))]
+use io_free_hosts::net::std::NetProfileAddError;
+#[cfg(all(feature = "smtp", feature = "imap"))]
 use io_imap::send::ImapCommandError;
 #[cfg(all(feature = "smtp", feature = "imap"))]
 use io_pim::mail::send::PimMailSendOutput;
@@ -56,6 +58,8 @@ use crate::{
 };
 #[cfg(feature = "smtp")]
 use crate::{app::App, config::smtp::SmtpConfig, pim::PimSend, smtp::client::smtp_view};
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use crate::{net, smtp::client::smtp_profile};
 
 /// What a send did with the copy it was asked to file.
 #[cfg_attr(not(any(feature = "gmail", feature = "pimdir")), allow(dead_code))]
@@ -814,7 +818,7 @@ impl EmailClient {
             .and_then(|()| self.resolve_mailbox_id(mailbox))
             .and_then(|id| parse_mailbox(&id).map(|_| id));
 
-        let view = smtp_view(&smtp, &mut self.resolver)?;
+        let profile = smtp_profile(&smtp, &mut self.resolver)?;
 
         let Some(BackendClient::Imap(client)) = &mut self.storage else {
             bail!("Cannot file a sent copy without an IMAP session");
@@ -826,7 +830,14 @@ impl EmailClient {
             transport,
             ..
         } = &mut **client;
-        app.modules.net.add_profiles(view);
+
+        match app.modules.net.profile_add(net::SMTP, profile) {
+            Ok(()) => {}
+            Err(NetProfileAddError::Exists(_)) => {
+                log::debug!("keep the SMTP profile an earlier send added");
+            }
+        }
+
         let mut send = PimSend::new(app, smtp, &self.resolver);
 
         let target = match target {

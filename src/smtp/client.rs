@@ -13,6 +13,8 @@ use std::{borrow::Cow, net::Ipv4Addr};
 
 use anyhow::{Result, anyhow};
 use io_free::buffer::ReadBuffers;
+#[cfg(feature = "imap")]
+use io_free_hosts::net::view::NetProfileView;
 use io_free_hosts::net::view::NetView;
 use io_sasl::mechanism::Sasl;
 use io_smtp::{
@@ -114,6 +116,23 @@ pub fn smtp_view(config: &SmtpConfig, secrets: &mut SecretResolver) -> Result<Ne
     };
 
     net::view([backend], secrets)
+}
+
+/// The [`net::SMTP`] profile of [`smtp_view`], holding the view's deadlines
+/// it sets none of, for the App of another session to add at the send.
+#[cfg(feature = "imap")]
+pub fn smtp_profile(config: &SmtpConfig, secrets: &mut SecretResolver) -> Result<NetProfileView> {
+    let mut view = smtp_view(config, secrets)?;
+    let mut profile = view
+        .profiles
+        .remove(&net::SMTP)
+        .ok_or_else(|| anyhow!("The SMTP network profile is missing"))?;
+
+    profile.connect_timeout = profile.connect_timeout.or(view.connect_timeout);
+    profile.read_timeout = profile.read_timeout.or(view.read_timeout);
+    profile.write_timeout = profile.write_timeout.or(view.write_timeout);
+
+    Ok(profile)
 }
 
 /// The secrets the session of `config` authenticates with and its proxy
