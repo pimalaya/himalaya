@@ -390,18 +390,24 @@ mod tests {
     #[cfg(feature = "maildir")]
     #[test]
     fn a_maildir_role_alias_spelled_with_a_slash_marks_the_role() {
-        use crate::{config::maildir::MaildirConfig, maildir::client::MaildirClient};
+        use crate::{
+            config::maildir::MaildirConfig, maildir::client::MaildirClient, session::NetViews,
+        };
 
         let dir = tempfile::tempdir().unwrap();
         for subdir in ["cur", "new", "tmp"] {
             std::fs::create_dir_all(dir.path().join("Trash").join(subdir)).unwrap();
             std::fs::create_dir_all(dir.path().join("Sent").join(subdir)).unwrap();
         }
-        let mut client = MaildirClient::new(MaildirConfig {
-            root: dir.path().to_path_buf(),
-            keywords: Default::default(),
-            layout: Default::default(),
-        });
+        let views = NetViews::default();
+        let mut client = MaildirClient::new(
+            &views,
+            MaildirConfig {
+                root: dir.path().to_path_buf(),
+                keywords: Default::default(),
+                layout: Default::default(),
+            },
+        );
 
         let mut mailboxes = client.list_mailboxes(false).unwrap().value;
         let account = account_with_aliases(&[("trash", "Trash/"), ("sent", "./Sent/")]);

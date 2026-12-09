@@ -21,12 +21,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocator-api2"
-version = "0.2.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -216,17 +210,6 @@ dependencies = [
  "num-traits",
  "serde",
  "windows-link",
-]
-
-[[package]]
-name = "chumsky"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0d2bfadce76f963d776feff99db6dc33783829539258314776383b33e2a00f8"
-dependencies = [
- "hashbrown 0.15.5",
- "unicode-ident",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -441,6 +424,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbus"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ab69f03cc8c4340c9c8e315114e1658e6775a9b16a04357973aa21cec22b32e"
+dependencies = [
+ "libc",
+ "libdbus-sys",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -604,12 +598,6 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
-name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
@@ -722,22 +710,11 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
-dependencies = [
- "allocator-api2",
- "equivalent",
- "foldhash 0.1.5",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
- "foldhash 0.2.0",
+ "foldhash",
 ]
 
 [[package]]
@@ -758,7 +735,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
- "hashbrown 0.17.1",
+ "hashbrown",
 ]
 
 [[package]]
@@ -781,6 +758,7 @@ dependencies = [
  "humansize",
  "idna_adapter",
  "io-free",
+ "io-free-hosts",
  "io-gmail",
  "io-http",
  "io-imap",
@@ -801,7 +779,6 @@ dependencies = [
  "percent-encoding",
  "pimalaya-cli",
  "pimalaya-config",
- "pimalaya-stream",
  "rand",
  "rusqlite",
  "schemars",
@@ -924,7 +901,6 @@ dependencies = [
  "bounded-static",
  "bounded-static-derive",
  "chrono",
- "rand",
  "thiserror",
 ]
 
@@ -935,7 +911,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1",
+ "hashbrown",
 ]
 
 [[package]]
@@ -955,18 +931,33 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=master#840cad1d32474b0dc03031ea3513a40468492d3c"
+
+[[package]]
+name = "io-free-hosts"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "getrandom 0.4.3",
+ "io-free",
+ "io-http",
+ "io-socks",
+ "log",
+ "native-tls",
+ "rustls",
+ "rustls-platform-verifier",
+ "same-file",
+ "secrecy",
+ "uds_windows",
+]
 
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#5884502101eea16173b01952f31cf3b92e0ca51f"
 dependencies = [
  "base64-codec",
  "io-free",
  "io-http",
  "log",
- "pimalaya-stream",
  "schemars",
  "secrecy",
  "serde",
@@ -977,13 +968,12 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#08724f7ba54eeea92d7f20f07926bc4b38a4ce3e"
 dependencies = [
  "base64-codec",
  "httparse",
  "io-free",
  "log",
- "pimalaya-stream",
+ "memchr",
  "secrecy",
  "serde",
  "url",
@@ -992,7 +982,6 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#b33fb146ebb483da665b56ee762846c416818749"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1002,8 +991,6 @@ dependencies = [
  "io-sasl",
  "log",
  "mime-rs",
- "pimalaya-stream",
- "rand",
  "secrecy",
  "url",
 ]
@@ -1011,12 +998,10 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#50b20051317d14120fea3f98a99d2e3e6356fd21"
 dependencies = [
  "io-free",
  "io-http",
  "log",
- "pimalaya-stream",
  "schemars",
  "secrecy",
  "serde",
@@ -1027,25 +1012,20 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#aa0d809447c32413ef26b1f35d040352f68ca134"
 dependencies = [
  "gethostname",
  "io-free",
  "log",
- "pimalaya-stream",
 ]
 
 [[package]]
 name = "io-managesieve"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#d7ec47eb826d07218f7910655d0f28b5e245a848"
 dependencies = [
  "base64",
  "io-free",
  "io-sasl",
  "log",
- "pimalaya-stream",
- "rand",
  "secrecy",
  "url",
 ]
@@ -1053,14 +1033,13 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#03df400751dac725c5ed77262c9d64f07d2eee88"
 dependencies = [
  "io-free",
+ "io-free-hosts",
  "libc",
  "log",
  "mail-parser",
  "memchr",
- "pimalaya-stream",
  "serde",
  "sha2",
 ]
@@ -1068,13 +1047,11 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#679362f989673f7be6acf15fe15b94c21deb3438"
 dependencies = [
  "base64-codec",
  "io-free",
  "io-http",
  "log",
- "pimalaya-stream",
  "schemars",
  "secrecy",
  "serde",
@@ -1085,14 +1062,12 @@ dependencies = [
 [[package]]
 name = "io-oauth"
 version = "0.8.0"
-source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#8c407f4f4c1507fcbb02007b96c3bd7f7aa7a7e8"
 dependencies = [
  "base64-codec",
  "getrandom 0.4.3",
  "io-free",
  "io-http",
  "log",
- "pimalaya-stream",
  "rsa",
  "secrecy",
  "serde",
@@ -1105,7 +1080,6 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim#93f65f166fbdeac418171c1d84e768a50881375f"
 dependencies = [
  "io-free",
  "log",
@@ -1115,8 +1089,6 @@ dependencies = [
 [[package]]
 name = "io-pimdir"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afa34398376964bf05f28d269bbf84fd28152f70a6233500a068243b50f4fb22"
 dependencies = [
  "blake3",
  "encoding_rs",
@@ -1132,17 +1104,6 @@ dependencies = [
  "serde_json",
  "unicode-normalization",
  "vcard-rs",
-]
-
-[[package]]
-name = "io-proxy"
-version = "0.3.0"
-source = "git+https://github.com/pimalaya/io-proxy?branch=coroutine-v2#1bd85bbe44e254e574bb442ab381f50037ebbd28"
-dependencies = [
- "base64-codec",
- "io-free",
- "log",
- "secrecy",
 ]
 
 [[package]]
@@ -1165,20 +1126,26 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#50259a5a3cde533b628c17d394433775467db467"
 dependencies = [
  "base64-codec",
  "bounded-static",
  "bounded-static-derive",
- "chumsky",
  "io-free",
  "io-pim",
  "io-sasl",
  "log",
- "pimalaya-stream",
- "rand",
+ "memchr",
  "secrecy",
  "url",
+]
+
+[[package]]
+name = "io-socks"
+version = "0.1.0"
+dependencies = [
+ "io-free",
+ "log",
+ "secrecy",
 ]
 
 [[package]]
@@ -1305,6 +1272,16 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libdbus-sys"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
+dependencies = [
+ "cc",
+ "pkg-config",
+]
 
 [[package]]
 name = "libm"
@@ -1615,36 +1592,13 @@ dependencies = [
 [[package]]
 name = "pimalaya-config"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/config?branch=coroutine-v2#14803a054c89a3d06e4fd3139a1fb30e5278d85e"
 dependencies = [
- "anyhow",
- "dirs",
+ "io-free",
+ "io-free-hosts",
  "log",
  "secrecy",
  "serde",
- "shellexpand",
- "thiserror",
  "toml",
-]
-
-[[package]]
-name = "pimalaya-stream"
-version = "0.4.1"
-source = "git+https://github.com/pimalaya/stream?branch=coroutine-v2#89f78700bbccf118834f3fb1fb939bd967e7eb91"
-dependencies = [
- "anyhow",
- "getrandom 0.4.3",
- "io-free",
- "io-proxy",
- "log",
- "native-tls",
- "percent-encoding",
- "rustls",
- "rustls-platform-verifier",
- "same-file",
- "secrecy",
- "uds_windows",
- "url",
 ]
 
 [[package]]
@@ -2340,12 +2294,10 @@ version = "1.2.1+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5755c51863cdac711f1956baf8eb9588e060755f7d3c4c979e70ea1e1f32cd7"
 dependencies = [
- "indexmap",
  "serde_core",
  "serde_spanned",
  "toml_datetime",
  "toml_parser",
- "toml_writer",
  "winnow",
 ]
 
@@ -2366,12 +2318,6 @@ checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
 dependencies = [
  "winnow",
 ]
-
-[[package]]
-name = "toml_writer"
-version = "1.2.0+spec-1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "typenum"
@@ -2736,3 +2682,27 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "io-gcal"
+version = "0.6.0"
+
+[[patch.unused]]
+name = "io-gpeople"
+version = "0.9.1"
+
+[[patch.unused]]
+name = "io-gtasks"
+version = "0.3.0"
+
+[[patch.unused]]
+name = "io-pim-discovery"
+version = "0.15.0"
+
+[[patch.unused]]
+name = "io-vdir"
+version = "0.3.0"
+
+[[patch.unused]]
+name = "io-webdav"
+version = "0.14.0"

@@ -9,7 +9,6 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use io_http::rfc3986::{query::http_query_serialize, redact::HttpUrlLog};
 use io_msgraph::v1::{
-    client::MsgraphClient as _,
     page::MsgraphPage,
     rest::users::messages::{MsgraphMessage, MsgraphRecipient, list::MsgraphMessageListParams},
     send::{MSGRAPH_API_BASE, MsgraphSendError, path_segment, user_path},
@@ -222,7 +221,7 @@ pub(crate) fn raw_page(
     path: &str,
     params: &[(String, String)],
 ) -> Result<MsgraphPage<Value>> {
-    let user = user_path(&client.context.user_id)?;
+    let user = user_path(&client.session.user_id)?;
     let mut url = Url::parse(MSGRAPH_API_BASE)?.join(&format!("{user}/{path}"))?;
     if !params.is_empty() {
         url.query_pairs_mut().extend_pairs(params);

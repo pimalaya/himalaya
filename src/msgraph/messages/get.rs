@@ -7,7 +7,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::{client::MsgraphClient as _, rest::users::messages::MsgraphMessage};
+use io_msgraph::v1::{client::MsgraphRun, rest::users::messages::MsgraphMessage};
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -35,7 +35,10 @@ impl MsgraphMessageGetCommand {
     /// Fetches the message, or its raw MIME bytes, and prints it.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         if self.raw {
-            let bytes = client.message_get_raw(&self.id)?.response;
+            let bytes = client
+                .app
+                .msgraph_message_get_raw(&mut client.session, &self.id)?
+                .response;
             return write_bytes_or_save(printer, None, bytes, "message/rfc822");
         }
 

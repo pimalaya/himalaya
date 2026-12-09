@@ -2,12 +2,12 @@
 //!
 //! The `imap sort` command, RFC 5256 `SORT`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use io_imap::{
+    client::ImapRun,
     rfc3501::select::ImapMailboxSelectOptions,
     rfc5256::sort::ImapMessageSortOptions,
     types::{
@@ -67,7 +67,11 @@ impl ImapEnvelopeSortCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let sort_criteria = Vec1::unvalidated(vec![SortCriterion {
@@ -77,7 +81,8 @@ impl ImapEnvelopeSortCommand {
             let search_criteria = self.criteria.into_criteria()?;
 
             let fallback = client.sort_fallback();
-            let ids = client.sort(
+            let ids = client.app.imap_message_sort(
+                &mut client.session,
                 sort_criteria,
                 search_criteria,
                 ImapMessageSortOptions {

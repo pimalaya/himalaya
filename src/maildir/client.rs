@@ -1,20 +1,26 @@
 //! # Maildir client
 //!
-//! The wrapper around Himalaya's Maildir host every Maildir-specific
-//! subcommand receives.
+//! The client every Maildir-specific subcommand receives: Himalaya's
+//! [`App`] and the [`MaildirSession`] of the configured store its
+//! commands run with.
+//!
+//! Each sync is flushed by the filesystem module, so a delivery reported
+//! done is on stable storage, and each operation writing a file of its
+//! own takes fresh inputs for its unique name
+//! ([`MaildirUnique::draw`](io_maildir::entry::MaildirUnique::draw)).
 //!
 //! The dispatch layer builds it up front and hands it down, the merged
 //! [`Account`] riding along as a sibling argument.
 
 use std::{
     fs,
-    ops::{Deref, DerefMut},
     path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Result, anyhow, bail};
+use io_free_hosts::net::view::NetView;
 use io_maildir::{
-    client::{MaildirClient as _, MaildirClientError},
+    client::{MaildirRun, MaildirSession, error::MaildirClientError},
     flag::KeywordHeader,
     maildir::{Maildir, load::MaildirLoadError},
     path::MaildirFsPath,
@@ -22,12 +28,13 @@ use io_maildir::{
 
 use crate::{
     account::context::Account,
+    app::App,
     config::{
         AccountConfig, Config,
         maildir::{MaildirConfig, MaildirKeywordHeaderConfig, MaildirLayoutConfig},
     },
     error::{mailbox_duplicate, mailbox_not_found},
-    maildir::host::MaildirHost,
+    session::NetViews,
     unified::email::mailbox::{validate_level, validate_name},
 };
 
@@ -49,22 +56,28 @@ impl From<MaildirKeywordHeaderConfig> for KeywordHeader {
 }
 
 /// A Maildir client rooted at the configured store.
-pub struct MaildirClient {
-    host: MaildirHost,
+pub struct MaildirClient<'a> {
+    /// The catalogue the operations run on.
+    pub app: App<'a>,
+    /// The store, its layout and the options of its operations.
+    pub session: MaildirSession,
     /// The filesystem root, kept here so a command joins a sub-path
     /// without reaching back for the configuration.
     pub root: PathBuf,
 }
 
-impl MaildirClient {
-    /// Builds a client rooted at the configured Maildir path.
-    pub fn new(config: MaildirConfig) -> Self {
+impl<'a> MaildirClient<'a> {
+    /// Builds a client rooted at the configured Maildir path, its
+    /// catalogue kept in `views`.
+    pub fn new(views: &'a NetViews, config: MaildirConfig) -> Self {
         let root = config.root.clone();
-        let mut host = MaildirHost::new(root.to_string_lossy().into_owned());
-        host.store.maildirpp = config.layout == MaildirLayoutConfig::MaildirPlusPlus;
-        host.options.dovecot_keywords = config.keywords.dovecot;
-        host.options.keywords_header = config.keywords.header.map(Into::into);
-        Self { host, root }
+        let mut session = MaildirSession::new(root.to_string_lossy().into_owned());
+        session.store.maildirpp = config.layout == MaildirLayoutConfig::MaildirPlusPlus;
+        session.options.dovecot_keywords = config.keywords.dovecot;
+        session.options.keywords_header = config.keywords.header.map(Into::into);
+        let app = App::open(views.keep(NetView::default()));
+
+        Self { app, session, root }
     }
 
     /// Refuses a root that is not a directory, which io-maildir would list
@@ -88,7 +101,7 @@ impl MaildirClient {
     pub fn resolve_maildir(&mut self, mailbox: &Path) -> Result<Maildir> {
         let name = self.logical_name(mailbox)?;
 
-        match self.maildir_load(&name) {
+        match self.app.maildir_load(&self.session, &name) {
             Ok(maildir) => return Ok(maildir),
             Err(MaildirClientError::MaildirLoad(MaildirLoadError::NotDir(_))) => {}
             Err(err) => return Err(err.into()),
@@ -151,13 +164,13 @@ impl MaildirClient {
             }
         }
 
-        if self.store.maildirpp
+        if self.session.store.maildirpp
             && let [level] = levels.as_slice()
             && level.starts_with('.')
             && level != ROOT
         {
-            let on_disk = self.store.root.join(level);
-            let name = self.store.relative(&on_disk).unwrap_or_default();
+            let on_disk = self.session.store.root.join(level);
+            let name = self.session.store.relative(&on_disk).unwrap_or_default();
             return Ok(name.to_string());
         }
 
@@ -167,19 +180,19 @@ impl MaildirClient {
     /// The store's inbox: the root on Maildir++; on the fs layout a top-level
     /// `inbox` in any case, else the root when it is a Maildir.
     pub fn inbox(&mut self) -> Option<Maildir> {
-        if !self.store.maildirpp {
+        if !self.session.store.maildirpp {
             let entries = fs::read_dir(&self.root).ok()?;
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.eq_ignore_ascii_case("inbox")
-                    && let Ok(maildir) = self.maildir_load(&name)
+                    && let Ok(maildir) = self.app.maildir_load(&self.session, &name)
                 {
                     return Some(maildir);
                 }
             }
         }
 
-        self.maildir_load("").ok()
+        self.app.maildir_load(&self.session, "").ok()
     }
 
     /// A Maildir's shown name, its path relative to the root whatever the
@@ -188,7 +201,7 @@ impl MaildirClient {
     /// The root lists as `INBOX`, the store's inbox, or as `.` when a
     /// top-level folder named so takes the inbox.
     pub fn mailbox_name(&mut self, maildir: &Maildir) -> String {
-        match self.store.relative(maildir.path()) {
+        match self.session.store.relative(maildir.path()) {
             Some(name) if !name.is_empty() => name.to_string(),
             _ => self.root_name().to_owned(),
         }
@@ -196,7 +209,8 @@ impl MaildirClient {
 
     /// Whether `maildir` is the store root.
     pub fn is_root(&self, maildir: &Maildir) -> bool {
-        self.store
+        self.session
+            .store
             .relative(maildir.path())
             .is_some_and(|name| name.is_empty())
     }
@@ -215,7 +229,7 @@ impl MaildirClient {
     pub fn validate_level(&self, name: &str) -> Result<()> {
         validate_maildir_level(name)?;
 
-        if self.store.maildirpp && name.contains('.') {
+        if self.session.store.maildirpp && name.contains('.') {
             bail!("Maildir++ folder name `{name}` must not hold a dot: it delimits the hierarchy");
         }
 
@@ -223,29 +237,16 @@ impl MaildirClient {
     }
 }
 
-impl Deref for MaildirClient {
-    type Target = MaildirHost;
-
-    fn deref(&self) -> &Self::Target {
-        &self.host
-    }
-}
-
-impl DerefMut for MaildirClient {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.host
-    }
-}
-
 /// Opens the Maildir client of an already-resolved account, returning it
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[maildir]` block.
-pub fn build_maildir_client(
+pub fn build_maildir_client<'a>(
+    views: &'a NetViews,
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, MaildirClient)> {
+) -> Result<(Account, MaildirClient<'a>)> {
     let maildir_config = account_config
         .maildir
         .take()
@@ -254,7 +255,7 @@ pub fn build_maildir_client(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    Ok((account, MaildirClient::new(maildir_config)))
+    Ok((account, MaildirClient::new(views, maildir_config)))
 }
 
 /// Rejects a folder name empty, absolute, with a `..`, or naming the root,
@@ -319,21 +320,25 @@ mod tests {
         path::{Path, PathBuf},
     };
 
-    use io_maildir::{client::MaildirClient as _, maildir::Maildir};
+    use io_maildir::{client::MaildirRun, maildir::Maildir};
     use tempfile::tempdir;
 
     use super::{MaildirClient, validate_maildir_level, validate_maildir_name};
     use crate::{
         config::maildir::{MaildirConfig, MaildirLayoutConfig},
         error::ErrorCode,
+        session::NetViews,
     };
 
-    fn client(root: &Path, layout: MaildirLayoutConfig) -> MaildirClient {
-        MaildirClient::new(MaildirConfig {
-            root: root.to_path_buf(),
-            keywords: Default::default(),
-            layout,
-        })
+    fn client(root: &Path, layout: MaildirLayoutConfig) -> MaildirClient<'static> {
+        MaildirClient::new(
+            Box::leak(Box::new(NetViews::default())),
+            MaildirConfig {
+                root: root.to_path_buf(),
+                keywords: Default::default(),
+                layout,
+            },
+        )
     }
 
     fn maildir_at(path: &Path) {
@@ -369,11 +374,15 @@ mod tests {
 
     #[test]
     fn mailbox_name_is_relative_to_the_root() {
-        let mut client = MaildirClient::new(MaildirConfig {
-            root: PathBuf::from("/mail"),
-            keywords: Default::default(),
-            layout: Default::default(),
-        });
+        let views = NetViews::default();
+        let mut client = MaildirClient::new(
+            &views,
+            MaildirConfig {
+                root: PathBuf::from("/mail"),
+                keywords: Default::default(),
+                layout: Default::default(),
+            },
+        );
 
         let mut name = |path: &str| client.mailbox_name(&Maildir::from(path));
         assert_eq!(name("/mail/Archive"), "Archive");
@@ -450,9 +459,8 @@ mod tests {
         maildir_at(&root.join(".Lists.rust"));
         let mut client = client(root, MaildirLayoutConfig::MaildirPlusPlus);
 
-        let mut names: Vec<String> = client
-            .maildir_list()
-            .unwrap()
+        let listing = client.app.maildir_list(&client.session).unwrap();
+        let mut names: Vec<String> = listing
             .maildirs
             .iter()
             .map(|maildir| client.mailbox_name(maildir))

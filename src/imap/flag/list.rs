@@ -3,12 +3,12 @@
 //! The `imap flag` command, reading the flags a `SELECT` response
 //! reports.
 
-use io_imap::client::ImapClient as _;
 use std::{collections::BTreeMap, fmt};
 
 use anyhow::Result;
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc3501::select::ImapMailboxSelectOptions,
     types::flag::{Flag, FlagPerm},
 };
@@ -43,7 +43,11 @@ impl ImapFlagListCommand {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
-            let data = client.select(mailbox, ImapMailboxSelectOptions::default())?;
+            let data = client.app.imap_mailbox_select(
+                &mut client.session,
+                mailbox,
+                ImapMailboxSelectOptions::default(),
+            )?;
             let data = output_data("SELECT", data);
             let flags = data.flags.unwrap_or_default();
             let permanent_flags = data.permanent_flags.unwrap_or_default();

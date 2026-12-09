@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::{client::MaildirClient as _, flag::MaildirFlags};
+use io_maildir::{client::MaildirRun, entry::MaildirUnique, flag::MaildirFlags};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -45,7 +45,11 @@ impl MaildirFlagSetCommand {
         let found = client.found_all(&maildir, &ids)?;
 
         for id in &found {
-            client.flags_set(&maildir, id, &flags)?;
+            let (session, unique) = (&client.session, MaildirUnique::draw());
+            let set = client
+                .app
+                .maildir_flags_set(session, &maildir, id, &flags, unique);
+            set?;
         }
 
         printer.out(IdsReceipt {

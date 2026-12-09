@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::{client::JmapClient as _, rfc8621::mailbox::set::JmapMailboxSetArgs};
+use io_jmap::{client::JmapRun, rfc8621::mailbox::set::JmapMailboxSetArgs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -33,7 +33,7 @@ impl JmapMailboxDestroyCommand {
             ..Default::default()
         };
 
-        let output = client.mailbox_set(args)?;
+        let output = client.app.jmap_mailbox_set(&mut client.state, args)?;
 
         JmapSetReceipt::new(
             "JMAP mailboxes successfully deleted",

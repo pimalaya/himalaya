@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 
-use pimalaya_config::toml::shell_expanded_path;
 use serde::Deserialize;
 
 /// pimdir configuration, a local store read as an offline cache.
@@ -15,7 +14,7 @@ use serde::Deserialize;
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct PimdirConfig {
     /// The store directory, holding `pimdir.db` and `objects/`.
-    #[serde(deserialize_with = "shell_expanded_path")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub root: PathBuf,
     /// The sync engine account whose collections this client reads,
     /// per pimdir STORAGE §9.2.

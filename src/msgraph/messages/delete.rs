@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::client::MsgraphClient as _;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
@@ -21,7 +21,9 @@ pub struct MsgraphMessageDeleteCommand {
 impl MsgraphMessageDeleteCommand {
     /// Deletes the message for good.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
-        client.message_delete(&self.id)?;
+        client
+            .app
+            .msgraph_message_delete(&mut client.session, &self.id)?;
         printer.out(IdReceipt {
             id: self.id,
             done: "Microsoft Graph message permanently deleted",

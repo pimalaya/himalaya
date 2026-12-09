@@ -2,13 +2,13 @@
 //!
 //! The `imap thread` command, RFC 5256 `THREAD`.
 
-use io_imap::client::ImapClient as _;
 use std::{borrow::Cow, collections::HashMap, fmt, num::NonZeroU32};
 
 use anyhow::Result;
 use chrono::{DateTime, FixedOffset};
 use clap::{Parser, ValueEnum};
 use io_imap::{
+    client::ImapRun,
     rfc3501::{fetch::ImapMessageFetchOptions, select::ImapMailboxSelectOptions},
     rfc5256::thread::ImapMessageThreadOptions,
     types::{
@@ -90,12 +90,17 @@ impl ImapEnvelopeThreadCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let search_criteria = self.criteria.into_criteria()?;
 
-            let threads = client.thread(
+            let threads = client.app.imap_message_thread(
+                &mut client.session,
                 algorithm,
                 search_criteria,
                 ImapMessageThreadOptions { uid: !self.seq },
@@ -193,7 +198,8 @@ fn fetch_envelopes(
             names.push(MessageDataItemName::Uid);
         }
 
-        let data = client.fetch(
+        let data = client.app.imap_message_fetch(
+            &mut client.session,
             sequence_set,
             MacroOrMessageDataItemNames::MessageDataItemNames(names),
             ImapMessageFetchOptions {
@@ -491,7 +497,7 @@ Mailbox:  INBOX
 
         let config: ImapConfig = toml::from_str(&format!("server = \"imap://{addr}\"")).unwrap();
         let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = ImapClient::new(config, &mut secrets).unwrap();
+        let mut client = ImapClient::new(Box::leak(Box::default()), config, &mut secrets).unwrap();
         let ids: Vec<NonZeroU32> = (1..=600).filter_map(|n| NonZeroU32::new(n * 2)).collect();
         super::fetch_envelopes(&mut client, &ids, true).unwrap();
         drop(client);

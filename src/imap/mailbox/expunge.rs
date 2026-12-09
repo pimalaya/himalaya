@@ -6,8 +6,7 @@ use std::{fmt, num::NonZeroU32};
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
-use io_imap::rfc3501::select::ImapMailboxSelectOptions;
+use io_imap::{client::ImapRun, rfc3501::select::ImapMailboxSelectOptions};
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -37,10 +36,17 @@ impl ImapMailboxExpungeCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let expunged = output_data("EXPUNGE", client.expunge()?);
+            let expunged = output_data(
+                "EXPUNGE",
+                client.app.imap_mailbox_expunge(&mut client.session)?,
+            );
 
             Ok(ImapMailboxExpungeOutput {
                 expunged: expunged.into_iter().map(NonZeroU32::get).collect(),

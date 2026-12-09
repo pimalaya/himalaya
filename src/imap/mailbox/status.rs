@@ -2,12 +2,14 @@
 //!
 //! The `imap status` command, RFC 3501 `STATUS`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::types::status::{StatusDataItem, StatusDataItemName};
+use io_imap::{
+    client::ImapRun,
+    types::status::{StatusDataItem, StatusDataItemName},
+};
 use pimalaya_cli::{fields::Fields, printer::Printer};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -44,7 +46,9 @@ impl ImapMailboxStatusCommand {
         ];
 
         let result = (|| -> Result<_> {
-            let items = client.status(mailbox, item_names.into())?;
+            let items = client
+                .app
+                .imap_mailbox_status(&mut client.session, mailbox, item_names)?;
 
             Ok(ImapMailboxStatusOutput::from(output_data("STATUS", items)))
         })();

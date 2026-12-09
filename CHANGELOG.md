@@ -19,11 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changed Gmail and Microsoft Graph to connect at their first request rather than when their client is built, so in a REPL or MCP session an offline account fails its first command instead of the session's start.
 - Changed the errors of the backend libraries to read as their chain, one level per message, the causes in `sources`: a JMAP connect failure reads `JMAP session-get failed`, then `HTTP send failed: cannot connect`, `Network request failed` and the system error, which `account check` joins on its row.
 - Changed `message send --save` on an IMAP account to file the copy on the storage's own IMAP session through io-pim, opening no second IMAP connection.
-- Changed the `rustls-ring`, `rustls-aws` and `native-tls` features to enable pimalaya-stream's alone, the io-* crates declaring no TLS feature any more.
+- Changed the `rustls-ring`, `rustls-aws` and `native-tls` features to enable io-free-hosts' alone, the io-* crates declaring no TLS feature any more.
 - Changed `account check` to open its SMTP session as `smtp send` does, so over a `unix://` socket it negotiates no SASL.
 - Changed the URL a JMAP or Gmail "unexpected redirect" error names to show its query keys, their values redacted, and a userinfo as `[REDACTED]@`, where it dropped both.
 - Changed the wording of a Maildir or mbox filesystem failure to `Maildir filesystem request on <path> failed` (or `Mbox`), its cause in `sources` in io-free's words (`Permission denied on path` for `Permission denied (os error 13)`).
 - Changed an mbox index sync to fail under `store-busy` when another program kept rewriting the file during three scans in a row, rather than keep scanning it.
+- **BREAKING**: Changed the proxy a backend without `proxy` table takes from the environment, now decided by io-free-hosts' network module: IMAP, SMTP and ManageSieve read `all_proxy` then `ALL_PROXY`, no longer `https_proxy`, and JMAP, Gmail and Microsoft Graph, offering `http/1.1`, read `https_proxy` and `HTTPS_PROXY` before `all_proxy` and `ALL_PROXY`, where every backend read `all_proxy` first, then `https_proxy`. `no_proxy` and the loopback bypass are unchanged.
+- Changed every backend to run on one io-free catalogue of io-free-hosts' modules (src/app.rs), its secrets resolved before its sessions open. With an IMAP store and an SMTP block, a password command of the `smtp` proxy runs when the client is built rather than at the first send.
+- Changed the message of a refused `proxy` table to pimalaya-config's (`Invalid proxy url`, its cause among the sources), the shared tables of every Pimalaya binary.
 
 ### Fixed
 

@@ -7,7 +7,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -25,12 +25,15 @@ impl SieveScriptDeactivateCommand {
     /// Reads which script is active, then leaves the account with none.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
         let id = client
-            .script_list()?
+            .app
+            .managesieve_script_list(&mut client.session)?
             .into_iter()
             .find(|script| script.active)
             .map(|script| script.name);
 
-        client.script_activate(None)?;
+        client
+            .app
+            .managesieve_script_activate(&mut client.session, None)?;
         printer.out(SieveDeactivateOutput { id })
     }
 }
@@ -103,7 +106,7 @@ mod tests {
         let toml = format!("server = \"sieve://{addr}\"\nstarttls = false");
         let config: SieveConfig = toml::from_str(&toml).unwrap();
         let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = SieveClient::new(config, &mut secrets).unwrap();
+        let mut client = SieveClient::new(Box::leak(Box::default()), config, &mut secrets).unwrap();
         let mut printer = CapturePrinter::default();
         SieveScriptDeactivateCommand
             .execute(&mut printer, &mut client)

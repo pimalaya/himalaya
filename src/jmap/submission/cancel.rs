@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::client::JmapClient as _;
+use io_jmap::client::JmapRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -27,7 +27,9 @@ pub struct JmapSubmissionCancelCommand {
 impl JmapSubmissionCancelCommand {
     /// Sets the undo status of the submission to canceled.
     pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
-        let output = client.email_submission_cancel(self.ids)?;
+        let output = client
+            .app
+            .jmap_email_submission_cancel(&mut client.state, self.ids)?;
 
         JmapSetReceipt::new(
             "JMAP submissions canceled",

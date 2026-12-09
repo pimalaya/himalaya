@@ -2,12 +2,12 @@
 //!
 //! The `imap search` command, RFC 3501 `SEARCH`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{search::ImapMessageSearchOptions, select::ImapMailboxSelectOptions},
     types::{
         core::{AString, Vec1},
@@ -61,11 +61,19 @@ impl ImapEnvelopeSearchCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let criteria = self.criteria.into_criteria()?;
-            let ids = client.search(criteria, ImapMessageSearchOptions { uid: !self.seq })?;
+            let ids = client.app.imap_message_search(
+                &mut client.session,
+                criteria,
+                ImapMessageSearchOptions { uid: !self.seq },
+            )?;
             let ids = output_data("SEARCH", ids);
 
             Ok(ImapSearchOutput {

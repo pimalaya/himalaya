@@ -4,19 +4,23 @@
 //! `DATA` exchange, optionally requesting delivery status notifications
 //! (RFC 3461).
 
-use io_smtp::client::SmtpClient as _;
 use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
 use io_smtp::{
-    client::SmtpClientError,
+    client::{SmtpRun, error::SmtpClientError},
     message::{SmtpMessageSendError, SmtpMessageSendOptions},
     rfc3461::{
         capability::DSN,
         parameter::{SmtpDsnNotify, SmtpDsnRet},
     },
-    rfc5321::{SmtpForwardPath, SmtpMailbox, SmtpParameter, SmtpReversePath, data::SmtpDataError},
+    rfc5321::{
+        data::SmtpDataError,
+        mailbox::SmtpMailbox,
+        parameter::SmtpParameter,
+        path::{SmtpForwardPath, SmtpReversePath},
+    },
     send::{SmtpCommandError, SmtpCommandFailure},
 };
 use pimalaya_cli::{
@@ -142,7 +146,13 @@ impl SmtpSendCommand {
             rcpt_to: rcpt_to.iter().map(ToString::to_string).collect(),
         };
 
-        match client.message_send(mail_from, rcpt_to, &message, options) {
+        match client.app.smtp_message_send(
+            &mut client.session,
+            mail_from,
+            rcpt_to,
+            &message,
+            options,
+        ) {
             Ok(_) => printer.out(output),
             Err(err) => match SmtpSendRefusalOutput::of(&err) {
                 Some(refusal) => {

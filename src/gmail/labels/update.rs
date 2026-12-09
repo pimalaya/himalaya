@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::{client::GmailClient as _, rest::labels::GmailLabel};
+use io_gmail::v1::{client::GmailRun, rest::labels::GmailLabel};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -30,7 +30,7 @@ impl GmailLabelUpdateCommand {
             name: self.name.clone(),
             ..Default::default()
         };
-        client.label_patch(&label)?;
+        client.app.gmail_label_patch(&mut client.session, &label)?;
 
         printer.out(IdReceipt {
             id: self.id,

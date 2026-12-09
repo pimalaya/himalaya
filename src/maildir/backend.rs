@@ -1,7 +1,7 @@
 //! # Maildir backend
 //!
 //! The Maildir adapter of the unified client, glue over the
-//! Maildir host [`MaildirClient`] wraps.
+//! [`MaildirClient`] it runs on.
 //!
 //! Each method takes and returns the CLI's own [`crate::unified::email`]
 //! types, so the work here is converting between those and io-maildir's.
@@ -25,10 +25,10 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use io_maildir::{
-    client::{MaildirClient as _, MaildirClientError},
+    client::{MaildirRun, error::MaildirClientError},
     entry::{
-        MaildirEntry, MaildirFullEntry, get::MaildirEntryGetError, locate::MaildirEntryLocateError,
-        read::MaildirUnreadableEntry,
+        MaildirEntry, MaildirFullEntry, MaildirUnique, get::MaildirEntryGetError,
+        locate::MaildirEntryLocateError, read::MaildirUnreadableEntry,
     },
     flag::{MaildirFlag, MaildirFlags},
     maildir::{Maildir, MaildirSubdir},
@@ -37,7 +37,7 @@ use io_maildir::{
 /// The most message files a Maildir listing holds read at once.
 const READ_CHUNK: usize = 64;
 
-impl MaildirClient {
+impl MaildirClient<'_> {
     /// Lists every Maildir under the root by name, the inbox marked with its
     /// role; an unreadable folder is an item error.
     ///
@@ -46,7 +46,7 @@ impl MaildirClient {
         self.ensure_root()?;
 
         let inbox = self.inbox().map(|inbox| inbox.path().to_string());
-        let listing = self.maildir_list()?;
+        let listing = self.app.maildir_list(&self.session)?;
         let mut mailboxes: Vec<Mailbox> = listing
             .maildirs
             .into_iter()
@@ -100,7 +100,7 @@ impl MaildirClient {
         _with_attachment: bool,
     ) -> Result<(Outcome<EnvelopePage>, Option<u64>)> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entries: Vec<_> = self.entry_list(&maildir)?.into_iter().collect();
+        let entries: Vec<_> = self.app.maildir_entry_list(&maildir)?.into_iter().collect();
         let total = u64::try_from(entries.len()).ok();
         let mut envelopes = Vec::new();
         let mut headerless = Vec::new();
@@ -137,7 +137,7 @@ impl MaildirClient {
         _with_attachment: bool,
     ) -> Result<Outcome<EnvelopePage>> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entries: Vec<_> = self.entry_list(&maildir)?.into_iter().collect();
+        let entries: Vec<_> = self.app.maildir_entry_list(&maildir)?.into_iter().collect();
         let mut hits: Vec<Envelope> = Vec::new();
         let mut headerless = Vec::new();
 
@@ -177,7 +177,9 @@ impl MaildirClient {
         let mut unreadable = Vec::new();
 
         for chunk in entries.chunks(READ_CHUNK) {
-            let read = self.entry_read_readable(maildir, chunk)?;
+            let read = self
+                .app
+                .maildir_entry_read_readable(&self.session, maildir, chunk)?;
             read.entries.iter().for_each(&mut visit);
             unreadable.extend(read.unreadable);
         }
@@ -199,10 +201,22 @@ impl MaildirClient {
         let (found, errors) = self.found(&maildir, ids)?;
 
         for id in &found {
+            let session = &self.session;
+            let unique = MaildirUnique::draw();
+
             match op {
-                FlagOp::Add => self.flags_add(&maildir, id, &maildir_flags)?,
-                FlagOp::Set => self.flags_set(&maildir, id, &maildir_flags)?,
-                FlagOp::Remove => self.flags_remove(&maildir, id, &maildir_flags)?,
+                FlagOp::Add => {
+                    self.app
+                        .maildir_flags_add(session, &maildir, id, &maildir_flags, unique)?
+                }
+                FlagOp::Set => {
+                    self.app
+                        .maildir_flags_set(session, &maildir, id, &maildir_flags, unique)?
+                }
+                FlagOp::Remove => {
+                    self.app
+                        .maildir_flags_remove(session, &maildir, id, &maildir_flags)?
+                }
             }
         }
 
@@ -221,7 +235,7 @@ impl MaildirClient {
         seen: bool,
     ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entry = match self.entry_get(&maildir, id) {
+        let entry = match self.app.maildir_entry_get(&self.session, &maildir, id) {
             Ok(entry) => entry,
             Err(MaildirClientError::EntryGet(MaildirEntryGetError::Locate(
                 MaildirEntryLocateError::NotFound(_),
@@ -250,7 +264,11 @@ impl MaildirClient {
     pub fn add_message(&mut self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
         let maildir = self.resolve_maildir(Path::new(mailbox))?;
         let maildir_flags = flags_to_maildir(flags);
-        let stored = self.entry_store(&maildir, MaildirSubdir::Cur, &maildir_flags, raw)?;
+        let (session, unique) = (&self.session, MaildirUnique::draw());
+        let subdir = MaildirSubdir::Cur;
+        let stored =
+            self.app
+                .maildir_entry_store(session, &maildir, subdir, &maildir_flags, raw, unique)?;
         Ok(stored.id)
     }
 
@@ -262,7 +280,11 @@ impl MaildirClient {
         let (found, errors) = self.found(&source, ids)?;
 
         for id in &found {
-            self.entry_copy(id, &source, &target, None)?;
+            let (session, unique) = (&self.session, MaildirUnique::draw());
+            let copy = self
+                .app
+                .maildir_entry_copy(session, id, &source, &target, None, unique);
+            copy?;
         }
 
         Ok(Outcome {
@@ -283,7 +305,11 @@ impl MaildirClient {
 
         if source.path() != target.path() {
             for id in &found {
-                self.entry_move(id, &source, &target, None)?;
+                let (session, unique) = (&self.session, MaildirUnique::draw());
+                let moved = self
+                    .app
+                    .maildir_entry_move(session, id, &source, &target, None, unique);
+                moved?;
             }
         }
 
@@ -314,9 +340,9 @@ impl MaildirClient {
         };
 
         validate_maildir_name(Path::new(&path))?;
-        let target = self.store.resolve(&path.as_str().into());
+        let target = self.session.store.resolve(&path.as_str().into());
         refuse_existing(Path::new(target.as_str()), &path)?;
-        self.maildir_create(&path)?;
+        self.app.maildir_create(&self.session, &path)?;
 
         let id = self.resolve_maildir(Path::new(&path))?.path().to_string();
         Ok((id, path))
@@ -337,11 +363,11 @@ impl MaildirClient {
         let to = renamed_path(&from, '/', name);
 
         validate_maildir_name(Path::new(&to))?;
-        let target = self.store.resolve(&to.as_str().into());
+        let target = self.session.store.resolve(&to.as_str().into());
         if Path::new(target.as_str()).exists() {
             bail!("Cannot rename Maildir `{from}` to `{to}`: `{to}` already exists");
         }
-        self.maildir_rename(&from, &to)?;
+        self.app.maildir_rename(&self.session, &from, &to)?;
 
         let id = self.resolve_maildir(Path::new(&to))?.path().to_string();
         Ok((id, to))
@@ -363,8 +389,8 @@ impl MaildirClient {
         let name = self.relative_name(&maildir);
         let prefix = format!("{name}/");
 
-        let mut children: Vec<String> = self
-            .maildir_list()?
+        let listing = self.app.maildir_list(&self.session)?;
+        let mut children: Vec<String> = listing
             .maildirs
             .iter()
             .map(|maildir| self.relative_name(maildir))
@@ -390,14 +416,15 @@ impl MaildirClient {
             bail!("Cannot delete Maildir `{name}`: it holds `{children}`; delete them first");
         }
 
-        self.maildir_delete(&name)?;
+        self.app.maildir_delete(&self.session, &name)?;
         Ok(maildir.path().to_string())
     }
 
     /// The path of `maildir` relative to the root, empty for the root,
     /// which io-maildir resolves names by.
     pub fn relative_name(&self, maildir: &Maildir) -> String {
-        self.store
+        self.session
+            .store
             .relative(maildir.path())
             .map(|name| name.to_string())
             .unwrap_or_default()
@@ -410,7 +437,7 @@ impl MaildirClient {
         let (found, errors) = self.found(&maildir, ids)?;
 
         for id in &found {
-            self.entry_delete(&maildir, id)?;
+            self.app.maildir_entry_delete(&maildir, id)?;
         }
 
         Ok(Outcome {
@@ -454,7 +481,7 @@ impl MaildirClient {
         maildir: &Maildir,
         ids: &[&'a str],
     ) -> Result<(Vec<&'a str>, Vec<&'a str>)> {
-        let located = self.entry_locate_many(maildir, ids)?;
+        let located = self.app.maildir_entry_locate_many(maildir, ids)?;
         let mut paths = HashSet::new();
         let mut unknown = HashSet::new();
         let mut found = Vec::with_capacity(ids.len());
@@ -576,7 +603,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{config::maildir::MaildirConfig, error::ErrorCode};
+    use crate::{config::maildir::MaildirConfig, error::ErrorCode, session::NetViews};
 
     fn entry(name: &str, contents: &[u8]) -> MaildirFullEntry {
         let entry = MaildirEntry::from_path(MaildirFsPath::new(name));
@@ -585,13 +612,16 @@ mod tests {
 
     /// A client over a fresh store holding the Maildir `A` with one
     /// message, returning its id.
-    fn fixture() -> (tempfile::TempDir, MaildirClient, String) {
+    fn fixture() -> (tempfile::TempDir, MaildirClient<'static>, String) {
         let dir = tempdir().unwrap();
-        let mut client = MaildirClient::new(MaildirConfig {
-            root: dir.path().to_path_buf(),
-            keywords: Default::default(),
-            layout: Default::default(),
-        });
+        let mut client = MaildirClient::new(
+            Box::leak(Box::new(NetViews::default())),
+            MaildirConfig {
+                root: dir.path().to_path_buf(),
+                keywords: Default::default(),
+                layout: Default::default(),
+            },
+        );
         client.create_mailbox("A", None).unwrap();
         let id = client
             .add_message("A", &[], b"Subject: Hi\r\n\r\nbody".to_vec())
@@ -654,11 +684,14 @@ mod tests {
             .collect();
         assert_eq!(names, ["A"]);
 
-        let mut missing = MaildirClient::new(MaildirConfig {
-            root: dir.path().join("missing"),
-            keywords: Default::default(),
-            layout: Default::default(),
-        });
+        let mut missing = MaildirClient::new(
+            Box::leak(Box::new(NetViews::default())),
+            MaildirConfig {
+                root: dir.path().join("missing"),
+                keywords: Default::default(),
+                layout: Default::default(),
+            },
+        );
         let err = missing.list_mailboxes(false).unwrap_err().to_string();
         assert!(err.contains("does not exist"), "{err}");
     }

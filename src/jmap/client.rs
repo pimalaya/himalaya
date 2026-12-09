@@ -1,97 +1,56 @@
 //! # JMAP client
 //!
-//! The wrapper around Himalaya's HTTP host every JMAP-specific subcommand
-//! receives: the host implements io-jmap's [`JmapClientMethods`] over the
-//! credential and the session its [`JmapContext`] holds.
+//! The JMAP session every JMAP-specific subcommand receives: the
+//! catalogue it runs io-jmap's commands on ([`JmapRun`]), and the state
+//! those commands keep from one to the next, the credential and the
+//! session among it.
 //!
 //! The dispatch layer opens the session up front and hands the ready
 //! wrapper down, the merged [`Account`] riding along as a sibling
 //! argument.
-
-use std::{
-    future::Future,
-    ops::{Deref, DerefMut},
-    pin::pin,
-    sync::Arc,
-};
+//!
+//! [`JmapRun`]: io_jmap::client::JmapRun
 
 use anyhow::{Result, anyhow};
-use io_jmap::{
-    client::{JmapClient as JmapClientMethods, JmapClientError},
-    rfc8620::session::JmapSession,
-};
-use pimalaya_config::secret::SecretResolver;
-use pimalaya_stream::{proxy::Proxy, tls::Tls};
+use io_free::{buffer::ReadBuffers, net::connect::NetProfile};
+use io_free_hosts::net::view::NetView;
+use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
+use io_jmap::client::{JmapClientState, JmapRun};
+use pimalaya_config::secret::{Secret, SecretResolver};
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
 use crate::{
     account::context::Account,
+    app::App,
     base64,
     config::{
         AccountConfig, Config,
         jmap::{JmapAuthConfig, JmapConfig},
-        proxy::ProxyConfig,
     },
     error::mailbox_not_found,
-    http::HttpHost,
+    net::{self, NetBackend},
+    secret,
     server::parse_server,
+    session::NetViews,
     unified::email::mailbox::{MailboxIndex, MailboxRole},
 };
 
-/// Himalaya's HTTP host serving JMAP.
-pub type JmapHost = HttpHost<JmapContext>;
+/// The size the read buffers start at, in octets.
+const READ_BUFFER_SIZE: usize = 16 * 1024;
 
-/// What io-jmap's client trait reads off the host.
-pub struct JmapContext {
-    /// The `Authorization` header value every request carries.
-    pub http_auth: SecretString,
-    /// The session the methods address, once read, shared with the
-    /// coroutines running against it.
-    pub session: Option<Arc<JmapSession>>,
-}
-
-impl JmapClientMethods for JmapHost {
-    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, JmapClientError>
-    where
-        F: Future<Output = Result<T, E>>,
-        JmapClientError: From<E>,
-    {
-        let coroutine = pin!(coroutine);
-        Ok(self.pump(coroutine)?)
-    }
-
-    fn session(&self) -> Option<&Arc<JmapSession>> {
-        self.context.session.as_ref()
-    }
-
-    fn set_session(&mut self, session: Arc<JmapSession>) {
-        self.context.session = Some(session);
-    }
-
-    fn http_auth(&self) -> &SecretString {
-        &self.context.http_auth
-    }
-}
-
-impl JmapHost {
-    /// Reads the session at `url`, a base URL for `/.well-known/jmap`
-    /// discovery or a direct session endpoint, over a new host.
-    pub fn connect(url: &Url, http_auth: SecretString, tls: Tls, proxy: Proxy) -> Result<Self> {
-        let context = JmapContext {
-            http_auth,
-            session: None,
-        };
-
-        let mut host = Self::new(tls, proxy, context);
-        host.session_get(url)?;
-        Ok(host)
-    }
-}
+/// The size a read buffer may grow to, in octets: past the largest head.
+///
+/// A head too long fails in its coroutine before the buffer is full; a
+/// body moves out as it is read and never needs it.
+const READ_BUFFER_LIMIT: usize = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
 
 /// A live JMAP session and the mailbox index it caches.
-pub struct JmapClient {
-    inner: JmapHost,
+pub struct JmapClient<'a> {
+    /// The catalogue the commands run on.
+    pub app: App<'a>,
+    /// The connections, one per origin, the credential and the session.
+    pub state: JmapClientState,
     /// The `[jmap]` block the session was opened from.
     pub config: JmapConfig,
     /// The mailboxes [`Self::resolve_mailbox_id`] maps names and roles
@@ -99,21 +58,44 @@ pub struct JmapClient {
     mailbox_index: Option<MailboxIndex>,
 }
 
-impl JmapClient {
+impl<'a> JmapClient<'a> {
     /// Establishes the session, discovering the endpoint through
     /// `/.well-known/jmap` when the configuration names an authority.
-    pub fn new(config: JmapConfig) -> Result<Self> {
-        let mut resolver = SecretResolver::new();
-        let http_auth = jmap_http_auth(config.auth.clone(), &mut resolver)?;
-        let (tls, proxy) = connect_options(&config, &mut resolver)?;
-        let url = parse_server_url(&config.server)?;
-        let inner = JmapHost::connect(&url, http_auth, tls, proxy)?;
+    ///
+    /// The credential and the proxy password go through `secrets`, so an
+    /// account naming one command here and in another block spawns it
+    /// once; the network settings are kept in `views`.
+    pub fn new(
+        views: &'a NetViews,
+        config: JmapConfig,
+        secrets: &mut SecretResolver,
+    ) -> Result<Self> {
+        let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
+        secret::resolve(secrets, config.auth.secrets().chain(password))?;
 
-        Ok(Self {
-            inner,
+        let http_auth = jmap_http_auth(&config.auth, secrets)?;
+        let view = views.keep(net_view(&config, secrets)?);
+        let url = parse_server_url(&config.server)?;
+        let mut client = Self::open(view, config, http_auth);
+        client.app.jmap_session_get(&mut client.state, &url)?;
+
+        Ok(client)
+    }
+
+    /// The client of `config` over `view`, its session not read yet.
+    pub fn open(view: &'a NetView, config: JmapConfig, http_auth: SecretString) -> Self {
+        let mut app = App::open(view);
+        app.buffers = ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT);
+
+        let mut state = JmapClientState::new(http_auth);
+        state.http.alpn = config.alpn.clone();
+
+        Self {
+            app,
+            state,
             config,
             mailbox_index: None,
-        })
+        }
     }
 
     /// Maps a mailbox id, name or role onto its opaque JMAP id.
@@ -153,17 +135,44 @@ impl JmapClient {
     }
 }
 
-impl Deref for JmapClient {
-    type Target = JmapHost;
+#[cfg(test)]
+impl JmapClient<'static> {
+    /// A client over `session`, its network `script`, its idle connections
+    /// reused unchecked so that each read takes the next canned response.
+    pub(crate) fn scripted(
+        script: crate::http_script::Script,
+        session: io_jmap::rfc8620::session::JmapSession,
+    ) -> Self {
+        let views = Box::leak(Box::<NetViews>::default());
+        let view = views.keep(NetView::default());
+        let config = JmapConfig {
+            server: String::from("https://jmap.example.org"),
+            tls: Default::default(),
+            proxy: None,
+            alpn: Vec::new(),
+            auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
+            identity_id: None,
+            drafts_mailbox_id: None,
+            sent_mailbox_id: None,
+        };
 
-    fn deref(&self) -> &Self::Target {
-        &self.inner
+        let mut client = Self::open(view, config, SecretString::from("token"));
+        client.app.modules.net = crate::http_script::NetModule::Script(script);
+        client.state.http.probe = false;
+        client.state.session = Some(std::sync::Arc::new(session));
+        client
     }
 }
+impl JmapAuthConfig {
+    /// The secrets the credential is built from.
+    pub fn secrets(&self) -> impl Iterator<Item = &Secret> {
+        let secret = match self {
+            JmapAuthConfig::Header(token) => token,
+            JmapAuthConfig::Bearer { token } => token,
+            JmapAuthConfig::Basic { password, .. } => password,
+        };
 
-impl DerefMut for JmapClient {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
+        Some(secret).into_iter()
     }
 }
 
@@ -171,11 +180,12 @@ impl DerefMut for JmapClient {
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[jmap]` block.
-pub fn build_jmap_client(
+pub fn build_jmap_client<'a>(
+    views: &'a NetViews,
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, JmapClient)> {
+) -> Result<(Account, JmapClient<'a>)> {
     let jmap_config = account_config
         .jmap
         .take()
@@ -184,7 +194,7 @@ pub fn build_jmap_client(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = JmapClient::new(jmap_config)?;
+    let client = JmapClient::new(views, jmap_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 
@@ -194,35 +204,31 @@ pub fn parse_server_url(server: &str) -> Result<Url> {
     parse_server(server, "https", &["http", "https"])
 }
 
-/// The TLS and the proxy of a `[jmap]` block, its proxy password going
-/// through `resolver`.
-pub fn connect_options(config: &JmapConfig, resolver: &mut SecretResolver) -> Result<(Tls, Proxy)> {
-    let tls = config.tls.clone().into_tls(config.alpn.clone())?;
-    let proxy = ProxyConfig::resolve(config.proxy.clone(), resolver)?;
-    Ok((tls, proxy))
+/// The network settings of a `[jmap]` block, its proxy password taken
+/// from `secrets`.
+fn net_view(config: &JmapConfig, secrets: &SecretResolver) -> Result<NetView> {
+    let backend = NetBackend {
+        profile: NetProfile::default(),
+        tls: &config.tls,
+        proxy: config.proxy.as_ref(),
+    };
+
+    net::view([backend], secrets)
 }
 
-/// Converts a [`JmapAuthConfig`] into the pre-formatted HTTP
-/// `Authorization` header value every request carries.
+/// The HTTP `Authorization` header value every request carries.
 ///
-/// The credential goes through `resolver`, so an account naming one
-/// command here and in another block spawns it once.
-pub fn jmap_http_auth(
-    config: JmapAuthConfig,
-    resolver: &mut SecretResolver,
-) -> Result<SecretString> {
+/// Its secret comes from `secrets`, which resolved it before.
+pub fn jmap_http_auth(config: &JmapAuthConfig, secrets: &SecretResolver) -> Result<SecretString> {
     match config {
-        JmapAuthConfig::Header(token) => Ok(resolver.resolve(token)?),
+        JmapAuthConfig::Header(token) => secret::get(secrets, token),
         JmapAuthConfig::Bearer { token } => {
-            let token = resolver.resolve(token)?;
+            let token = secret::get(secrets, token)?;
             Ok(format!("Bearer {}", token.expose_secret()).into())
         }
         JmapAuthConfig::Basic { username, password } => {
-            let creds = format!(
-                "{}:{}",
-                username,
-                resolver.resolve(password)?.expose_secret()
-            );
+            let password = secret::get(secrets, password)?;
+            let creds = format!("{}:{}", username, password.expose_secret());
             let encoded = base64::encode(creds.as_bytes());
             Ok(format!("Basic {encoded}").into())
         }
@@ -245,7 +251,7 @@ mod tests {
             username: String::from("user"),
             password: Secret::Raw(SecretString::from("pa\u{e9}ss")),
         };
-        let header = jmap_http_auth(auth, &mut SecretResolver::new()).unwrap();
+        let header = jmap_http_auth(&auth, &SecretResolver::new()).unwrap();
         assert_eq!(header.expose_secret(), "Basic dXNlcjpwYcOpc3M=");
     }
 
@@ -274,9 +280,9 @@ mod tests {
             thread,
         };
 
-        use io_jmap::client::JmapClient as _;
+        use io_jmap::client::JmapRun;
 
-        use crate::{config::jmap::JmapConfig, jmap::client::JmapClient};
+        use crate::{config::jmap::JmapConfig, jmap::client::JmapClient, session::NetViews};
 
         fn answer(listener: TcpListener, body: String, accepted: Arc<AtomicUsize>) {
             for stream in listener.incoming() {
@@ -325,14 +331,212 @@ mod tests {
         let config = format!("server = \"{api_url}/session\"\nauth.header.command = {command:?}\n");
         let config: JmapConfig = toml::from_str(&config).unwrap();
 
-        let mut client = JmapClient::new(config).unwrap();
+        let views = NetViews::default();
+        let mut client = JmapClient::new(&views, config, &mut SecretResolver::new()).unwrap();
         for blob in ["B1", "B2"] {
             let url = url::Url::parse(&format!("{blob_url}/download/A/{blob}")).unwrap();
-            assert_eq!(client.blob_download(&url).unwrap(), b"blob");
+            let blob = client
+                .app
+                .jmap_blob_download(&mut client.state, &url)
+                .unwrap();
+            assert_eq!(blob, b"blob");
         }
 
         let runs = std::fs::read_to_string(runs).unwrap();
         assert_eq!(runs.lines().count(), 1, "{runs}");
         assert_eq!(downloads.load(Ordering::SeqCst), 1);
+    }
+
+    /// The network tests of the HTTP backends, over real loopback peers.
+    mod net {
+        use std::{
+            io::{BufRead, BufReader, Read},
+            net::TcpListener,
+            sync::mpsc,
+            thread,
+            time::Duration,
+        };
+
+        use io_free::net::{NetError, connect::NetProfile};
+        use io_free_hosts::net::{proxy::NetProxy, view::NetView};
+        use io_http::{
+            client::HttpRun, coroutine::HttpSendError, layer::HttpLayer,
+            rfc9110::request::HttpRequest,
+        };
+        use io_jmap::client::JmapRun;
+        use pimalaya_config::secret::{Secret, SecretResolver};
+        use secrecy::SecretString;
+        use url::Url;
+
+        use crate::{
+            app::App,
+            config::jmap::{JmapAuthConfig, JmapConfig},
+            jmap::client::JmapClient,
+            net::{self, NetBackend},
+        };
+
+        /// The deadline the views of these tests wait at most.
+        const DEADLINE: Duration = Duration::from_millis(200);
+
+        /// A view of one direct profile, every socket operation waiting
+        /// [`DEADLINE`] at most.
+        fn view() -> NetView {
+            let tls = Default::default();
+            let backend = NetBackend {
+                profile: NetProfile::default(),
+                tls: &tls,
+                proxy: None,
+            };
+
+            let mut view = net::view_with([backend], &SecretResolver::new(), DEADLINE).unwrap();
+            for profile in view.profiles.values_mut() {
+                profile.proxy = NetProxy::None;
+            }
+            view
+        }
+
+        /// Sends `request` off the test's thread on an `App` over [`view`],
+        /// `None` when it is still blocked 10 s later.
+        fn send(request: HttpRequest) -> Option<Result<(), HttpSendError>> {
+            let (tx, rx) = mpsc::channel();
+
+            thread::spawn(move || {
+                let view = view();
+                let mut app = App::open(&view);
+                let mut layer = HttpLayer::default();
+                let _ = tx.send(app.http_send(&mut layer, request).map(|_| ()));
+            });
+
+            rx.recv_timeout(Duration::from_secs(10)).ok()
+        }
+
+        /// A server accepting the connection and never answering the
+        /// ClientHello fails the request once the deadline passed.
+        #[test]
+        fn a_silent_tls_peer_fails_the_connect_at_the_deadline() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+
+            thread::spawn(move || {
+                let (_stream, _) = listener.accept().unwrap();
+                thread::sleep(Duration::from_secs(30));
+            });
+
+            let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+            let res = send(HttpRequest::get(url));
+            let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
+            let err = err.unwrap_err();
+
+            assert!(
+                matches!(err, HttpSendError::Connect(NetError::TimedOut)),
+                "{err:?}"
+            );
+        }
+
+        /// A server reading the head and never answering fails the request
+        /// once the deadline passed.
+        #[test]
+        fn a_silent_peer_fails_the_read_at_the_deadline() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+
+            thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                thread::sleep(Duration::from_secs(30));
+            });
+
+            let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            let res = send(HttpRequest::get(url));
+            let err = res.expect("read still blocked 10 s after a 200 ms deadline");
+            let err = err.unwrap_err();
+
+            assert!(
+                matches!(err, HttpSendError::Net(NetError::TimedOut)),
+                "{err:?}"
+            );
+        }
+
+        /// A server that stops reading fails a large upload once the
+        /// deadline passed.
+        #[test]
+        fn a_peer_not_reading_fails_a_write_at_the_deadline() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+
+            thread::spawn(move || {
+                let (_stream, _) = listener.accept().unwrap();
+                thread::sleep(Duration::from_secs(30));
+            });
+
+            let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            let request = HttpRequest {
+                method: String::from("POST"),
+                ..HttpRequest::get(url).body(vec![b'x'; 64 << 20])
+            };
+            let res = send(request);
+            let err = res.expect("upload still writing 10 s after a 200 ms deadline");
+            let err = err.unwrap_err();
+
+            assert!(
+                matches!(err, HttpSendError::Net(NetError::TimedOut)),
+                "{err:?}"
+            );
+        }
+
+        /// The ClientHello a JMAP client offering `alpn` sends, read by a
+        /// peer that answers nothing.
+        fn client_hello(alpn: Vec<String>) -> Vec<u8> {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+
+            let peer = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut hello = vec![0; 5];
+                stream.read_exact(&mut hello).unwrap();
+                let len = usize::from(u16::from_be_bytes([hello[3], hello[4]]));
+                hello.resize(5 + len, 0);
+                stream.read_exact(&mut hello[5..]).unwrap();
+                hello
+            });
+
+            let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
+            let config = JmapConfig {
+                server: url.to_string(),
+                tls: Default::default(),
+                proxy: None,
+                alpn,
+                auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
+                identity_id: None,
+                drafts_mailbox_id: None,
+                sent_mailbox_id: None,
+            };
+
+            let view = view();
+            let mut client = JmapClient::open(&view, config, SecretString::from("token"));
+            let _ = client.app.jmap_session_get(&mut client.state, &url);
+
+            peer.join().unwrap()
+        }
+
+        /// Whether `hello` offers the ALPN protocol `id`, its length first.
+        fn offers(hello: &[u8], id: &str) -> bool {
+            let mut entry = vec![id.len() as u8];
+            entry.extend_from_slice(id.as_bytes());
+            hello.windows(entry.len()).any(|window| window == entry)
+        }
+
+        /// The client offers the configured ALPN protocols alone, none when
+        /// the configuration names none, as 3.0.0 did.
+        #[test]
+        fn the_client_offers_the_configured_alpn_protocols_alone() {
+            let hello = client_hello(Vec::new());
+            assert!(!offers(&hello, "http/1.1"));
+
+            let hello = client_hello(vec![String::from("h2")]);
+            assert!(offers(&hello, "h2"));
+            assert!(!offers(&hello, "http/1.1"));
+        }
     }
 }

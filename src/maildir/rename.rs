@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_maildir::client::MaildirClient as _;
+use io_maildir::client::MaildirRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -52,19 +52,19 @@ impl MaildirMailboxRenameCommand {
             client.validate_level(level)?;
         }
 
-        let target = client.store.resolve(&to.as_str().into());
+        let target = client.session.store.resolve(&to.as_str().into());
         if Path::new(target.as_str()).exists() {
             bail!("Cannot rename Maildir to `{to}`: it already exists");
         }
         if let Some((parent, _)) = to.rsplit_once('/')
-            && !client.store.maildirpp
+            && !client.session.store.maildirpp
             && !client.root.join(parent).is_dir()
         {
             bail!("Cannot rename Maildir to `{to}`: its parent `{parent}` does not exist");
         }
 
         let from = client.relative_name(&maildir);
-        client.maildir_rename(&from, &to)?;
+        client.app.maildir_rename(&client.session, &from, &to)?;
 
         printer.out(IdReceipt {
             id: target.as_str().to_owned(),

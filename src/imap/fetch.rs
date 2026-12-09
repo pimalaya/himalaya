@@ -2,13 +2,13 @@
 //!
 //! The `imap fetch` command, RFC 3501 `FETCH`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use chrono::SecondsFormat;
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{fetch::ImapMessageFetchOptions, select::ImapMailboxSelectOptions},
     types::{
         body::{BasicFields, BodyStructure, SpecificFields},
@@ -80,11 +80,16 @@ impl ImapFetchCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let sequence_set = parse_sequence_set(&self.sequence_set)?;
-            let data = client.fetch(
+            let data = client.app.imap_message_fetch(
+                &mut client.session,
                 sequence_set,
                 MacroOrMessageDataItemNames::MessageDataItemNames(names),
                 ImapMessageFetchOptions {

@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::client::MsgraphClient as _;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -28,7 +28,8 @@ impl MsgraphMessageCreateCommand {
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         let raw = self.message.parse()?;
         let message = client
-            .message_create_mime(self.folder.as_deref(), &raw)?
+            .app
+            .msgraph_message_create_mime(&mut client.session, self.folder.as_deref(), &raw)?
             .response;
         printer.out(IdReceipt {
             id: message.id,

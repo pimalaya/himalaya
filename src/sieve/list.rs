@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -26,7 +26,8 @@ impl SieveScriptListCommand {
         client: &mut SieveClient,
     ) -> Result<()> {
         let scripts = client
-            .script_list()?
+            .app
+            .managesieve_script_list(&mut client.session)?
             .into_iter()
             .map(|script| SieveScript {
                 name: script.name,

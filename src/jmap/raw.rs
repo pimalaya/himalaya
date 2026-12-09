@@ -7,7 +7,7 @@
 
 use anyhow::{Context, Result};
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8620::{JMAP_CORE_CAPABILITY, error::JmapMethodError, request::JmapRequest},
     rfc8621::{
         JMAP_MAIL_CAPABILITY, email_submission::JMAP_SUBMISSION_CAPABILITY,
@@ -17,7 +17,7 @@ use io_jmap::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::jmap::client::JmapHost;
+use crate::jmap::client::JmapClient;
 
 /// One answer of a raw listing, as the server sent it.
 #[derive(Clone, Debug, Default)]
@@ -33,7 +33,7 @@ pub struct JmapRawList {
 
 /// Runs `<object>/query` with `args`, its ids chained into `<object>/get`.
 pub fn query(
-    client: &mut JmapHost,
+    client: &mut JmapClient,
     object: &str,
     mut args: Map<String, Value>,
 ) -> Result<JmapRawList> {
@@ -65,14 +65,14 @@ pub fn query(
 }
 
 /// Runs `<object>/get` on `ids`, on every object of its type when `None`.
-pub fn get(client: &mut JmapHost, object: &str, ids: Option<&[String]>) -> Result<JmapRawList> {
+pub fn get(client: &mut JmapClient, object: &str, ids: Option<&[String]>) -> Result<JmapRawList> {
     get_with(client, object, ids, Map::new())
 }
 
 /// Runs `<object>/get` on `ids` with the further arguments `args`
 /// (`fetchTextBodyValues`).
 pub fn get_with(
-    client: &mut JmapHost,
+    client: &mut JmapClient,
     object: &str,
     ids: Option<&[String]>,
     mut args: Map<String, Value>,
@@ -106,7 +106,7 @@ pub struct JmapRawCreated {
 
 /// Runs `<object>/set` creating `create` under the creation id `key`.
 pub fn create(
-    client: &mut JmapHost,
+    client: &mut JmapClient,
     object: &str,
     key: &str,
     create: Value,
@@ -162,8 +162,8 @@ fn listed(mut get: Map<String, Value>) -> JmapRawList {
 }
 
 /// The account the mail capability names in the session.
-fn account_id(client: &JmapHost) -> Result<String> {
-    let session = client.session().context("No JMAP session")?;
+fn account_id(client: &JmapClient) -> Result<String> {
+    let session = client.state.session.as_ref().context("No JMAP session")?;
     let account = session.account_for(JMAP_MAIL_CAPABILITY)?;
     Ok(String::from(account))
 }
@@ -171,7 +171,7 @@ fn account_id(client: &JmapHost) -> Result<String> {
 /// Sends `calls` as one request and returns each answer's arguments, in
 /// order; a method answering `error` fails the whole listing with it.
 fn send(
-    client: &mut JmapHost,
+    client: &mut JmapClient,
     object: &str,
     calls: Vec<(String, Value, String)>,
 ) -> Result<Vec<Map<String, Value>>> {
@@ -191,7 +191,7 @@ fn send(
         method_calls: calls,
         created_ids: None,
     };
-    let response = client.raw(request)?;
+    let response = client.app.jmap_raw(&mut client.state, request)?;
 
     let mut answers = Vec::new();
     for (name, args, call_id) in response.method_responses {
@@ -235,28 +235,23 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use io_jmap::rfc8620::session::JmapSession;
-    use secrecy::SecretString;
     use serde_json::{Map, json};
 
     use crate::{
-        http::HttpHost,
         http_script::{Script, ok},
-        jmap::{
-            client::{JmapContext, JmapHost},
-            raw,
-        },
+        jmap::{client::JmapClient, raw},
     };
 
     /// A client over a session naming `a1` as the mail account, its
     /// requests answered by `responses`.
-    fn client(responses: Vec<serde_json::Value>) -> JmapHost {
+    fn client(responses: Vec<serde_json::Value>) -> JmapClient<'static> {
         client_and_requests(responses).0
     }
 
     /// A client as [`client`] builds it, beside the requests it sends.
     fn client_and_requests(
         responses: Vec<serde_json::Value>,
-    ) -> (JmapHost, Arc<Mutex<Vec<String>>>) {
+    ) -> (JmapClient<'static>, Arc<Mutex<Vec<String>>>) {
         let session: JmapSession = serde_json::from_value(json!({
             "username": "u",
             "accounts": {},
@@ -274,12 +269,7 @@ mod tests {
             .map(|body| ok("application/json", &body.to_string()))
             .collect();
         let (script, requests) = Script::new(responses);
-        let auth = SecretString::from("token");
-        let context = JmapContext {
-            http_auth: auth,
-            session: Some(Arc::new(session)),
-        };
-        let client = HttpHost::scripted(script, context);
+        let client = JmapClient::scripted(script, session);
         (client, requests)
     }
 

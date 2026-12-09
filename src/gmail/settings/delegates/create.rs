@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::{client::GmailClient as _, rest::settings::delegates::GmailDelegate};
+use io_gmail::v1::{client::GmailRun, rest::settings::delegates::GmailDelegate};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -26,7 +26,9 @@ impl GmailSettingsDelegateCreateCommand {
             verification_status: None,
         };
 
-        let created = client.delegate_create(&delegate)?;
+        let created = client
+            .app
+            .gmail_delegate_create(&mut client.session, &delegate)?;
 
         printer.out(IdReceipt {
             id: created.delegate_email,

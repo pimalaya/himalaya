@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::{client::MaildirClient as _, flag::MaildirFlags};
+use io_maildir::{client::MaildirRun, flag::MaildirFlags};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -46,7 +46,9 @@ impl MaildirFlagRemoveCommand {
         let found = client.found_all(&maildir, &ids)?;
 
         for id in &found {
-            client.flags_remove(&maildir, id, &flags)?;
+            client
+                .app
+                .maildir_flags_remove(&client.session, &maildir, id, &flags)?;
         }
 
         printer.out(IdsReceipt {

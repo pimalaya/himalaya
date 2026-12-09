@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::client::GmailClient as _;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -20,7 +20,9 @@ pub struct GmailThreadUntrashCommand {
 impl GmailThreadUntrashCommand {
     /// Takes the thread back out of the trash.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let thread = client.thread_untrash(&self.id)?;
+        let thread = client
+            .app
+            .gmail_thread_untrash(&mut client.session, &self.id)?;
 
         printer.out(IdReceipt {
             id: thread.id,

@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::{client::JmapClient as _, rfc8621::identity::set::JmapIdentitySetArgs};
+use io_jmap::{client::JmapRun, rfc8621::identity::set::JmapIdentitySetArgs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -30,7 +30,7 @@ impl JmapIdentityDeleteCommand {
             args.destroy(id);
         }
 
-        let output = client.identity_set(args)?;
+        let output = client.app.jmap_identity_set(&mut client.state, args)?;
 
         JmapSetReceipt::new(
             "JMAP identities successfully deleted",

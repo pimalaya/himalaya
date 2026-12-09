@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::client::MaildirClient as _;
+use io_maildir::client::MaildirRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -44,9 +44,9 @@ impl MaildirMailboxCreateCommand {
             client.validate_level(level)?;
         }
 
-        let target = client.store.resolve(&name.as_str().into());
+        let target = client.session.store.resolve(&name.as_str().into());
         refuse_existing(Path::new(target.as_str()), &name)?;
-        client.maildir_create(&name)?;
+        client.app.maildir_create(&client.session, &name)?;
 
         printer.out(IdReceipt {
             id: target.as_str().to_owned(),

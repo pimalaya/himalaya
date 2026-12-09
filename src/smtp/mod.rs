@@ -6,6 +6,5 @@
 pub mod backend;
 pub mod cli;
 pub mod client;
-pub mod host;
 pub mod raw;
 pub mod send;

@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -24,7 +24,9 @@ pub struct SieveScriptGetCommand {
 impl SieveScriptGetCommand {
     /// Downloads the named script and prints it.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        let script = client.script_get(&self.name)?;
+        let script = client
+            .app
+            .managesieve_script_get(&mut client.session, &self.name)?;
         let script = String::from_utf8(script)
             .map_err(|_| anyhow!("Sieve script `{}` is not valid UTF-8", self.name))?;
 

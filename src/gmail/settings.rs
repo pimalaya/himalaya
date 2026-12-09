@@ -16,10 +16,7 @@ pub mod vacation;
 
 use anyhow::Result;
 use clap::Subcommand;
-use io_gmail::v1::{
-    client::{GmailClient as _, IO},
-    send::{gmail_api_url, gmail_request_json, gmail_send},
-};
+use io_gmail::v1::send::{gmail_api_url, gmail_request_json};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -95,8 +92,8 @@ pub(crate) fn raw_put(
     path: &str,
     settings: &impl serde::Serialize,
 ) -> Result<serde_json::Value> {
-    let user = client.context.user_id.clone();
+    let user = client.session.user_id.clone();
     let url = gmail_api_url(&["users", &user, "settings", path])?;
-    let request = gmail_request_json(&client.context.http_auth, "PUT", url, settings)?;
-    Ok(client.run(gmail_send(IO, request))?)
+    let request = gmail_request_json(&client.session.http_auth, "PUT", url, settings)?;
+    Ok(client.send(request)?)
 }

@@ -6,8 +6,8 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
 use io_imap::{
+    client::ImapRun,
     rfc3501::append::ImapMessageAppendOptions,
     types::{IntoStatic, flag::Flag, mailbox::Mailbox},
 };
@@ -57,7 +57,9 @@ impl ImapMessageSaveCommand {
             .collect::<Result<_, _>>()?;
 
         let result = client
-            .append(
+            .app
+            .imap_message_append(
+                &mut client.session,
                 mailbox,
                 &message,
                 ImapMessageAppendOptions {

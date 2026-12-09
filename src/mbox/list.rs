@@ -6,7 +6,7 @@ use std::{fmt, path::PathBuf};
 
 use anyhow::Result;
 use clap::Parser;
-use io_mbox::mbox::Mbox;
+use io_mbox::{client::MboxRun, mbox::Mbox};
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -29,7 +29,7 @@ impl MboxMailboxListCommand {
         client: &mut MboxClient,
     ) -> Result<()> {
         client.check_root()?;
-        let mboxes = client.mbox_list_readable()?;
+        let mboxes = client.app.mbox_list_readable(&client.session)?;
 
         printer.out(MboxListOutput {
             account: account.name().to_string(),

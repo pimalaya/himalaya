@@ -36,22 +36,27 @@ pub mod mbox;
 pub mod message;
 pub mod msgraph;
 pub mod pimdir;
-pub mod proxy;
 pub mod sasl;
 pub mod sieve;
 pub mod smtp;
-pub mod tls;
 
 use std::{collections::HashMap, path::PathBuf};
 
-use pimalaya_config::toml::{TomlConfig, opt_shell_expanded_path};
+use io_free::run::Run;
+use io_free_hosts::net::view::NetView;
+use pimalaya_config::{
+    net::{ProxyConfig, TlsConfig},
+    toml::{LoadError, TomlConfig, load},
+};
 use serde::{Deserialize, de::IgnoredAny};
 
-use crate::config::{
-    envelope::EnvelopeConfig, gmail::GmailConfig, imap::ImapConfig, jmap::JmapConfig,
-    mailbox::MailboxConfig, maildir::MaildirConfig, mbox::MboxConfig, message::MessageConfig,
-    msgraph::MsgraphConfig, pimdir::PimdirConfig, proxy::ProxyConfig, sieve::SieveConfig,
-    smtp::SmtpConfig, tls::TlsConfig,
+use crate::{
+    app::App,
+    config::{
+        envelope::EnvelopeConfig, gmail::GmailConfig, imap::ImapConfig, jmap::JmapConfig,
+        mailbox::MailboxConfig, maildir::MaildirConfig, mbox::MboxConfig, message::MessageConfig,
+        msgraph::MsgraphConfig, pimdir::PimdirConfig, sieve::SieveConfig, smtp::SmtpConfig,
+    },
 };
 
 /// The whole TOML configuration file, refusing a key it does not know
@@ -67,7 +72,7 @@ pub struct Config {
     /// Fallback for [`AccountConfig::signature_delim`].
     pub signature_delim: Option<String>,
     /// Directory attachments are downloaded to.
-    #[serde(default, deserialize_with = "opt_shell_expanded_path")]
+    #[serde(default, deserialize_with = "pimalaya_config::shell::expanded_opt")]
     pub downloads_dir: Option<PathBuf>,
     /// `envelope list` rendering options.
     #[serde(default)]
@@ -83,6 +88,28 @@ pub struct Config {
     /// himalaya-tui's own keys, which the file shares with it.
     #[serde(default)]
     pub tui: Option<IgnoredAny>,
+}
+
+impl Config {
+    /// Loads the configuration at `paths`, or at every default path that
+    /// exists, through pimalaya-config's loader on a catalogue of its own.
+    ///
+    /// A missing configuration fails with its
+    /// [`ConfigMissingError`](pimalaya_config::toml::ConfigMissingError).
+    pub fn load(paths: &[PathBuf]) -> anyhow::Result<Self> {
+        let paths: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+
+        let view = NetView::default();
+        let mut app = App::open(&view);
+
+        app.run(|io| load(io, &paths)).map_err(|err| match err {
+            LoadError::Missing(missing) => anyhow::Error::new(missing),
+            err => anyhow::Error::new(err),
+        })
+    }
 }
 
 impl TomlConfig for Config {
@@ -189,7 +216,7 @@ pub struct AccountConfig {
     /// its own trailing newline.
     pub signature_delim: Option<String>,
     /// Directory attachments are downloaded to.
-    #[serde(default, deserialize_with = "opt_shell_expanded_path")]
+    #[serde(default, deserialize_with = "pimalaya_config::shell::expanded_opt")]
     pub downloads_dir: Option<PathBuf>,
     /// `envelope list` rendering options.
     #[serde(default)]
@@ -434,9 +461,13 @@ mod tests {
         .expect("the tls blocks must deserialize");
 
         let (_, account) = config.take_named_account("example").unwrap();
-        let cert = |tls: &tls::TlsConfig| tls.cert.clone().map(|cert| cert.display().to_string());
-        let native =
-            |tls: &tls::TlsConfig| matches!(tls.provider, Some(tls::TlsProviderConfig::NativeTls));
+        let cert = |tls: &TlsConfig| tls.cert.clone().map(|cert| cert.display().to_string());
+        let native = |tls: &TlsConfig| {
+            matches!(
+                tls.provider,
+                Some(pimalaya_config::net::TlsProviderConfig::NativeTls)
+            )
+        };
 
         let imap = account.imap.unwrap().tls;
         let jmap = account.jmap.unwrap().tls;
@@ -453,17 +484,17 @@ mod tests {
     #[test]
     fn local_roots_expand_the_leading_tilde() {
         let home = PathBuf::from(var("HOME").expect("HOME must be set"));
+        let mut file = NamedTempFile::new().unwrap();
+        let toml = "[accounts.a]\nmaildir.root = \"~/Mail\"\npimdir.root = \"~/Mail\"\n\
+                    mbox.root = \"~/Mail\"\nmbox.inbox = \"~/spool\"\n";
+        file.write_all(toml.as_bytes()).unwrap();
 
-        let maildir: MaildirConfig = toml::from_str(r#"root = "~/Mail""#).unwrap();
-        let pimdir: PimdirConfig = toml::from_str(r#"root = "~/Mail""#).unwrap();
-        let mbox: MboxConfig = toml::from_str(
-            r#"root = "~/Mail"
-inbox = "~/spool""#,
-        )
-        .unwrap();
+        let mut config = Config::load(&[file.path().to_path_buf()]).unwrap();
+        let (_, account) = config.take_named_account("a").unwrap();
+        let mbox = account.mbox.unwrap();
 
-        assert_eq!(maildir.root, home.join("Mail"));
-        assert_eq!(pimdir.root, home.join("Mail"));
+        assert_eq!(account.maildir.unwrap().root, home.join("Mail"));
+        assert_eq!(account.pimdir.unwrap().root, home.join("Mail"));
         assert_eq!(mbox.root, home.join("Mail"));
         assert_eq!(mbox.inbox, Some(home.join("spool")));
     }

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8621::mailbox::set::{JmapMailboxCreate, JmapMailboxSetArgs},
 };
 use pimalaya_cli::printer::Printer;
@@ -54,7 +54,7 @@ impl JmapMailboxCreateCommand {
             ..Default::default()
         };
 
-        let output = client.mailbox_set(args)?;
+        let output = client.app.jmap_mailbox_set(&mut client.state, args)?;
 
         if let Some(err) = output.not_created.get(&self.name) {
             let mut msg = format!("Create JMAP mailbox `{}` error", self.name);

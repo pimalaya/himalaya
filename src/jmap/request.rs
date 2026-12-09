@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8620::{JMAP_CORE_CAPABILITY, request::JmapRequest},
     rfc8621::JMAP_MAIL_CAPABILITY,
 };
@@ -62,7 +62,7 @@ impl JmapRequestCommand {
             method_calls,
             created_ids: None,
         };
-        let response = client.raw(request)?;
+        let response = client.app.jmap_raw(&mut client.state, request)?;
 
         let response = json!({
             "methodResponses": response.method_responses,

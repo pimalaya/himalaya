@@ -2,9 +2,10 @@
 //!
 //! The `sieve` block of an account.
 
+use pimalaya_config::net::{ProxyConfig, TlsConfig};
 use serde::Deserialize;
 
-use crate::config::{proxy::ProxyConfig, sasl::SaslConfig, tls::TlsConfig};
+use crate::config::sasl::SaslConfig;
 
 /// ManageSieve configuration.
 #[derive(Clone, Debug, Deserialize)]

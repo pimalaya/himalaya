@@ -3,12 +3,12 @@
 //! The `imap id` command, RFC 2971 `ID`, and the parameter resolution the
 //! auth coroutines take.
 
-use io_imap::client::ImapClient as _;
 use std::{collections::HashMap, fmt};
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc2971::id::ImapServerIdOptions,
     types::{
         IntoStatic,
@@ -56,9 +56,12 @@ impl ImapIdCommand {
         }
 
         let result = (|| -> Result<_> {
-            let params = client.id(ImapServerIdOptions {
-                parameters: Some(params.into_iter().collect()),
-            })?;
+            let params = client.app.imap_server_id(
+                &mut client.session,
+                ImapServerIdOptions {
+                    parameters: Some(params.into_iter().collect()),
+                },
+            )?;
 
             let table = ImapIdOutput {
                 server_id: params

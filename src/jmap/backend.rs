@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, TimeDelta};
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8620::{filter::JmapFilter, get::JmapUnparsed},
     rfc8621::{
         JMAP_MAIL_CAPABILITY,
@@ -68,16 +68,19 @@ use crate::{
     },
 };
 
-impl JmapClient {
+impl JmapClient<'_> {
     /// Lists every mailbox in the primary mail account. JMAP returns
     /// counts inline, surfaced only when `with_counts` is set.
     ///
     /// A mailbox that does not deserialize is an item error.
     pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
-        let output = self.mailbox_get(JmapMailboxGetOptions {
-            ids: None,
-            properties: None,
-        })?;
+        let output = self.app.jmap_mailbox_get(
+            &mut self.state,
+            JmapMailboxGetOptions {
+                ids: None,
+                properties: None,
+            },
+        )?;
 
         let mailboxes = output
             .mailboxes
@@ -119,15 +122,18 @@ impl JmapClient {
             ..Default::default()
         };
 
-        let output = self.email_query(JmapEmailQueryOptions {
-            filter: Some(JmapFilter::from(filter)),
-            sort: Some(vec![sent_at_desc()]),
-            position,
-            limit,
-            calculate_total: true,
-            properties: Some(envelope_properties()),
-            ..Default::default()
-        })?;
+        let output = self.app.jmap_email_query(
+            &mut self.state,
+            JmapEmailQueryOptions {
+                filter: Some(JmapFilter::from(filter)),
+                sort: Some(vec![sent_at_desc()]),
+                position,
+                limit,
+                calculate_total: true,
+                properties: Some(envelope_properties()),
+                ..Default::default()
+            },
+        )?;
 
         let total = output.total;
         let more = query_follows(&output, page, page_size);
@@ -168,15 +174,18 @@ impl JmapClient {
             compute_position_limit(page, page_size)
         };
 
-        let output = self.email_query(JmapEmailQueryOptions {
-            filter: Some(filter),
-            sort: Some(sort),
-            position,
-            limit,
-            calculate_total: !paginate_client_side,
-            properties: Some(envelope_properties()),
-            ..Default::default()
-        })?;
+        let output = self.app.jmap_email_query(
+            &mut self.state,
+            JmapEmailQueryOptions {
+                filter: Some(filter),
+                sort: Some(sort),
+                position,
+                limit,
+                calculate_total: !paginate_client_side,
+                properties: Some(envelope_properties()),
+                ..Default::default()
+            },
+        )?;
 
         let mut more = query_follows(&output, page, page_size);
         let mut envelopes: Vec<Envelope> = output.emails.into_iter().map(envelope_from).collect();
@@ -250,7 +259,7 @@ impl JmapClient {
             }
         }
 
-        Ok(written(self.email_set(args)?))
+        Ok(written(self.app.jmap_email_set(&mut self.state, args)?))
     }
 
     /// The emails of `ids` that `mailbox` holds, with their mailboxes,
@@ -262,7 +271,8 @@ impl JmapClient {
             return Ok(Outcome::from(EmailMailboxes::new()));
         }
 
-        let output = self.email_get(
+        let output = self.app.jmap_email_get(
+            &mut self.state,
             ids.iter().map(ToString::to_string).collect(),
             JmapEmailGetOptions {
                 properties: Some(vec![JmapEmailProperty::Id, JmapEmailProperty::MailboxIds]),
@@ -289,7 +299,8 @@ impl JmapClient {
         id: &str,
         seen: bool,
     ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        let output = self.email_get(
+        let output = self.app.jmap_email_get(
+            &mut self.state,
             vec![id.to_string()],
             JmapEmailGetOptions {
                 properties: Some(vec![
@@ -328,14 +339,16 @@ impl JmapClient {
             .collect();
 
         let session = self
-            .session()
+            .state
+            .session
+            .as_ref()
             .ok_or_else(|| anyhow!("JMAP session is missing"))?;
         let account_id = account_id_of(session);
         let url = session
             .resolve_download_url(&account_id, &blob_id, "message.eml", "message/rfc822")
             .context("Resolved JMAP download URL is invalid")?;
 
-        let raw = self.blob_download(&url)?;
+        let raw = self.app.jmap_blob_download(&mut self.state, &url)?;
 
         if seen {
             let seen = Flag::from_iana(IanaFlag::Seen);
@@ -380,7 +393,10 @@ impl JmapClient {
             },
         );
 
-        let existing_id = match imported(self.email_import(imports)?, CREATED)? {
+        let existing_id = match imported(
+            self.app.jmap_email_import(&mut self.state, imports)?,
+            CREATED,
+        )? {
             Imported::Created(id) => return Ok(id),
             Imported::Existing(id) => id,
         };
@@ -391,7 +407,7 @@ impl JmapClient {
             args.set_keyword(existing_id.clone(), keyword_from(flag));
         }
 
-        let filed = written(self.email_set(args)?);
+        let filed = written(self.app.jmap_email_set(&mut self.state, args)?);
         if let Some(error) = filed.errors.first() {
             bail!(
                 "JMAP server holds the message as `{existing_id}` but could not file it: {}",
@@ -421,7 +437,7 @@ impl JmapClient {
             args.add_to_mailbox(id.clone(), to.to_string());
         }
 
-        Ok(written(self.email_set(args)?).after(errors))
+        Ok(written(self.app.jmap_email_set(&mut self.state, args)?).after(errors))
     }
 
     /// Moves the ids `from` holds to `to` in one `Email/set`, returning how
@@ -446,7 +462,7 @@ impl JmapClient {
             args.remove_from_mailbox(id.clone(), from.to_string());
         }
 
-        Ok(written(self.email_set(args)?).after(errors))
+        Ok(written(self.app.jmap_email_set(&mut self.state, args)?).after(errors))
     }
 
     /// Removes the ids `mailbox` holds from it, returning how many beside
@@ -463,7 +479,11 @@ impl JmapClient {
             return Ok(Outcome { value: 0, errors });
         }
 
-        Ok(written(self.email_set(removal(mailbox, found))?).after(errors))
+        Ok(written(
+            self.app
+                .jmap_email_set(&mut self.state, removal(mailbox, found))?,
+        )
+        .after(errors))
     }
 
     /// Creates `name` at the top or under `parent` (`Mailbox/set`
@@ -483,7 +503,7 @@ impl JmapClient {
             ..Default::default()
         };
 
-        let mut output = self.mailbox_set(args)?;
+        let mut output = self.app.jmap_mailbox_set(&mut self.state, args)?;
         self.forget_mailboxes();
 
         if let Some(err) = output.not_created.get(CREATED) {
@@ -509,10 +529,13 @@ impl JmapClient {
     /// Whether a mailbox named `name` sits under `parent`, at the top when
     /// `None`, as the server lists them, `false` when it lists none.
     fn holds_sibling(&mut self, name: &str, parent: Option<&str>) -> bool {
-        let listed = self.mailbox_get(JmapMailboxGetOptions {
-            ids: None,
-            properties: None,
-        });
+        let listed = self.app.jmap_mailbox_get(
+            &mut self.state,
+            JmapMailboxGetOptions {
+                ids: None,
+                properties: None,
+            },
+        );
 
         listed.is_ok_and(|output| {
             output.mailboxes.iter().any(|mailbox| {
@@ -534,7 +557,7 @@ impl JmapClient {
             ..Default::default()
         };
 
-        let output = self.mailbox_set(args)?;
+        let output = self.app.jmap_mailbox_set(&mut self.state, args)?;
         self.forget_mailboxes();
 
         if let Some(err) = output.not_updated.get(mailbox) {
@@ -557,7 +580,7 @@ impl JmapClient {
             ..Default::default()
         };
 
-        let output = self.mailbox_set(args)?;
+        let output = self.app.jmap_mailbox_set(&mut self.state, args)?;
         self.forget_mailboxes();
 
         if let Some(err) = output.not_destroyed.get(mailbox) {
@@ -580,7 +603,7 @@ impl JmapClient {
     pub fn get_vacation(&mut self) -> Result<Vacation> {
         self.require_vacation()?;
 
-        let Some(vacation) = self.vacation_response_get()? else {
+        let Some(vacation) = self.app.jmap_vacation_response_get(&mut self.state)? else {
             return Ok(Vacation::default());
         };
 
@@ -608,13 +631,14 @@ impl JmapClient {
             html_body: patch.html,
         };
 
-        self.vacation_response_set(update)?;
+        self.app
+            .jmap_vacation_response_set(&mut self.state, update)?;
         self.get_vacation()
     }
 
     /// Refuses the auto-reply on a server not advertising it.
     fn require_vacation(&mut self) -> Result<()> {
-        let served = self.session().is_some_and(|session| {
+        let served = self.state.session.as_ref().is_some_and(|session| {
             session
                 .capabilities
                 .contains_key(JMAP_VACATION_RESPONSE_CAPABILITY)
@@ -637,7 +661,7 @@ impl JmapClient {
     /// draft; a refused submission destroys the import. A session lacking
     /// the submission capability is `capability-missing` before upload.
     pub fn send_message(&mut self, raw: Vec<u8>) -> Result<()> {
-        let submits = self.session().is_some_and(|session| {
+        let submits = self.state.session.as_ref().is_some_and(|session| {
             session
                 .capabilities
                 .contains_key(JMAP_SUBMISSION_CAPABILITY)
@@ -670,7 +694,10 @@ impl JmapClient {
                 received_at: None,
             },
         );
-        let (email_id, created) = match imported(self.email_import(imports)?, "outgoing")? {
+        let (email_id, created) = match imported(
+            self.app.jmap_email_import(&mut self.state, imports)?,
+            "outgoing",
+        )? {
             Imported::Created(Some(id)) => (id, true),
             Imported::Existing(id) => (id, false),
             Imported::Created(None) => bail!("Email/import response did not include an email id"),
@@ -693,11 +720,14 @@ impl JmapClient {
             sent = sent.remove_from_mailbox(drafts_id).add_to_mailbox(sent_id);
         }
 
-        let submission = self.email_submission_set(JmapEmailSubmissionSetArgs {
-            create: submissions,
-            on_success_update_email: Some(BTreeMap::from([("#outgoing".to_string(), sent)])),
-            on_success_destroy_email: None,
-        });
+        let submission = self.app.jmap_email_submission_set(
+            &mut self.state,
+            JmapEmailSubmissionSetArgs {
+                create: submissions,
+                on_success_update_email: Some(BTreeMap::from([("#outgoing".to_string(), sent)])),
+                on_success_destroy_email: None,
+            },
+        );
 
         let draft = sanitize::text(&email_id).into_owned();
 
@@ -717,7 +747,7 @@ impl JmapClient {
                     ..Default::default()
                 };
 
-                match self.email_set(destroy) {
+                match self.app.jmap_email_set(&mut self.state, destroy) {
                     Ok(set) => {
                         if let Some(err) = set.not_destroyed.get(&email_id) {
                             let err = format_set_error(err);
@@ -761,7 +791,9 @@ impl JmapClient {
             return Ok(id);
         }
 
-        let output = self.identity_get(JmapIdentityGetOptions { ids: None })?;
+        let output = self
+            .app
+            .jmap_identity_get(&mut self.state, JmapIdentityGetOptions { ids: None })?;
         output
             .identities
             .into_iter()
@@ -781,10 +813,13 @@ impl JmapClient {
         let mut sent = self.config.sent_mailbox_id.clone();
 
         if drafts.is_none() || sent.is_none() {
-            let output = self.mailbox_get(JmapMailboxGetOptions {
-                ids: None,
-                properties: None,
-            })?;
+            let output = self.app.jmap_mailbox_get(
+                &mut self.state,
+                JmapMailboxGetOptions {
+                    ids: None,
+                    properties: None,
+                },
+            )?;
 
             for mailbox in output.mailboxes {
                 match mailbox.role {
@@ -808,13 +843,18 @@ impl JmapClient {
     /// Uploads `raw` as a `message/rfc822` blob, returning its blob id.
     fn upload(&mut self, raw: Vec<u8>) -> Result<String> {
         let session = self
-            .session()
+            .state
+            .session
+            .as_ref()
             .ok_or_else(|| anyhow!("JMAP session is missing"))?;
         let url = session
             .resolve_upload_url(&account_id_of(session))
             .context("Resolved JMAP upload URL is invalid")?;
 
-        Ok(self.blob_upload(&url, "message/rfc822", raw)?.blob_id)
+        Ok(self
+            .app
+            .jmap_blob_upload(&mut self.state, &url, "message/rfc822", raw)?
+            .blob_id)
     }
 }
 
@@ -1778,7 +1818,7 @@ mod tests {
 
         use clap::Parser;
         use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-        use pimalaya_config::secret::Secret;
+        use pimalaya_config::secret::{Secret, SecretResolver};
         use secrecy::SecretString;
         use serde_json::{Value, json};
 
@@ -1787,6 +1827,7 @@ mod tests {
             config::jmap::{JmapAuthConfig, JmapConfig},
             error::ErrorCode,
             jmap::{cli::JmapCommand, client::JmapClient, email::cli::JmapEmailCommand},
+            session::NetViews,
         };
 
         /// A scripted method response, named `error` for a method error and
@@ -1907,7 +1948,8 @@ mod tests {
                 sent_mailbox_id: Some(String::from("S")),
             };
 
-            let mut client = JmapClient::new(config).unwrap();
+            let views = NetViews::default();
+            let mut client = JmapClient::new(&views, config, &mut SecretResolver::new()).unwrap();
             let result = client.send_message(b"To: nobody@example.org\r\n\r\nbody\r\n".to_vec());
             drop(client);
 
@@ -1966,7 +2008,8 @@ mod tests {
                 sent_mailbox_id: None,
             };
 
-            let mut client = JmapClient::new(config).unwrap();
+            let views = NetViews::default();
+            let mut client = JmapClient::new(&views, config, &mut SecretResolver::new()).unwrap();
             let err = client.get_message("INBOX", "E9", false).unwrap_err();
             drop(client);
             server.join().unwrap();
@@ -2006,8 +2049,9 @@ mod tests {
         }
 
         /// A client of the scripted server at `url`.
-        fn client_at(url: &str) -> JmapClient {
-            JmapClient::new(JmapConfig {
+        fn client_at(url: &str) -> JmapClient<'static> {
+            let views = Box::leak(Box::<NetViews>::default());
+            let config = JmapConfig {
                 server: format!("{url}/session"),
                 tls: Default::default(),
                 proxy: None,
@@ -2016,8 +2060,9 @@ mod tests {
                 identity_id: None,
                 drafts_mailbox_id: None,
                 sent_mailbox_id: None,
-            })
-            .unwrap()
+            };
+
+            JmapClient::new(views, config, &mut SecretResolver::new()).unwrap()
         }
 
         /// The `Email/get` answer of one email `E1` the inbox `I` holds.

@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::client::MaildirClient as _;
+use io_maildir::{client::MaildirRun, entry::MaildirUnique};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -46,11 +46,14 @@ impl MaildirMessageCopyCommand {
 
         let mut ids = Vec::with_capacity(found.len());
         for id in found {
-            ids.push(client.entry_copy(
+            let (session, unique) = (&client.session, MaildirUnique::draw());
+            ids.push(client.app.maildir_entry_copy(
+                session,
                 id,
                 &source,
                 &target,
                 self.subdir.clone().map(Into::into),
+                unique,
             )?);
         }
 

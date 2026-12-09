@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_smtp::client::SmtpClient as _;
+use io_smtp::client::SmtpRun;
 use pimalaya_cli::{error::PartialOutcome, printer::Printer};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -41,7 +41,9 @@ impl SmtpRawCommand {
             bail!("SMTP raw accepts a single command line; batching is not supported");
         }
 
-        let reply = client.raw(command.to_string().into())?;
+        let reply = client
+            .app
+            .smtp_raw(&mut client.session, command.to_string().into())?;
         let output = SmtpRawOutput::parse(&reply);
         let refused = output.code.is_some_and(|code| code >= 400);
 

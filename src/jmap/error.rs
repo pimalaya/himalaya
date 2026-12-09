@@ -8,7 +8,7 @@ use std::fmt;
 
 use anyhow::Error;
 use io_jmap::{
-    client::JmapClientError,
+    client::error::JmapClientError,
     rfc8620::{
         blob_download::JmapBlobDownloadError,
         blob_upload::JmapBlobUploadError,

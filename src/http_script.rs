@@ -1,19 +1,79 @@
 //! # HTTP script
 //!
-//! A network answering each request with the next scripted response, for
-//! the tests running the Gmail, Graph and JMAP backends through
-//! Himalaya's HTTP host and io-http's real layer, without a network.
+//! The net module of the tests: io-free-hosts' own over real sockets, or a
+//! network answering each request with the next scripted response, for
+//! the tests running the Gmail, Graph and JMAP backends through io-http's
+//! real layer without a network.
 
 use std::{
     collections::VecDeque,
+    future::Future,
     sync::{Arc, Mutex},
 };
 
 use io_free::{
+    app::{self, Serve},
     buffer::HostBuffers,
-    net::{Handle, Net, NetOutput, NetYield},
+    env::EnvGet,
+    io::Io,
+    net::{
+        Handle, Net, NetClose, NetIo, NetOpenIo, NetWrite, NetYield,
+        connect::NetConnect,
+        datagram::DatagramIo,
+        tls::{NetTlsAccept, NetTlsUpgrade},
+    },
     pump::Answer,
+    slot,
+    vocab::{Vocab, Yields},
 };
+use io_free_hosts::net::{std::NetHostStd, view::NetView};
+
+/// The net module of the tests.
+pub enum NetModule<'a> {
+    /// io-free-hosts' own, over real sockets.
+    Std(Box<NetHostStd<'a>>),
+    /// A script answering canned responses.
+    Script(Script),
+}
+
+/// Built over real sockets; a test swaps a script in.
+impl<'a> app::Module<'a> for NetModule<'a> {
+    type Vocab = Net;
+    type View = &'a NetView;
+
+    fn new(view: &'a NetView) -> Self {
+        Self::Std(Box::new(NetHostStd::new(view)))
+    }
+}
+
+impl<'a, V> Serve<Net, V> for NetModule<'a>
+where
+    V: NetIo + NetOpenIo + DatagramIo + Yields<NetTlsAccept> + Yields<EnvGet>,
+{
+    fn serve<B: HostBuffers>(&mut self, ask: NetYield, answer: Answer<'_, V, B>) {
+        match self {
+            Self::Std(host) => host.serve(ask, answer),
+            Self::Script(script) => script.answer(ask, answer),
+        }
+    }
+
+    fn front(
+        &self,
+        io: Io<V>,
+        ask: NetYield,
+    ) -> Result<impl Future<Output = <V as Vocab>::Output<'static>> + use<'a, V>, NetYield> {
+        match self {
+            Self::Std(host) => <NetHostStd<'a> as Serve<Net, V>>::front(host, io, ask),
+            Self::Script(_) => Err(ask),
+        }
+    }
+}
+
+/// The module `app!` reads.
+pub type Module<'a> = NetModule<'a>;
+
+/// Its slot.
+pub type Slot = slot::Net;
 
 /// A network answering each request with the next scripted response,
 /// keeping the requests written to it.
@@ -45,15 +105,19 @@ impl Script {
     ///
     /// A read takes what is left of the response to the last request, the
     /// end of the stream once none is.
-    pub fn answer<B: HostBuffers>(&mut self, ask: NetYield, mut answer: Answer<'_, Net, B>) {
+    fn answer<V, B>(&mut self, ask: NetYield, mut answer: Answer<'_, V, B>)
+    where
+        V: NetIo,
+        B: HostBuffers,
+    {
         match ask {
             NetYield::Connect(_) => {
                 let handle = Handle(self.connects);
                 self.connects += 1;
-                answer.reply(NetOutput::Connect(Ok(handle)));
+                answer.reply(<V as Yields<NetConnect>>::reply(Ok(handle)));
             }
-            NetYield::TlsUpgrade(_) => answer.reply(NetOutput::TlsUpgrade(Ok(()))),
-            NetYield::Write((_, bytes)) => {
+            NetYield::TlsUpgrade(_) => answer.reply(<V as Yields<NetTlsUpgrade>>::reply(Ok(()))),
+            NetYield::Write(params) => {
                 let mut requests = self.requests.lock().unwrap();
 
                 if self.answered {
@@ -62,14 +126,16 @@ impl Script {
                 }
 
                 let request = requests.last_mut().unwrap();
-                request.push_str(&String::from_utf8_lossy(&bytes));
-                answer.reply(NetOutput::Write(Ok(())));
+                request.push_str(&String::from_utf8_lossy(&params.bytes));
+                answer.reply(<V as Yields<NetWrite>>::reply(Ok(())));
             }
             NetYield::Close(handle) => {
                 answer.buffers().remove(handle);
-                answer.reply(NetOutput::Close(Ok(())));
+                answer.reply(<V as Yields<NetClose>>::reply(Ok(())));
             }
-            NetYield::Read((handle, _)) => {
+            NetYield::Read(params) => {
+                let handle = params.handle;
+
                 if !self.answered {
                     let response = self.responses.pop_front().unwrap_or_default();
                     self.response = response.into();
@@ -92,6 +158,7 @@ impl Script {
                     answer.buffers().filled(handle, n);
                 }
             }
+            _ => unreachable!("the script serves streams only"),
         }
     }
 }

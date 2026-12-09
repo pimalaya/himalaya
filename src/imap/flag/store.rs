@@ -4,8 +4,8 @@
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
-use io_imap::client::ImapClient as _;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{select::ImapMailboxSelectOptions, store::ImapMessageStoreOptions},
     types::{
         IntoStatic,
@@ -88,10 +88,15 @@ impl ImapStoreCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let data = client.store(
+            let data = client.app.imap_message_store(
+                &mut client.session,
                 sequence_set,
                 self.action.into(),
                 flags,

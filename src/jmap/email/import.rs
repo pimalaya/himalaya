@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt};
 use anyhow::{Context, Result};
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8621::{JMAP_MAIL_CAPABILITY, email::import::JmapEmailImportArgs},
 };
 use pimalaya_cli::printer::Printer;
@@ -51,7 +51,9 @@ impl JmapEmailImportCommand {
         let data = self.message.parse()?;
 
         let session = client
-            .session()
+            .state
+            .session
+            .as_ref()
             .expect("session loaded by build_jmap_client");
         let account_id = session
             .primary_accounts
@@ -63,7 +65,8 @@ impl JmapEmailImportCommand {
             .context("Resolved JMAP upload URL is invalid")?;
 
         let blob_id = client
-            .blob_upload(&upload_url, "message/rfc822", data)?
+            .app
+            .jmap_blob_upload(&mut client.state, &upload_url, "message/rfc822", data)?
             .blob_id;
 
         if self.upload_only {
@@ -89,7 +92,7 @@ impl JmapEmailImportCommand {
         let mut emails = BTreeMap::new();
         emails.insert(blob_id.clone(), import);
 
-        let output = client.email_import(emails)?;
+        let output = client.app.jmap_email_import(&mut client.state, emails)?;
 
         if let Some(err) = output.not_created.get(&blob_id) {
             let mut msg = format!("Import JMAP email from blob `{blob_id}` error");

@@ -6,7 +6,7 @@
 use anyhow::{Result, bail};
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8621::vacation_response::{
         JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate,
     },
@@ -45,7 +45,9 @@ impl JmapVacationSetCommand {
     /// Applies the patches to the vacation response.
     pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
         let has_vacation = client
-            .session()
+            .state
+            .session
+            .as_ref()
             .map(|s| {
                 s.capabilities
                     .contains_key(JMAP_VACATION_RESPONSE_CAPABILITY)
@@ -73,7 +75,9 @@ impl JmapVacationSetCommand {
             html_body: self.html_body.map(Some),
         };
 
-        client.vacation_response_set(patch)?;
+        client
+            .app
+            .jmap_vacation_response_set(&mut client.state, patch)?;
 
         printer.out(IdReceipt {
             id: "singleton".into(),

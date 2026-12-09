@@ -6,10 +6,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use io_msgraph::v1::{
-    client::{IO, MsgraphClient as _},
-    send::{MSGRAPH_API_BASE as BASE, MsgraphRequest, msgraph_send},
-};
+use io_msgraph::v1::send::{MSGRAPH_API_BASE as BASE, MsgraphRequest};
 use pimalaya_cli::printer::Printer;
 use serde_json::Value;
 
@@ -47,7 +44,7 @@ impl MsgraphRequestCommand {
     /// Sends the request and prints the raw response.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         let url = api_url(BASE, &self.path)?;
-        let auth = &client.context.http_auth;
+        let auth = &client.session.http_auth;
         let body = || parse_body(self.body.as_deref());
 
         let request = match self.method.to_ascii_uppercase().as_str() {
@@ -58,7 +55,7 @@ impl MsgraphRequestCommand {
             other => bail!("Unsupported method `{other}` (use get/post/patch/delete)"),
         };
 
-        let response: Value = client.run(msgraph_send(IO, request))?.response;
+        let response: Value = client.raw(request)?.response;
         printer.out(RawJsonOutput { response })
     }
 }

@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, FixedOffset};
 use io_msgraph::v1::{
-    client::{MsgraphClient as _, MsgraphClientError},
+    client::MsgraphRun,
     field::MsgraphField,
     page::MsgraphPage,
     rest::{
@@ -85,7 +85,7 @@ const BATCH_RETRIES: usize = 3;
 /// The longest `Retry-After` honoured between two tries, in seconds.
 const BATCH_MAX_WAIT: u64 = 10;
 
-impl MsgraphClient {
+impl MsgraphClient<'_> {
     /// Lists every Graph mail folder as a mailbox named by its path, counted
     /// through `$batch`; one whose count Graph refuses is listed without.
     pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
@@ -94,7 +94,7 @@ impl MsgraphClient {
         self.list_folders_under(None, "", None, &mut folders)?;
 
         let requests = match with_counts {
-            true => count_requests(&self.context.user_id, &folders)?,
+            true => count_requests(&self.session.user_id, &folders)?,
             false => Vec::new(),
         };
         let responses = match requests.is_empty() {
@@ -138,8 +138,16 @@ impl MsgraphClient {
             ..Default::default()
         };
         let mut page = match parent {
-            Some(id) => self.mail_child_folder_list(id, &params)?.response,
-            None => self.mail_folder_list(&params)?.response,
+            Some(id) => {
+                self.app
+                    .msgraph_mail_child_folder_list(&mut self.session, id, &params)?
+                    .response
+            }
+            None => {
+                self.app
+                    .msgraph_mail_folder_list(&mut self.session, &params)?
+                    .response
+            }
         };
 
         loop {
@@ -169,7 +177,7 @@ impl MsgraphClient {
     /// Resolves the well-known folder names to ids, Graph v1.0 listing
     /// folders without them; a name the mailbox lacks is skipped.
     fn folder_roles(&mut self) -> Result<Vec<(String, MailboxRole)>> {
-        let user = user_path(&self.context.user_id)?;
+        let user = user_path(&self.session.user_id)?;
         let requests: Vec<_> = WELL_KNOWN_FOLDERS
             .iter()
             .map(|(name, _)| MsgraphBatchRequest {
@@ -200,7 +208,12 @@ impl MsgraphClient {
             let mut wait = 0;
 
             for chunk in requests.chunks(BATCH_CONCURRENCY) {
-                for response in self.batch(chunk)?.response.responses {
+                for response in self
+                    .app
+                    .msgraph_batch(&mut self.session, chunk)?
+                    .response
+                    .responses
+                {
                     let Some(request) = chunk.iter().find(|r| r.id == response.id) else {
                         continue;
                     };
@@ -236,7 +249,7 @@ impl MsgraphClient {
         mailbox: &str,
         ids: &[&'a str],
     ) -> Result<Outcome<Vec<&'a str>>> {
-        let user = user_path(&self.context.user_id)?;
+        let user = user_path(&self.session.user_id)?;
         let mut unique: Vec<&str> = Vec::with_capacity(ids.len());
         let mut requests = Vec::with_capacity(ids.len());
         let mut errors = Vec::new();
@@ -278,7 +291,7 @@ impl MsgraphClient {
         ids: &[&str],
         request: impl Fn(String) -> MsgraphBatchRequest,
     ) -> Result<Outcome<usize>> {
-        let user = user_path(&self.context.user_id)?;
+        let user = user_path(&self.session.user_id)?;
         let mut requests = Vec::with_capacity(ids.len());
 
         for (index, id) in ids.iter().enumerate() {
@@ -322,7 +335,10 @@ impl MsgraphClient {
             select: Some(ENVELOPE_SELECT),
             ..Default::default()
         };
-        let response = self.message_list(Some(mailbox), &params)?.response;
+        let response = self
+            .app
+            .msgraph_message_list(&mut self.session, Some(mailbox), &params)?
+            .response;
 
         let (messages, more) = match page_size {
             Some(size) if top > size => {
@@ -383,7 +399,10 @@ impl MsgraphClient {
             filter: odata_filter.as_deref(),
             ..Default::default()
         };
-        let mut response = self.message_list(Some(mailbox), &params)?.response;
+        let mut response = self
+            .app
+            .msgraph_message_list(&mut self.session, Some(mailbox), &params)?
+            .response;
 
         let (messages, more) = match window {
             Some((start, end)) => {
@@ -479,7 +498,8 @@ impl MsgraphClient {
     ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
         let select = "id,parentFolderId,isRead,isDraft,importance,flag,categories";
         let message = self
-            .message_get(id, Some(select), None)
+            .app
+            .msgraph_message_get(&mut self.session, id, Some(select), None)
             .map_err(|err| read_error(id, err))?
             .response;
         let folder = message.parent_folder_id.as_deref();
@@ -490,7 +510,8 @@ impl MsgraphClient {
         }
 
         let raw = self
-            .message_get_raw(id)
+            .app
+            .msgraph_message_get_raw(&mut self.session, id)
             .map_err(|err| read_error(id, err))?
             .response;
         let mut flags = flags_from_message(&message);
@@ -498,7 +519,11 @@ impl MsgraphClient {
         if seen {
             let seen = Flag::from_iana(IanaFlag::Seen);
             flags.insert(seen.clone());
-            self.message_update(id, &flag_patch(&[seen], FlagOp::Add))?;
+            self.app.msgraph_message_update(
+                &mut self.session,
+                id,
+                &flag_patch(&[seen], FlagOp::Add),
+            )?;
         }
 
         Ok((raw, flags))
@@ -570,7 +595,10 @@ impl MsgraphClient {
             ..Default::default()
         };
 
-        let created = match self.mail_folder_create(&folder) {
+        let created = match self
+            .app
+            .msgraph_mail_folder_create(&mut self.session, &folder)
+        {
             Ok(created) => created.response,
             Err(err) if parent.is_none() && names_existing_folder(&err) => {
                 return Err(existing_mailbox(name, err));
@@ -584,7 +612,8 @@ impl MsgraphClient {
         };
 
         let moved = self
-            .mail_folder_move(&created.id, parent)
+            .app
+            .msgraph_mail_folder_move(&mut self.session, &created.id, parent)
             .with_context(|| {
                 format!("Folder `{name}` created at the top, not moved under `{parent}`")
             })?
@@ -601,7 +630,10 @@ impl MsgraphClient {
             include_hidden_folders: Some(true),
             ..Default::default()
         };
-        let mut page = self.mail_child_folder_list(parent, &params)?.response;
+        let mut page = self
+            .app
+            .msgraph_mail_child_folder_list(&mut self.session, parent, &params)?
+            .response;
 
         loop {
             if page.value.iter().any(|folder| folder.display_name == name) {
@@ -623,7 +655,8 @@ impl MsgraphClient {
             ..Default::default()
         };
 
-        self.mail_folder_update(mailbox, &folder)?;
+        self.app
+            .msgraph_mail_folder_update(&mut self.session, mailbox, &folder)?;
         self.forget_mailboxes();
         Ok(mailbox.to_string())
     }
@@ -631,7 +664,8 @@ impl MsgraphClient {
     /// Deletes the folder `mailbox` with the messages and the folders it
     /// holds (`DELETE /mailFolders/{id}`).
     pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<()> {
-        self.mail_folder_delete(mailbox)?;
+        self.app
+            .msgraph_mail_folder_delete(&mut self.session, mailbox)?;
         self.forget_mailboxes();
         Ok(())
     }
@@ -639,7 +673,7 @@ impl MsgraphClient {
     /// Sends a raw RFC 5322 message via `POST /sendMail` (MIME form);
     /// Graph saves it to Sent Items.
     pub fn send_message(&mut self, raw: &[u8]) -> Result<()> {
-        self.mail_send_mime(raw)?;
+        self.app.msgraph_mail_send_mime(&mut self.session, raw)?;
         Ok(())
     }
 }
@@ -655,27 +689,22 @@ pub(super) fn well_known_name(role: &MailboxRole) -> Option<&'static str> {
 
 /// The failure of a request reading the message `id`: `message-not-found`
 /// when Graph knows no such message, Graph's answer kept in `sources`.
-fn read_error(id: &str, err: MsgraphClientError) -> anyhow::Error {
-    match err {
-        MsgraphClientError::Send(err)
-            if err
-                .api()
-                .is_some_and(|api| names_no_message(api.status, &api.code)) =>
-        {
-            unknown_message(id, err)
-        }
-        err => err.into(),
+fn read_error(id: &str, err: MsgraphSendError) -> anyhow::Error {
+    let unknown = err
+        .api()
+        .is_some_and(|api| names_no_message(api.status, &api.code));
+
+    match unknown {
+        true => unknown_message(id, err),
+        false => err.into(),
     }
 }
 
 /// Whether Graph refused a folder creation as naming a folder it holds:
 /// `409 ErrorFolderExists`.
-fn names_existing_folder(err: &MsgraphClientError) -> bool {
-    matches!(
-        err,
-        MsgraphClientError::Send(err)
-            if err.api().is_some_and(|api| api.status == 409 && api.code == "ErrorFolderExists")
-    )
+fn names_existing_folder(err: &MsgraphSendError) -> bool {
+    err.api()
+        .is_some_and(|api| api.status == 409 && api.code == "ErrorFolderExists")
 }
 
 /// Converts one Graph mail folder named `name` into the unified
@@ -1308,7 +1337,7 @@ mod count_tests {
 
     /// A client over a Graph server answering `bodies` in order, each a
     /// 200 carrying JSON, and the requests it reads.
-    pub(super) fn graph(bodies: &[Value]) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
+    pub(super) fn graph(bodies: &[Value]) -> (MsgraphClient<'static>, Arc<Mutex<Vec<String>>>) {
         let responses = bodies
             .iter()
             .map(|body| ok("application/json", &body.to_string()));
@@ -1608,7 +1637,7 @@ mod read_tests {
 
     /// A client over a Graph server answering `responses` in order, and
     /// the requests it reads.
-    fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
+    fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient<'static>, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
         (MsgraphClient::over(script), requests)
     }

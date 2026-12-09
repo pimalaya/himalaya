@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -23,7 +23,9 @@ pub struct SieveScriptCheckCommand {
 impl SieveScriptCheckCommand {
     /// Asks the server to validate the script without storing it.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        let warnings = client.script_check(&self.script.read()?)?;
+        let warnings = client
+            .app
+            .managesieve_script_check(&mut client.session, &self.script.read()?)?;
 
         printer.out(SieveScriptOutput {
             name: None,

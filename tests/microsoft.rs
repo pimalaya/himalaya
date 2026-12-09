@@ -133,11 +133,12 @@ mod credentialed {
         sync::OnceLock,
     };
 
+    use himalaya::app::App;
+    use io_free_hosts::net::view::NetView;
     use io_oauth::{
-        client::{Oauth20Client, Oauth20ClientStd},
+        client::{Oauth20Run, Oauth20Session},
         rfc6749::client_credentials::Oauth20ClientCredentialsRequestParams,
     };
-    use pimalaya_stream::{net::NetHost, proxy::Proxy, tls::Tls};
     use secrecy::{ExposeSecret, SecretString};
     use tempfile::TempDir;
 
@@ -162,15 +163,16 @@ mod credentialed {
         ]);
         let endpoint = format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token");
 
-        let host = NetHost::new(Tls::default(), Proxy::default());
-        let mut client = Oauth20ClientStd::new(host, endpoint.parse().unwrap(), client_id);
-        client.client_secret = Some(SecretString::from(secret));
+        let view = NetView::default();
+        let mut app = App::open(&view);
+        let mut session = Oauth20Session::new(endpoint.parse().unwrap(), client_id);
+        session.client_secret = Some(SecretString::from(secret));
 
         let params = Oauth20ClientCredentialsRequestParams {
             scope: [scope.into()].into(),
         };
 
-        match client.client_credentials_request(params) {
+        match app.oauth20_client_credentials_request(&mut session, params) {
             Ok(Ok(success)) => success.access_token.expose_secret().to_owned(),
             Ok(Err(err)) => panic!("token refused: {:?}", err.error_description),
             Err(err) => panic!("token request failed: {err}"),

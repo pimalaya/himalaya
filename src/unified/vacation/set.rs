@@ -94,7 +94,7 @@ impl VacationSetCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: VacationClient<'_>,
+        client: VacationClient<'_, '_>,
     ) -> Result<()> {
         printer.out(VacationSetOutput {
             vacation: client.set(self.patch())?,

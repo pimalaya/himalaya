@@ -6,8 +6,8 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{
         copy::{ImapCopyUid, ImapMessageCopyOptions},
         select::ImapMailboxSelectOptions,
@@ -53,10 +53,15 @@ impl ImapMessageCopyCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let copy_uid = client.copy(
+            let copy_uid = client.app.imap_message_copy(
+                &mut client.session,
                 sequence_set,
                 destination,
                 ImapMessageCopyOptions { uid: !self.seq },

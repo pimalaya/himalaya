@@ -6,7 +6,7 @@ status: current
 
 # Packaging
 
-Himalaya is an application, the top layer of the Pimalaya stack. It writes no protocol or storage logic of its own: it is a thin shell driving the io-* libraries below it, running the coroutines of the I/O-free ones on hosts of its own, and orchestrating and rendering the results. The CLI plumbing (clap args, printer, logger), TOML config loading and the network, filesystem and process hosts come from pimalaya-cli, pimalaya-config and pimalaya-stream.
+Himalaya is an application, the top layer of the Pimalaya stack. It writes no protocol or storage logic of its own: it is a thin shell driving the io-* libraries below it, running the coroutines of the I/O-free ones on one catalogue of its own, and orchestrating and rendering the results. The CLI plumbing (clap args, printer, logger) and the TOML config loading come from pimalaya-cli and pimalaya-config, the network, filesystem, environment, process, clock and random modules of the catalogue from io-free-hosts.
 
 ### Requirement: A binary, and a library for himalaya-tui
 Himalaya SHALL build as a binary, and as a library whose only consumer is himalaya-tui: src/lib.rs declaring the modules, src/main.rs holding `main` alone over it. The library SHALL carry no semver promise of its own, the contract being the CLI's grammar and its versioned `--json` output, and a consumer SHALL pin it by git revision. A user needing the protocol or storage logic still reaches for the io-* library that owns it (io-imap, io-jmap, io-gmail, io-msgraph, io-smtp, io-managesieve, io-maildir, io-mbox, io-pimdir).
@@ -14,11 +14,11 @@ Himalaya SHALL build as a binary, and as a library whose only consumer is himala
 ### Requirement: Feature-gated backends
 Every backend SHALL sit behind its own cargo feature (`imap`, `smtp`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox`, `pimdir`), so a build ships only the protocols it needs. A protocol command and its backend adapter compile only when its feature is on. The `imap`, `smtp` and `sieve` features SHALL enable the `scram` feature of io-imap, io-smtp and io-managesieve, so `scram-sha-256` runs wherever the configuration takes it.
 
-### Requirement: Himalaya is an io-free host
-Himalaya SHALL run every coroutine of the io-free libraries (io-imap, io-smtp, io-managesieve, io-jmap, io-gmail, io-msgraph, io-maildir, io-mbox, io-pim) on a host of its own implementing the library's client trait (`ImapClient`, `SmtpClient`, `ManagesieveClient`, `JmapClient`, `GmailClient`, `MsgraphClient`, `MaildirClient`, `MboxClient`) over pimalaya-stream's `NetHost`, `FsHost`, `ProcessHost`, `TimeHost` and `RandomHost` (the mbox host answering its locks with io-mbox's `MboxLockHost` besides), and send through io-pim's `pim_mail_send` on such a host. src/ SHALL use no std client of a family crate (`*ClientStd`); io-oauth's stays in the live suites alone.
+### Requirement: Himalaya declares one io-free catalogue
+Himalaya SHALL run every coroutine of the io-free libraries (io-imap, io-smtp, io-managesieve, io-jmap, io-gmail, io-msgraph, io-maildir, io-mbox, io-pim) on one catalogue of its own, declared once with io-free's `app!` in src/app.rs: io-free-hosts' `net`, `env`, `process`, `random` and `time` modules, io-mbox's lock host as the filesystem module when mbox is built (io-free-hosts' `fs` otherwise), and io-imap's tag module when IMAP is built. A client SHALL own its `App` and the library's session value, and call the libraries' extension traits on it; src/ SHALL build no host and pump no coroutine by hand. The `App` SHALL be built from the `NetView` of the backends the client connects, which the session keeps, and SHALL lend the terminal to a secret command so that it can prompt. A client's secrets SHALL be resolved into pimalaya-config's `SecretResolver` before its sessions open, and the configuration SHALL load through pimalaya-config's loader on a catalogue of its own.
 
 ### Requirement: TLS provider features
-The TLS providers SHALL be cargo features forwarded to pimalaya-stream alone, the io-* libraries declaring none: `rustls-ring` (default), `rustls-aws`, `native-tls`.
+The TLS providers SHALL be cargo features forwarded to io-free-hosts alone, the io-* libraries declaring none: `rustls-ring` (default), `rustls-aws`, `native-tls`.
 
 ### Requirement: Minimum Rust version
 Himalaya SHALL build with Rust 1.92 or later, the version Cargo.toml's `rust-version` and the README's build instructions name: the first one compiling the client macros of io-imap and io-smtp its default backends use.

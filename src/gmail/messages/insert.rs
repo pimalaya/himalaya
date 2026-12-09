@@ -5,7 +5,7 @@
 use anyhow::Result;
 use clap::Parser;
 use io_gmail::v1::{
-    client::GmailClient as _,
+    client::GmailRun,
     rest::messages::{GmailMessage, encode_raw},
 };
 use pimalaya_cli::printer::Printer;
@@ -34,7 +34,10 @@ impl GmailMessageInsertCommand {
             ..Default::default()
         };
 
-        let message = client.message_insert(&message, None, false)?;
+        let message =
+            client
+                .app
+                .gmail_message_insert(&mut client.session, &message, None, false)?;
 
         printer.out(IdReceipt {
             id: message.id,

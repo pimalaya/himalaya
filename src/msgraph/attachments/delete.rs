@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::client::MsgraphClient as _;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
@@ -25,7 +25,9 @@ pub struct MsgraphAttachmentDeleteCommand {
 impl MsgraphAttachmentDeleteCommand {
     /// Removes the attachment from the message.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
-        client.attachment_delete(&self.message_id, &self.id)?;
+        client
+            .app
+            .msgraph_attachment_delete(&mut client.session, &self.message_id, &self.id)?;
         printer.out(IdReceipt {
             id: self.id,
             done: "Microsoft Graph attachment successfully deleted",

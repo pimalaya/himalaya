@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::client::GmailClient as _;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdsReceipt};
@@ -28,7 +28,12 @@ pub struct GmailMessageBatchModifyCommand {
 impl GmailMessageBatchModifyCommand {
     /// Applies the label changes to every named message.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        client.message_batch_modify(&self.ids, &self.add, &self.remove)?;
+        client.app.gmail_message_batch_modify(
+            &mut client.session,
+            &self.ids,
+            &self.add,
+            &self.remove,
+        )?;
 
         printer.out(IdsReceipt {
             ids: self.ids,

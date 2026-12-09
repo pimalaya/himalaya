@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8620::{JMAP_CORE_CAPABILITY, request::JmapRequest},
     rfc8621::JMAP_MAIL_CAPABILITY,
 };
@@ -70,7 +70,9 @@ impl JmapQueryCommand {
         };
 
         let account_id = client
-            .session()
+            .state
+            .session
+            .as_ref()
             .and_then(|s| s.primary_accounts.get(JMAP_MAIL_CAPABILITY).cloned())
             .unwrap_or_default();
 
@@ -119,7 +121,7 @@ impl JmapQueryCommand {
             created_ids: None,
         };
 
-        let response = client.raw(request)?;
+        let response = client.app.jmap_raw(&mut client.state, request)?;
 
         let method_responses = response
             .method_responses

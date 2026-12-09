@@ -6,7 +6,7 @@
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8621::identity::set::{JmapIdentityCreate, JmapIdentitySetArgs},
 };
 use pimalaya_cli::printer::Printer;
@@ -51,7 +51,7 @@ impl JmapIdentityCreateCommand {
         let mut args = JmapIdentitySetArgs::default();
         args.create(create_id, identity);
 
-        let output = client.identity_set(args)?;
+        let output = client.app.jmap_identity_set(&mut client.state, args)?;
 
         if let Some(err) = output.not_created.get(create_id) {
             let mut msg = format!("Create identity for `{}` error", self.email);

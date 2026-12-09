@@ -9,7 +9,7 @@ use std::fmt;
 
 use anyhow::{Error, Result};
 use io_imap::{
-    client::ImapClientError,
+    client::error::ImapClientError,
     rfc3501::fetch::ImapMessageFetchError,
     rfc5256::{sort::ImapMessageSortError, thread::ImapMessageThreadError},
     send::ImapCommandFailure,
@@ -156,7 +156,7 @@ impl fmt::Display for ImapDoneOutput {
 mod tests {
     use anyhow::Error;
     use io_imap::{
-        client::ImapClientError,
+        client::error::ImapClientError,
         send::{ImapCommandError, ImapCommandFailure, ImapStatusError},
         types::response::StatusKind,
     };

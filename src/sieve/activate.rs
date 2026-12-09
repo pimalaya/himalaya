@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{receipt::IdReceipt, sieve::client::SieveClient};
@@ -21,7 +21,9 @@ pub struct SieveScriptActivateCommand {
 impl SieveScriptActivateCommand {
     /// Makes the named script the active one.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        client.script_activate(Some(&self.name))?;
+        client
+            .app
+            .managesieve_script_activate(&mut client.session, Some(&self.name))?;
 
         printer.out(IdReceipt {
             id: self.name,

@@ -6,9 +6,7 @@ use std::{fmt, num::NonZeroU32};
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::{
-    client::ImapClient as _, rfc3501::select::ImapMailboxSelectOptions, types::flag::FlagPerm,
-};
+use io_imap::{client::ImapRun, types::flag::FlagPerm};
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -33,7 +31,8 @@ impl ImapMailboxSelectCommand {
         let mailbox = name.clone().try_into()?;
 
         let result = client
-            .select(mailbox, ImapMailboxSelectOptions::default())
+            .app
+            .imap_mailbox_select(&mut client.session, mailbox, Default::default())
             .map_err(Into::into)
             .map(|output| output_data("SELECT", output))
             .map(|data| ImapMailboxSelectOutput {

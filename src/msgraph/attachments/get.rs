@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::client::MsgraphClient as _;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, output::write_bytes_or_save};
@@ -32,7 +32,8 @@ impl MsgraphAttachmentGetCommand {
     /// Downloads the attachment and writes or prints its bytes.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         let bytes = client
-            .attachment_get_raw(&self.message_id, &self.id)?
+            .app
+            .msgraph_attachment_get_raw(&mut client.session, &self.message_id, &self.id)?
             .response;
 
         write_bytes_or_save(

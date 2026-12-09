@@ -4,10 +4,9 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
 use io_imap::{
-    rfc3501::select::ImapMailboxSelectOptions, rfc6851::r#move::ImapMessageMoveOptions,
-    types::mailbox::Mailbox,
+    client::ImapRun, rfc3501::select::ImapMailboxSelectOptions,
+    rfc6851::r#move::ImapMessageMoveOptions, types::mailbox::Mailbox,
 };
 use pimalaya_cli::printer::Printer;
 
@@ -48,10 +47,15 @@ impl ImapMessageMoveCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    &mut client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let copy_uid = client.r#move(
+            let copy_uid = client.app.imap_message_move(
+                &mut client.session,
                 sequence_set,
                 destination,
                 ImapMessageMoveOptions { uid: !self.seq },

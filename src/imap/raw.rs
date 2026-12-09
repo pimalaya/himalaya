@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::{Parser, error::ErrorKind};
-use io_imap::{client::ImapClient as _, rfc3501::raw::imap_raw_tags};
+use io_imap::{client::ImapRun, rfc3501::raw::imap_raw_tags};
 use pimalaya_cli::{
     error::{PartialOutcome, usage_error},
     printer::Printer,
@@ -63,7 +63,9 @@ impl ImapRawCommand {
     pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
         let command = tagged(self.command.parse()?)?;
 
-        let responses = client.raw(command.as_bytes())?;
+        let responses = client
+            .app
+            .imap_raw(&mut client.session, command.as_bytes())?;
         let (events, output) = split_reply(&responses);
 
         if printer.is_json() {

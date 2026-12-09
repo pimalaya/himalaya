@@ -7,7 +7,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::client::MsgraphClient as _;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -26,7 +26,9 @@ impl MsgraphMessageSendCommand {
     /// Sends the given MIME bytes.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         let raw = self.message.parse()?;
-        client.mail_send_mime(&raw)?;
+        client
+            .app
+            .msgraph_mail_send_mime(&mut client.session, &raw)?;
         printer.out(MsgraphMessageSendOutput { id: None })
     }
 }

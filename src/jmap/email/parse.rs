@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::client::JmapClient as _;
+use io_jmap::client::JmapRun;
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -31,7 +31,11 @@ pub struct JmapEmailParseCommand {
 impl JmapEmailParseCommand {
     /// Parses the blobs and prints the text bodies they hold.
     pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
-        let output = client.email_parse(self.blob_ids.clone(), Default::default())?;
+        let output = client.app.jmap_email_parse(
+            &mut client.state,
+            self.blob_ids.clone(),
+            Default::default(),
+        )?;
 
         let mut errors = Vec::new();
 

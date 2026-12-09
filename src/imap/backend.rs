@@ -7,7 +7,6 @@
 //! types, so the work here is converting between those and io-imap's wire
 //! types.
 
-use io_imap::client::ImapClient as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
@@ -17,7 +16,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use chrono::{DateTime, FixedOffset};
 use io_imap::{
-    client::ImapClientError,
+    client::{ImapRun, error::ImapClientError},
     rfc3501::{
         append::ImapMessageAppendOptions,
         copy::{ImapCopyUid, ImapMessageCopyOptions},
@@ -81,7 +80,7 @@ use crate::{
     },
 };
 
-impl ImapClient {
+impl ImapClient<'_> {
     /// Lists every selectable mailbox, following each with a `STATUS`
     /// when counts were asked for.
     ///
@@ -96,7 +95,9 @@ impl ImapClient {
             .try_into()
             .map_err(|_| anyhow!("Invalid IMAP list pattern"))?;
 
-        let output = self.list(reference, pattern)?;
+        let output = self
+            .app
+            .imap_mailbox_list(&mut self.session, reference, pattern)?;
         let mut errors: Vec<ItemError> = output
             .skipped
             .iter()
@@ -114,7 +115,7 @@ impl ImapClient {
             for mailbox in &mut mailboxes {
                 let mbox = parse_mailbox(&mailbox.id)?;
                 let names = vec![StatusDataItemName::Messages, StatusDataItemName::Unseen];
-                let output = match self.status(mbox, names.into()) {
+                let output = match self.app.imap_mailbox_status(&mut self.session, mbox, names) {
                     Ok(output) => output,
                     Err(err) if err.status().is_some() => {
                         let gone = err
@@ -187,7 +188,7 @@ impl ImapClient {
     /// Sends `NOOP`, keeping an idle connection from the server's
     /// autologout.
     pub fn keep_alive(&mut self) -> Result<()> {
-        self.noop()?;
+        self.app.imap_noop(&mut self.session)?;
         Ok(())
     }
 
@@ -213,7 +214,8 @@ impl ImapClient {
             .try_into()
             .map_err(|_| anyhow!("Invalid IMAP sequence-set window `{window}`"))?;
 
-        let output = self.fetch(
+        let output = self.app.imap_message_fetch(
+            &mut self.session,
             sequence_set,
             build_item_names(with_attachment),
             ImapMessageFetchOptions::default(),
@@ -259,7 +261,8 @@ impl ImapClient {
         let sort_criteria = sort_criteria(query.and_then(|q| q.sort.as_deref()));
         let fallback = self.sort_fallback();
 
-        let uids = self.sort(
+        let uids = self.app.imap_message_sort(
+            &mut self.session,
             sort_criteria,
             search_criteria.clone(),
             ImapMessageSortOptions {
@@ -287,7 +290,8 @@ impl ImapClient {
             .try_into()
             .map_err(|_| anyhow!("Invalid IMAP UID set `{uid_str}`"))?;
 
-        let output = self.fetch(
+        let output = self.app.imap_message_fetch(
+            &mut self.session,
             sequence_set,
             build_item_names(with_attachment),
             ImapMessageFetchOptions {
@@ -335,7 +339,11 @@ impl ImapClient {
             keys.push(SearchKey::SentSince(imap_date(band.first)?));
             keys.push(SearchKey::SentBefore(imap_date(band.end)?));
             let keys = Vec1::try_from(keys).map_err(|_| anyhow!("Empty IMAP search"))?;
-            let found = self.search(keys, ImapMessageSearchOptions { uid: true })?;
+            let found = self.app.imap_message_search(
+                &mut self.session,
+                keys,
+                ImapMessageSearchOptions { uid: true },
+            )?;
             banded.extend(output_data("SEARCH", found));
         }
 
@@ -353,7 +361,8 @@ impl ImapClient {
                 .try_into()
                 .map_err(|_| anyhow!("Invalid IMAP UID set `{set}`"))?;
             let names = vec![MessageDataItemName::Uid, MessageDataItemName::Envelope];
-            let output = self.fetch(
+            let output = self.app.imap_message_fetch(
+                &mut self.session,
                 set,
                 MacroOrMessageDataItemNames::MessageDataItemNames(names),
                 ImapMessageFetchOptions {
@@ -411,7 +420,8 @@ impl ImapClient {
             refuse_impermanent(mailbox, flags, permanent)?;
         }
 
-        let echoes = self.store(
+        let echoes = self.app.imap_message_store(
+            &mut self.session,
             sequence_set.clone(),
             kind,
             imap_flags,
@@ -444,7 +454,8 @@ impl ImapClient {
                 peek: !seen,
             },
         ]);
-        let output = self.fetch(
+        let output = self.app.imap_message_fetch(
+            &mut self.session,
             sequence_set,
             item_names,
             ImapMessageFetchOptions {
@@ -504,7 +515,8 @@ impl ImapClient {
         let mbox = parse_mailbox(mailbox)?;
         let imap_flags: Vec<ImapFlag<'static>> = flags.iter().map(flag_from).collect();
 
-        let appended = self.append(
+        let appended = self.app.imap_message_append(
+            &mut self.session,
             mbox,
             &raw,
             ImapMessageAppendOptions {
@@ -540,7 +552,11 @@ impl ImapClient {
         self.select_mailbox(mailbox)?;
 
         let criteria = Vec1::from(message_id_key(&message_id)?);
-        let uids = self.search(criteria, ImapMessageSearchOptions { uid: true })?;
+        let uids = self.app.imap_message_search(
+            &mut self.session,
+            criteria,
+            ImapMessageSearchOptions { uid: true },
+        )?;
         let uids = output_data("SEARCH", uids);
 
         let uid = uids.into_iter().max().map(|uid| uid.to_string());
@@ -564,7 +580,8 @@ impl ImapClient {
         let sequence_set = parse_uids(ids)?;
 
         self.select_mailbox(from)?;
-        let copied = self.copy(
+        let copied = self.app.imap_message_copy(
+            &mut self.session,
             sequence_set.clone(),
             target,
             ImapMessageCopyOptions { uid: true },
@@ -596,7 +613,8 @@ impl ImapClient {
             if present.is_empty() {
                 return Ok(found_uids(ids, &present));
             }
-            let moved = self.r#move(
+            let moved = self.app.imap_message_move(
+                &mut self.session,
                 uid_sequence_set(present.clone())?,
                 target,
                 ImapMessageMoveOptions { uid: true },
@@ -611,7 +629,8 @@ impl ImapClient {
             return Ok(outcome);
         }
 
-        let copied = self.copy(
+        let copied = self.app.imap_message_copy(
+            &mut self.session,
             sequence_set.clone(),
             target,
             ImapMessageCopyOptions { uid: true },
@@ -625,7 +644,8 @@ impl ImapClient {
 
         let to_remove = uid_sequence_set(copied)?;
 
-        self.store(
+        self.app.imap_message_store(
+            &mut self.session,
             to_remove.clone(),
             StoreType::Add,
             vec![ImapFlag::Deleted],
@@ -633,7 +653,8 @@ impl ImapClient {
         )?;
 
         if self.supports_uidplus() {
-            self.uid_expunge(to_remove)?;
+            self.app
+                .imap_message_expunge_uid(&mut self.session, to_remove)?;
         } else {
             debug!(
                 "server lacks UIDPLUS, skipping UID EXPUNGE; \
@@ -674,7 +695,10 @@ impl ImapClient {
             }
         };
 
-        match self.create(parse_mailbox(&path)?) {
+        match self
+            .app
+            .imap_mailbox_create(&mut self.session, parse_mailbox(&path)?)
+        {
             Ok(()) => Ok(path),
             Err(err) => Err(self.create_refusal(&path, err)),
         }
@@ -720,7 +744,11 @@ impl ImapClient {
             None => name.to_string(),
         };
 
-        if let Err(err) = self.rename(parse_mailbox(mailbox)?, parse_mailbox(&path)?) {
+        if let Err(err) = self.app.imap_mailbox_rename(
+            &mut self.session,
+            parse_mailbox(mailbox)?,
+            parse_mailbox(&path)?,
+        ) {
             return Err(self.explain(mailbox, err, None));
         }
 
@@ -733,7 +761,10 @@ impl ImapClient {
     /// A server keeping inferior names refuses a mailbox holding others,
     /// which the error then names rather than the server's own text.
     pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<()> {
-        let Err(err) = self.delete(parse_mailbox(mailbox)?) else {
+        let Err(err) = self
+            .app
+            .imap_mailbox_delete(&mut self.session, parse_mailbox(mailbox)?)
+        else {
             return Ok(());
         };
 
@@ -795,7 +826,11 @@ impl ImapClient {
         mailbox: &str,
     ) -> Result<ImapCommandOutput<ImapMailboxSelectData>> {
         let mbox = parse_mailbox(mailbox)?;
-        let selected = self.select(mbox, ImapMailboxSelectOptions::default());
+        let selected = self.app.imap_mailbox_select(
+            &mut self.session,
+            mbox,
+            ImapMailboxSelectOptions::default(),
+        );
         selected.map_err(|err| self.explain(mailbox, err, None))
     }
 
@@ -812,7 +847,9 @@ impl ImapClient {
             .try_into()
             .map_err(|_| anyhow!("Invalid IMAP list pattern"))?;
 
-        let rows = self.list(reference, pattern)?;
+        let rows = self
+            .app
+            .imap_mailbox_list(&mut self.session, reference, pattern)?;
         let delimiter = output_data("LIST", rows)
             .into_iter()
             .next()
@@ -837,18 +874,22 @@ impl ImapClient {
             .try_into()
             .map_err(|_| anyhow!("Invalid IMAP list pattern"))?;
 
-        let rows = output_data("LIST", self.list(reference, pattern)?)
-            .into_iter()
-            .map(|(mailbox, _, attrs)| {
-                let name = match mailbox {
-                    ImapMailbox::Inbox => String::from("INBOX"),
-                    ImapMailbox::Other(other) => {
-                        String::from_utf8_lossy(other.inner().as_ref()).into_owned()
-                    }
-                };
-                (name, !attrs.contains(&FlagNameAttribute::Noinferiors))
-            })
-            .collect();
+        let rows = output_data(
+            "LIST",
+            self.app
+                .imap_mailbox_list(&mut self.session, reference, pattern)?,
+        )
+        .into_iter()
+        .map(|(mailbox, _, attrs)| {
+            let name = match mailbox {
+                ImapMailbox::Inbox => String::from("INBOX"),
+                ImapMailbox::Other(other) => {
+                    String::from_utf8_lossy(other.inner().as_ref()).into_owned()
+                }
+            };
+            (name, !attrs.contains(&FlagNameAttribute::Noinferiors))
+        })
+        .collect();
 
         Ok(rows)
     }
@@ -866,7 +907,8 @@ impl ImapClient {
         let sequence_set = parse_uids(ids)?;
 
         self.select_mailbox(mailbox)?;
-        let echoes = self.store(
+        let echoes = self.app.imap_message_store(
+            &mut self.session,
             sequence_set.clone(),
             StoreType::Add,
             vec![ImapFlag::Deleted],
@@ -878,7 +920,8 @@ impl ImapClient {
 
         let removes = self.supports_uidplus();
         if removes && outcome.value > 0 {
-            self.uid_expunge(sequence_set)?;
+            self.app
+                .imap_message_expunge_uid(&mut self.session, sequence_set)?;
         }
 
         Ok(outcome.map(|count| (count, removes)))
@@ -937,7 +980,11 @@ impl ImapClient {
     /// `UID SEARCH UID`, which leaves the absent ones out.
     fn present_uids(&mut self, requested: SequenceSet) -> Result<Vec<u32>> {
         let criteria = Vec1::from(SearchKey::Uid(requested));
-        let uids = self.search(criteria, ImapMessageSearchOptions { uid: true })?;
+        let uids = self.app.imap_message_search(
+            &mut self.session,
+            criteria,
+            ImapMessageSearchOptions { uid: true },
+        )?;
         let uids = output_data("SEARCH", uids);
         let mut uids: Vec<u32> = uids.into_iter().map(NonZeroU32::get).collect();
         uids.sort_unstable();
@@ -1906,7 +1953,7 @@ mod tests {
 
         let config: ImapConfig = toml::from_str(&format!("server = \"imap://{addr}\"")).unwrap();
         let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = ImapClient::new(config, &mut secrets).unwrap();
+        let mut client = ImapClient::new(Box::leak(Box::default()), config, &mut secrets).unwrap();
         let query: SearchEmailsQuery = "date:2026-11-14T10:00:01+01:00..".parse().unwrap();
         let page = client
             .search_envelopes("INBOX", Some(&query), None, None, false)
@@ -2183,6 +2230,7 @@ mod tests {
             config::imap::ImapConfig,
             error::ErrorCode,
             imap::client::ImapClient,
+            session::NetViews,
             unified::email::{
                 flag::{Flag, FlagOp, IanaFlag},
                 outcome::Outcome,
@@ -2347,9 +2395,11 @@ mod tests {
             (format!("imap://{addr}"), handle)
         }
 
-        fn client(server: &str) -> ImapClient {
+        fn client(server: &str) -> ImapClient<'static> {
             let config: ImapConfig = toml::from_str(&format!("server = \"{server}\"")).unwrap();
-            ImapClient::new(config, &mut pimalaya_config::secret::SecretResolver::new()).unwrap()
+            let views = Box::leak(Box::<NetViews>::default());
+            let mut secrets = pimalaya_config::secret::SecretResolver::new();
+            ImapClient::new(views, config, &mut secrets).unwrap()
         }
 
         /// Runs `op` against a scripted server, returning its count, the

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use io_msgraph::v1::client::MsgraphClient as _;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
@@ -54,7 +54,9 @@ impl MsgraphAttachmentCreateCommand {
         };
 
         let attachment = client
-            .attachment_create(
+            .app
+            .msgraph_attachment_create(
+                &mut client.session,
                 &self.message_id,
                 &name,
                 &content,

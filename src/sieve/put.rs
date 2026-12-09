@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::sieve::{
@@ -31,9 +31,14 @@ impl SieveScriptPutCommand {
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
         let script = self.script.read()?;
 
-        client.have_space(&self.name, script.len() as u32)?;
+        client
+            .app
+            .managesieve_have_space(&mut client.session, &self.name, script.len() as u32)?;
 
-        let warnings = client.script_put(&self.name, &script)?;
+        let warnings =
+            client
+                .app
+                .managesieve_script_put(&mut client.session, &self.name, &script)?;
 
         printer.out(SieveScriptOutput {
             name: Some(self.name),

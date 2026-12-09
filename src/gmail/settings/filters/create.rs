@@ -6,7 +6,7 @@
 use anyhow::Result;
 use clap::Parser;
 use io_gmail::v1::{
-    client::GmailClient as _,
+    client::GmailRun,
     rest::settings::filters::{GmailFilter, GmailFilterAction, GmailFilterCriteria},
 };
 use pimalaya_cli::printer::Printer;
@@ -69,7 +69,9 @@ impl GmailSettingsFilterCreateCommand {
             }),
         };
 
-        let created = client.filter_create(&filter)?;
+        let created = client
+            .app
+            .gmail_filter_create(&mut client.session, &filter)?;
 
         printer.out(IdReceipt {
             id: created.id,

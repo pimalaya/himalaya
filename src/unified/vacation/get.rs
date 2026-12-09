@@ -29,7 +29,7 @@ impl VacationGetCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: VacationClient<'_>,
+        client: VacationClient<'_, '_>,
     ) -> Result<()> {
         printer.out(VacationGetOutput {
             vacation: client.get()?,

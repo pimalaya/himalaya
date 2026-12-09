@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8621::{
         JMAP_MAIL_CAPABILITY,
         email::{JmapEmailProperty, get::JmapEmailGetOptions},
@@ -35,10 +35,14 @@ impl JmapEmailExportCommand {
             fetch_html_body_values: false,
             max_body_value_bytes: 0,
         };
-        let output = client.email_get(vec![self.id.clone()], opts)?;
+        let output = client
+            .app
+            .jmap_email_get(&mut client.state, vec![self.id.clone()], opts)?;
 
         let session = client
-            .session()
+            .state
+            .session
+            .as_ref()
             .expect("session loaded by build_jmap_client");
         let account_id = session
             .primary_accounts
@@ -57,7 +61,9 @@ impl JmapEmailExportCommand {
             .resolve_download_url(account_id, &blob_id, "message.eml", "message/rfc822")
             .context("Resolved JMAP download URL is invalid")?;
 
-        let data = client.blob_download(&download_url)?;
+        let data = client
+            .app
+            .jmap_blob_download(&mut client.state, &download_url)?;
 
         printer.out_bytes(Bytes {
             data,

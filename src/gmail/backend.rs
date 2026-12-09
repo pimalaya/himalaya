@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 use io_gmail::v1::{
     batch::{GmailBatchRequest, GmailBatchResponse, GmailBatchResponseError},
-    client::{GmailClient as _, GmailClientError},
+    client::GmailRun,
     rest::{
         labels::GmailLabel,
         messages::{
@@ -20,7 +20,7 @@ use io_gmail::v1::{
             list::GmailMessageListParams,
         },
     },
-    send::GmailApiError,
+    send::{GmailApiError, GmailSendError},
 };
 use mime::header::marker::IN_REPLY_TO;
 use pimalaya_cli::sanitize;
@@ -78,11 +78,11 @@ const BATCH_MAX_WAIT: Duration = Duration::from_secs(10);
 /// The largest page `messages.list` serves (`maxResults`).
 const LIST_MAX_RESULTS: u32 = 500;
 
-impl GmailClient {
+impl GmailClient<'_> {
     /// Lists every Gmail label as a mailbox, counted by one `labels.get`
     /// each; a label whose count Gmail refuses is listed without, beside.
     pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
-        let labels = self.label_list()?.labels;
+        let labels = self.app.gmail_label_list(&mut self.session)?.labels;
 
         if !with_counts {
             let mailboxes: Vec<Mailbox> = labels.into_iter().map(mailbox_from).collect();
@@ -92,9 +92,9 @@ impl GmailClient {
         let mut mailboxes = Vec::with_capacity(labels.len());
         let mut errors = Vec::new();
         for label in labels {
-            match self.label_get(&label.id) {
+            match self.app.gmail_label_get(&mut self.session, &label.id) {
                 Ok(full) => mailboxes.push(mailbox_from(full)),
-                Err(GmailClientError::Send(err)) if err.api().is_some() => {
+                Err(err) if err.api().is_some() => {
                     let err = anyhow!(err).context("Cannot count the messages of the label");
                     let mut error = ItemError::new(Some(&label.id), &err);
                     error.code = Some(ErrorCode::MailboxUnreadable);
@@ -187,7 +187,7 @@ impl GmailClient {
                 page_token,
                 include_spam_trash,
             };
-            let response = self.message_list(&params)?;
+            let response = self.app.gmail_message_list(&mut self.session, &params)?;
             let ids = response.messages.into_iter().map(|m| m.id).collect();
             Ok((ids, response.next_page_token))
         })?;
@@ -239,7 +239,7 @@ impl GmailClient {
             .iter()
             .enumerate()
             .map(|(i, id)| {
-                GmailBatchRequest::message_modify(i, &self.context.user_id, id, add, remove)
+                GmailBatchRequest::message_modify(i, &self.session.user_id, id, add, remove)
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -277,7 +277,7 @@ impl GmailClient {
             .iter()
             .enumerate()
             .map(|(i, id)| {
-                GmailBatchRequest::message_get(i, &self.context.user_id, id, format, &[])
+                GmailBatchRequest::message_get(i, &self.session.user_id, id, format, &[])
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -304,13 +304,17 @@ impl GmailClient {
         id: &str,
         seen: bool,
     ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        let message = match self.message_get(id, GmailMessageFormat::Raw, &[]) {
-            Ok(message) => message,
-            Err(GmailClientError::Send(err)) if err.api().is_some_and(is_unknown_id) => {
-                return Err(unknown_message(id, err));
-            }
-            Err(err) => return Err(err.into()),
-        };
+        let message =
+            match self
+                .app
+                .gmail_message_get(&mut self.session, id, GmailMessageFormat::Raw, &[])
+            {
+                Ok(message) => message,
+                Err(err) if err.api().is_some_and(is_unknown_id) => {
+                    return Err(unknown_message(id, err));
+                }
+                Err(err) => return Err(err.into()),
+            };
         let labelled = |label: &str| message.label_ids.iter().any(|held| held == label);
         if !labelled(mailbox) && !labelled(&self.resolve_mailbox_id(mailbox)?) {
             return Err(message_not_found(format!(
@@ -328,7 +332,8 @@ impl GmailClient {
             let seen = Flag::from_iana(IanaFlag::Seen);
             flags.insert(seen.clone());
             let (add, remove) = label_patch(&[seen], FlagOp::Add);
-            self.message_modify(id, &add, &remove)?;
+            self.app
+                .gmail_message_modify(&mut self.session, id, &add, &remove)?;
         }
 
         Ok((raw, flags))
@@ -352,7 +357,10 @@ impl GmailClient {
         };
         let source = Some(GmailInternalDateSource::DateHeader);
 
-        Ok(self.message_insert(&message, source, false)?.id)
+        Ok(self
+            .app
+            .gmail_message_insert(&mut self.session, &message, source, false)?
+            .id)
     }
 
     /// Copies the ids carrying the `from` label into `to` by adding its
@@ -393,7 +401,7 @@ impl GmailClient {
             .value
             .iter()
             .enumerate()
-            .map(|(i, id)| GmailBatchRequest::message_delete(i, &self.context.user_id, id))
+            .map(|(i, id)| GmailBatchRequest::message_delete(i, &self.session.user_id, id))
             .collect::<Result<Vec<_>, _>>()?;
 
         let deleted = self.write_each(&found.value, &requests)?;
@@ -411,7 +419,7 @@ impl GmailClient {
 
         let name = match parent {
             Some(parent) => {
-                let parent = self.label_get(parent)?.name;
+                let parent = self.app.gmail_label_get(&mut self.session, parent)?.name;
                 child_path(&parent, '/', name)
             }
             None => name.to_string(),
@@ -422,7 +430,7 @@ impl GmailClient {
             ..Default::default()
         };
 
-        let label = match self.label_create(&label) {
+        let label = match self.app.gmail_label_create(&mut self.session, &label) {
             Ok(created) => created,
             Err(err) if names_existing_label(&err) => {
                 return Err(existing_mailbox(&label.name, err));
@@ -441,9 +449,9 @@ impl GmailClient {
     pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
         validate_level(name, '/')?;
 
-        let current = self.label_get(mailbox)?.name;
+        let current = self.app.gmail_label_get(&mut self.session, mailbox)?.name;
         let renamed = renamed_path(&current, '/', name);
-        let labels = self.label_list()?.labels;
+        let labels = self.app.gmail_label_list(&mut self.session)?.labels;
 
         let mut renames = vec![(mailbox.to_string(), renamed.clone())];
         renames.extend(sublabel_renames(&labels, &current, &renamed));
@@ -454,7 +462,7 @@ impl GmailClient {
                 name,
                 ..Default::default()
             };
-            self.label_patch(&label)?;
+            self.app.gmail_label_patch(&mut self.session, &label)?;
         }
 
         self.forget_mailboxes();
@@ -464,14 +472,14 @@ impl GmailClient {
     /// Deletes the label `mailbox` (`labels.delete`), its messages staying
     /// under their other labels or in All Mail.
     pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<()> {
-        self.label_delete(mailbox)?;
+        self.app.gmail_label_delete(&mut self.session, mailbox)?;
         self.forget_mailboxes();
         Ok(())
     }
 
     /// Reads the auto-reply (`settings.getVacation`), its window in UTC.
     pub fn get_vacation(&mut self) -> Result<Vacation> {
-        let settings = self.vacation_get()?;
+        let settings = self.app.gmail_vacation_get(&mut self.session)?;
 
         Ok(Vacation {
             enabled: settings.enable_auto_reply,
@@ -486,7 +494,7 @@ impl GmailClient {
     /// Changes what `patch` names of the auto-reply and returns it; read
     /// first since `settings.updateVacation` replaces the whole settings.
     pub fn set_vacation(&mut self, patch: VacationPatch) -> Result<Vacation> {
-        let mut settings = self.vacation_get()?;
+        let mut settings = self.app.gmail_vacation_get(&mut self.session)?;
 
         if let Some(enabled) = patch.enabled {
             settings.enable_auto_reply = enabled;
@@ -509,7 +517,8 @@ impl GmailClient {
             settings.response_body_html = html;
         }
 
-        self.vacation_update(settings)?;
+        self.app
+            .gmail_vacation_update(&mut self.session, settings)?;
 
         self.get_vacation()
     }
@@ -522,7 +531,7 @@ impl GmailClient {
             raw: Some(encode_raw(raw)),
             ..Default::default()
         };
-        Ok(self.message_send(&message)?.id)
+        Ok(self.app.gmail_message_send(&mut self.session, &message)?.id)
     }
 
     /// Files the sent message `id` under the `mailbox` label with `flags`,
@@ -534,7 +543,8 @@ impl GmailClient {
         }
 
         if !add.is_empty() || !remove.is_empty() {
-            self.message_modify(id, &add, &remove)?;
+            self.app
+                .gmail_message_modify(&mut self.session, id, &add, &remove)?;
         }
 
         Ok(())
@@ -555,7 +565,10 @@ impl GmailClient {
                 ..Default::default()
             };
 
-            let messages = self.message_list(&params)?.messages;
+            let messages = self
+                .app
+                .gmail_message_list(&mut self.session, &params)?
+                .messages;
             if let Some(thread_id) = messages.into_iter().find_map(|m| m.thread_id) {
                 return Ok(Some(thread_id));
             }
@@ -641,8 +654,8 @@ fn is_unknown_id(err: &GmailApiError) -> bool {
 
 /// Whether Gmail refused a label creation as naming a label it holds:
 /// `409 Label name exists or conflicts`.
-fn names_existing_label(err: &GmailClientError) -> bool {
-    matches!(err, GmailClientError::Send(err) if err.api().is_some_and(|api| api.status == 409))
+fn names_existing_label(err: &GmailSendError) -> bool {
+    err.api().is_some_and(|api| api.status == 409)
 }
 
 /// Sends `requests` at most [`BATCH_SIZE`] to a batch, retrying a part as
@@ -1333,7 +1346,7 @@ mod script_tests {
         json!({"id": id, "labelIds": ["L"]})
     }
 
-    fn gmail(responses: Vec<Vec<u8>>) -> (GmailClient, Arc<Mutex<Vec<String>>>) {
+    fn gmail(responses: Vec<Vec<u8>>) -> (GmailClient<'static>, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
         (GmailClient::over(script), requests)
     }

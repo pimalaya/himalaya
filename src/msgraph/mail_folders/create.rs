@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::{client::MsgraphClient as _, rest::users::mail_folders::MsgraphMailFolder};
+use io_msgraph::v1::{client::MsgraphRun, rest::users::mail_folders::MsgraphMailFolder};
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
@@ -26,7 +26,10 @@ impl MsgraphMailFolderCreateCommand {
             display_name: self.name.clone(),
             ..Default::default()
         };
-        let folder = client.mail_folder_create(&folder)?.response;
+        let folder = client
+            .app
+            .msgraph_mail_folder_create(&mut client.session, &folder)?
+            .response;
 
         printer.out(IdReceipt {
             id: folder.id,

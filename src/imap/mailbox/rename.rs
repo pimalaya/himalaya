@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
+use io_imap::client::ImapRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
@@ -30,7 +30,8 @@ impl ImapMailboxRenameCommand {
         let to = name.clone().try_into()?;
 
         let result = client
-            .rename(from, to)
+            .app
+            .imap_mailbox_rename(&mut client.session, from, to)
             .map_err(Into::into)
             .map(|()| ImapMailboxOutput {
                 mailbox: name,

@@ -2,12 +2,14 @@
 //!
 //! The `imap list` command, RFC 3501 `LIST` and `LSUB`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::types::{core::QuotedChar, flag::FlagNameAttribute, mailbox::Mailbox};
+use io_imap::{
+    client::ImapRun,
+    types::{core::QuotedChar, flag::FlagNameAttribute, mailbox::Mailbox},
+};
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -48,9 +50,19 @@ impl ImapMailboxListCommand {
 
         let result = (|| -> Result<_> {
             let mailboxes = if self.all {
-                output_data("LIST", client.list(reference, pattern)?)
+                output_data(
+                    "LIST",
+                    client
+                        .app
+                        .imap_mailbox_list(&mut client.session, reference, pattern)?,
+                )
             } else {
-                output_data("LSUB", client.lsub(reference, pattern)?)
+                output_data(
+                    "LSUB",
+                    client
+                        .app
+                        .imap_mailbox_lsub(&mut client.session, reference, pattern)?,
+                )
             };
 
             Ok(ImapMailboxListOutput {

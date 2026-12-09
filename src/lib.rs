@@ -10,8 +10,8 @@
 //! ## Place in the stack
 //!
 //! The top of the Pimalaya stack: no protocol or storage logic of its own,
-//! a thin shell over the io-* libraries, every one but io-pimdir on io-free
-//! hosts of its own. The library exists for himalaya-tui alone,
+//! a thin shell over the io-* libraries, every one but io-pimdir run on
+//! one catalogue ([`app`]). The library exists for himalaya-tui alone,
 //! pinned by git revision: no semver promise beyond the CLI and `--json`.
 //!
 //! ## Backends and plumbing
@@ -20,10 +20,17 @@
 //! io-smtp and io-managesieve, the local ones io-maildir, io-mbox and
 //! io-pimdir.
 //!
-//! The CLI plumbing, TOML loading and host answers (`NetHost`, `FsHost`) come
-//! from pimalaya-cli, pimalaya-config and pimalaya-stream. Every backend
-//! sits behind its own cargo feature, so a build ships only the protocols
-//! it needs.
+//! The CLI plumbing and TOML loading come from pimalaya-cli and
+//! pimalaya-config, the modules of the catalogue from io-free-hosts. Every
+//! backend sits behind its own cargo feature, so a build ships only the
+//! protocols it needs.
+//!
+//! ## Catalogue
+//!
+//! [`app`] declares Himalaya's `App` with io-free's `app!`. A client owns
+//! one, built from the [`net`] settings of the backends it connects, which
+//! the [`session`] keeps; its secrets are resolved before ([`secret`]).
+//! Commands call the libraries' extension traits on it.
 //!
 //! ## Command families
 //!
@@ -55,9 +62,9 @@
 //! ## Protocol-specific commands
 //!
 //! Each protocol module builds its client via a `build_<proto>_client`
-//! helper and a `<Proto>Client` wrapper that derefs onto its host or io-*
-//! client (the HTTP APIs share the `http` host), ignoring `--backend`.
-//! Subcommands are clap structs the module's command enum dispatches to.
+//! helper, a `<Proto>Client` holding its `App` and the library's session,
+//! ignoring `--backend`. Subcommands are clap structs the module's command
+//! enum dispatches to.
 //!
 //! The imap command mirrors IMAP's flat command list, gmail and msgraph
 //! track their REST resource domains one-to-one, and the filesystem
@@ -97,6 +104,7 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+pub mod app;
 #[cfg(any(backend, feature = "smtp"))]
 pub mod base64;
 pub mod cli;
@@ -106,9 +114,7 @@ pub mod crlf;
 pub mod error;
 #[cfg(feature = "gmail")]
 pub mod gmail;
-#[cfg(any(feature = "gmail", feature = "jmap", feature = "msgraph"))]
-pub mod http;
-#[cfg(all(test, any(feature = "gmail", feature = "jmap", feature = "msgraph")))]
+#[cfg(test)]
 pub mod http_script;
 #[cfg(feature = "imap")]
 pub mod imap;
@@ -138,15 +144,6 @@ pub mod output;
 pub mod pim;
 #[cfg(feature = "pimdir")]
 pub mod pimdir;
-#[cfg(any(
-    feature = "imap",
-    feature = "smtp",
-    feature = "jmap",
-    feature = "gmail",
-    feature = "msgraph",
-    feature = "sieve"
-))]
-pub mod proxy;
 #[cfg(any(feature = "imap", feature = "smtp", feature = "sieve"))]
 pub mod raw;
 #[cfg(any(feature = "gmail", feature = "jmap", feature = "msgraph"))]
@@ -169,6 +166,15 @@ pub mod sasl;
     feature = "imap",
     feature = "smtp",
     feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph",
+    feature = "sieve"
+))]
+pub mod secret;
+#[cfg(any(
+    feature = "imap",
+    feature = "smtp",
+    feature = "jmap",
     feature = "sieve"
 ))]
 pub mod server;
@@ -177,13 +183,4 @@ pub mod session;
 pub mod sieve;
 #[cfg(feature = "smtp")]
 pub mod smtp;
-#[cfg(any(
-    feature = "imap",
-    feature = "smtp",
-    feature = "jmap",
-    feature = "gmail",
-    feature = "msgraph",
-    feature = "sieve"
-))]
-pub mod tls;
 pub mod unified;

@@ -15,6 +15,8 @@
 #![cfg_attr(not(backend), allow(unused_variables))]
 
 use std::collections::BTreeSet;
+#[cfg(not(app_backend))]
+use std::{convert::Infallible, marker::PhantomData};
 
 use anyhow::{Result, anyhow, bail};
 #[cfg(all(feature = "smtp", feature = "imap"))]
@@ -42,6 +44,7 @@ use crate::pimdir::client::PimdirClient;
 use crate::{
     account::context::Account,
     config::{AccountConfig, Config, sasl::SaslConfig},
+    session::NetViews,
     unified::{
         backend::Backend,
         capability::{Capability, Resolution},
@@ -55,7 +58,7 @@ use crate::{
     },
 };
 #[cfg(feature = "smtp")]
-use crate::{config::smtp::SmtpConfig, pim::PimHost};
+use crate::{app::App, config::smtp::SmtpConfig, pim::PimSend, smtp::client::smtp_view};
 
 /// What a send did with the copy it was asked to file.
 #[cfg_attr(not(any(feature = "gmail", feature = "pimdir")), allow(dead_code))]
@@ -71,10 +74,10 @@ pub enum SentCopy {
 }
 
 /// The client every unified subcommand runs over.
-pub struct EmailClient {
+pub struct EmailClient<'a> {
     /// The transports the account's verbs resolve to.
     resolution: Resolution,
-    storage: Option<BackendClient>,
+    storage: Option<BackendClient<'a>>,
     /// The SMTP transport, `None` when none is configured or `--backend`
     /// excludes it.
     ///
@@ -90,30 +93,36 @@ pub struct EmailClient {
 
 /// The active storage backend, one of the compiled-in per-protocol
 /// clients.
-enum BackendClient {
+enum BackendClient<'a> {
     #[cfg(feature = "imap")]
-    Imap(Box<ImapClient>),
+    Imap(Box<ImapClient<'a>>),
     #[cfg(feature = "jmap")]
-    Jmap(Box<JmapClient>),
+    Jmap(Box<JmapClient<'a>>),
     #[cfg(feature = "gmail")]
-    Gmail(Box<GmailClient>),
+    Gmail(Box<GmailClient<'a>>),
     #[cfg(feature = "msgraph")]
-    Msgraph(Box<MsgraphClient>),
+    Msgraph(Box<MsgraphClient<'a>>),
     #[cfg(feature = "maildir")]
-    Maildir(Box<MaildirClient>),
+    Maildir(Box<MaildirClient<'a>>),
     #[cfg(feature = "mbox")]
-    Mbox(Box<MboxClient>),
+    Mbox(Box<MboxClient<'a>>),
     #[cfg(feature = "pimdir")]
     Pimdir(Box<PimdirClient>),
+    /// No client runs on an `App` in this build: the lifetime of the
+    /// session's network settings has nothing to borrow.
+    #[cfg(not(app_backend))]
+    #[allow(dead_code)]
+    Unbuilt(Infallible, PhantomData<&'a ()>),
 }
 
-impl EmailClient {
+impl<'a> EmailClient<'a> {
     /// Opens the connections of the active account, bailing when nothing
     /// usable is configured.
     ///
     /// SMTP is kept as configuration, unconnected, so a read-only command
     /// opens no SMTP connection.
     pub fn new(
+        views: &'a NetViews,
         config: Config,
         name: &str,
         #[allow(unused_mut)] mut account_config: AccountConfig,
@@ -122,13 +131,21 @@ impl EmailClient {
         let resolution = Resolution::of(name, &account_config, backend);
         let logins = logins(&account_config);
         let mut resolver = SecretResolver::new();
-        let storage = open_storage(&mut account_config, resolution.storage, &mut resolver)?;
 
         #[cfg(feature = "smtp")]
         let smtp = match (backend.allows_smtp(), account_config.smtp.take()) {
             (true, Some(config)) => Some(Box::new(config)),
             _ => None,
         };
+
+        let storage = open_storage(
+            views,
+            &mut account_config,
+            resolution.storage,
+            #[cfg(feature = "smtp")]
+            smtp.as_deref(),
+            &mut resolver,
+        )?;
 
         #[cfg(feature = "smtp")]
         let has_transport = storage.is_some() || smtp.is_some();
@@ -181,7 +198,7 @@ impl EmailClient {
             BackendClient::Mbox(client) => client.list_mailboxes(with_counts),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.list_mailboxes(with_counts).map(Outcome::from),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -230,7 +247,7 @@ impl EmailClient {
             BackendClient::Pimdir(client) => client
                 .create_mailbox(name, parent)
                 .map(|_| (None, name.into())),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -287,7 +304,7 @@ impl EmailClient {
             BackendClient::Pimdir(client) => client
                 .rename_mailbox(mailbox, name)
                 .map(|_| (None, name.into())),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -314,7 +331,7 @@ impl EmailClient {
             BackendClient::Mbox(client) => client.delete_mailbox(&mailbox).map(|()| mailbox),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.delete_mailbox(&mailbox).map(|_| mailbox),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -361,7 +378,7 @@ impl EmailClient {
             BackendClient::Pimdir(client) => client
                 .list_envelopes_counted(mailbox, page, page_size, with_attachment)
                 .map(|(envelopes, total)| (Outcome::from(envelopes), total)),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -406,7 +423,7 @@ impl EmailClient {
             BackendClient::Msgraph(client) => client
                 .search_envelopes(mailbox, query, page, page_size, with_attachment)
                 .map(Outcome::from),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -440,7 +457,7 @@ impl EmailClient {
             BackendClient::Mbox(client) => client.store_flags(mailbox, ids, flags, op),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => Err(anyhow!("No storage backend is configured for this account")),
         }?;
 
@@ -474,7 +491,7 @@ impl EmailClient {
             BackendClient::Mbox(client) => client.get_message(mailbox, id, seen),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.get_message(mailbox, id, seen),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -521,7 +538,7 @@ impl EmailClient {
             BackendClient::Gmail(client) => client.add_message(mailbox, flags, raw).map(Some),
             #[cfg(feature = "msgraph")]
             BackendClient::Msgraph(_) => bail!("Microsoft Graph does not support adding messages"),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -547,7 +564,7 @@ impl EmailClient {
             BackendClient::Mbox(client) => client.copy_messages(from, to, ids),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.copy_messages(from, to, ids),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => Err(anyhow!("No storage backend is configured for this account")),
         }?;
 
@@ -575,7 +592,7 @@ impl EmailClient {
             BackendClient::Mbox(client) => client.move_messages(from, to, ids),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.move_messages(from, to, ids),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => Err(anyhow!("No storage backend is configured for this account")),
         }?;
 
@@ -615,7 +632,7 @@ impl EmailClient {
             BackendClient::Mbox(client) => Ok(client.role_mailbox_id(role)),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.role_mailbox_id(role),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
     }
@@ -669,7 +686,7 @@ impl EmailClient {
             BackendClient::Pimdir(client) => client
                 .delete_messages(mailbox, ids)
                 .map(|outcome| outcome.map(|n| (n, true))),
-            #[cfg(not(backend))]
+            #[cfg(not(app_backend))]
             _ => Err(anyhow!("No storage backend is configured for this account")),
         }?;
 
@@ -780,8 +797,10 @@ impl EmailClient {
                 return self.send_and_file_over_imap(config, mailbox, flags, raw);
             }
 
-            let mut host = PimHost::new(config, &mut self.resolver)?;
-            return host.send_message(raw).map(|()| SentCopy::Owed);
+            let view = smtp_view(&config, &mut self.resolver)?;
+            let mut app = App::open(&view);
+            let mut send = PimSend::new(&mut app, config, &self.resolver);
+            return send.send_message(raw).map(|()| SentCopy::Owed);
         }
 
         bail!(
@@ -790,7 +809,7 @@ impl EmailClient {
     }
 
     /// Sends `raw` through SMTP and adds its copy to `mailbox` on the
-    /// storage's IMAP session, the send running on its host.
+    /// storage's IMAP session, the send running on its App.
     ///
     /// [`Self::add_message`]'s checks come first, a failing one sending
     /// with no copy; a copy without UID is looked up by `Message-ID` (filed
@@ -812,21 +831,30 @@ impl EmailClient {
             .and_then(|()| self.resolve_mailbox_id(mailbox))
             .and_then(|id| parse_mailbox(&id).map(|_| id));
 
+        smtp_view(&smtp, &mut self.resolver)?;
+
         let Some(BackendClient::Imap(client)) = &mut self.storage else {
             bail!("Cannot file a sent copy without an IMAP session");
         };
 
+        let ImapClient {
+            app,
+            session,
+            transport,
+            ..
+        } = &mut **client;
+        let mut send = PimSend::new(app, smtp, &self.resolver);
+
         let target = match target {
             Ok(target) => target,
             Err(err) => {
-                PimHost::with_imap(smtp, &mut self.resolver, client)?.send_message(raw)?;
+                send.send_message(raw)?;
                 return Ok(SentCopy::Unfiled(err.context(context())));
             }
         };
 
         let flags = flags.iter().map(|f| flag_from(f).to_string()).collect();
-        let mut host = PimHost::with_imap(smtp, &mut self.resolver, client)?;
-        let sent = host.send_and_file(raw, target.clone(), flags)?;
+        let sent = send.send_and_file(session, transport, raw, target.clone(), flags)?;
 
         Ok(match sent {
             PimMailSendOutput::Filed(Some(uid)) => SentCopy::Filed(Some(uid)),
@@ -913,12 +941,12 @@ impl EmailClient {
     pub fn is_lost(&self) -> bool {
         match &self.storage {
             #[cfg(feature = "imap")]
-            Some(BackendClient::Imap(client)) => client.lost,
+            Some(BackendClient::Imap(client)) => client.session.is_lost(),
             _ => false,
         }
     }
 
-    fn storage_mut(&mut self) -> Result<&mut BackendClient> {
+    fn storage_mut(&mut self) -> Result<&mut BackendClient<'a>> {
         self.storage
             .as_mut()
             .ok_or_else(|| anyhow!("No storage backend is configured for this account"))
@@ -946,22 +974,24 @@ fn named(id: String) -> (Option<String>, String) {
     )),
     allow(unused_variables)
 )]
-fn open_storage(
+fn open_storage<'a>(
+    #[cfg_attr(not(app_backend), allow(unused_variables))] views: &'a NetViews,
     account_config: &mut AccountConfig,
     storage: Option<Backend>,
+    #[cfg(feature = "smtp")] smtp: Option<&SmtpConfig>,
     #[cfg_attr(not(feature = "imap"), allow(unused_variables))] resolver: &mut SecretResolver,
-) -> Result<Option<BackendClient>> {
+) -> Result<Option<BackendClient<'a>>> {
     let client = match storage {
         #[cfg(feature = "maildir")]
         Some(Backend::Maildir) => account_config
             .maildir
             .take()
-            .map(|config| BackendClient::Maildir(Box::new(MaildirClient::new(config)))),
+            .map(|config| BackendClient::Maildir(Box::new(MaildirClient::new(views, config)))),
         #[cfg(feature = "mbox")]
         Some(Backend::Mbox) => account_config
             .mbox
             .take()
-            .map(|config| BackendClient::Mbox(Box::new(MboxClient::new(config)))),
+            .map(|config| BackendClient::Mbox(Box::new(MboxClient::new(views, config)))),
         #[cfg(feature = "pimdir")]
         Some(Backend::Pimdir) => match account_config.pimdir.take() {
             Some(config) => Some(BackendClient::Pimdir(Box::new(PimdirClient::new(config)?))),
@@ -969,25 +999,38 @@ fn open_storage(
         },
         #[cfg(feature = "jmap")]
         Some(Backend::Jmap) => match account_config.jmap.take() {
-            Some(config) => Some(BackendClient::Jmap(Box::new(JmapClient::new(config)?))),
+            Some(config) => {
+                let client = JmapClient::new(views, config, &mut SecretResolver::new())?;
+                Some(BackendClient::Jmap(Box::new(client)))
+            }
             None => None,
         },
         #[cfg(feature = "gmail")]
         Some(Backend::Gmail) => match account_config.gmail.take() {
-            Some(config) => Some(BackendClient::Gmail(Box::new(GmailClient::new(config)?))),
+            Some(config) => {
+                let client = GmailClient::new(views, config, &mut SecretResolver::new())?;
+                Some(BackendClient::Gmail(Box::new(client)))
+            }
             None => None,
         },
         #[cfg(feature = "msgraph")]
         Some(Backend::Msgraph) => match account_config.msgraph.take() {
-            Some(config) => Some(BackendClient::Msgraph(Box::new(MsgraphClient::new(
-                config,
-            )?))),
+            Some(config) => {
+                let client = MsgraphClient::new(views, config, &mut SecretResolver::new())?;
+                Some(BackendClient::Msgraph(Box::new(client)))
+            }
             None => None,
         },
         #[cfg(feature = "imap")]
         Some(Backend::Imap) => match account_config.imap.take() {
+            #[cfg(feature = "smtp")]
+            Some(config) => Some(BackendClient::Imap(Box::new(match smtp {
+                Some(smtp) => ImapClient::with_smtp(views, config, smtp, resolver)?,
+                None => ImapClient::new(views, config, resolver)?,
+            }))),
+            #[cfg(not(feature = "smtp"))]
             Some(config) => Some(BackendClient::Imap(Box::new(ImapClient::new(
-                config, resolver,
+                views, config, resolver,
             )?))),
             None => None,
         },
@@ -1068,7 +1111,7 @@ mod tests {
         thread,
     };
 
-    use io_imap::client::ImapClientError;
+    use io_imap::client::error::ImapClientError;
 
     use super::*;
 
@@ -1126,8 +1169,14 @@ mod tests {
         ))
         .unwrap();
 
-        let (_, mut client) =
-            EmailClient::new(Config::default(), "alice", account_config, Backend::Auto).unwrap();
+        let (_, mut client) = EmailClient::new(
+            Box::leak(Box::default()),
+            Config::default(),
+            "alice",
+            account_config,
+            Backend::Auto,
+        )
+        .unwrap();
 
         let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
         assert!(client.send_message(None, &[], &raw, false).is_err());
@@ -1157,9 +1206,14 @@ mod tests {
             ))
             .unwrap();
 
-            let (_, mut client) =
-                EmailClient::new(Config::default(), "alice", account_config, Backend::Auto)
-                    .unwrap();
+            let (_, mut client) = EmailClient::new(
+                Box::leak(Box::default()),
+                Config::default(),
+                "alice",
+                account_config,
+                Backend::Auto,
+            )
+            .unwrap();
 
             let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
             let Err(err) = client.send_message(None, &[], &raw, false) else {
@@ -1245,8 +1299,14 @@ mod tests {
         ))
         .unwrap();
 
-        let (_, mut client) =
-            EmailClient::new(Config::default(), "alice", account_config, Backend::Auto).unwrap();
+        let (_, mut client) = EmailClient::new(
+            Box::leak(Box::default()),
+            Config::default(),
+            "alice",
+            account_config,
+            Backend::Auto,
+        )
+        .unwrap();
 
         let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
         let sent = client

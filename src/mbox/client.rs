@@ -1,25 +1,28 @@
 //! # mbox client
 //!
-//! The wrapper around Himalaya's mbox host every mbox-specific subcommand
-//! receives, plus the index sync both the subcommands and the unified
-//! adapter go through.
+//! The client every mbox-specific subcommand receives: Himalaya's
+//! [`App`], whose filesystem module is io-mbox's lock host, and the
+//! [`MboxSession`] of the configured store its commands run with, plus the
+//! index sync both the subcommands and the unified adapter go through.
 //!
 //! The dispatch layer builds it up front and hands it down, the merged
 //! [`Account`] riding along as a sibling argument.
 
 use std::{
+    env,
     fs::{self, File},
     io::{self, Read},
-    ops::{Deref, DerefMut},
     path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Result, anyhow, bail};
+use io_free_hosts::net::view::NetView;
 use io_mbox::{
-    client::{IO, MboxClientError},
+    client::{MboxRun, MboxSession, error::MboxClientError},
     format::MboxFormat,
     from_line::MboxFromLine,
-    index::sync::{MboxIndexSyncOptions, MboxIndexSyncOutcome, mbox_index_sync},
+    index::sync::{MboxIndexSyncOptions, MboxIndexSyncOutcome},
     lock::MboxLockOptions,
     path::{MboxFsPath, MboxPath},
     store::{INBOX, SBD},
@@ -28,16 +31,18 @@ use pimalaya_cli::error::CodedError;
 
 use crate::{
     account::context::Account,
+    app::App,
     config::{
         AccountConfig, Config,
         mbox::{MboxConfig, MboxFormatConfig},
     },
     error::{ErrorCode, mailbox_not_found},
-    mbox::{
-        cache::MboxCache,
-        host::{HEAD_LEN, MboxHost},
-    },
+    mbox::cache::MboxCache,
+    session::NetViews,
 };
+
+/// How many bytes of a file tell whether it opens an mbox.
+const HEAD_LEN: usize = 1024;
 
 impl From<MboxFormatConfig> for MboxFormat {
     fn from(format: MboxFormatConfig) -> Self {
@@ -51,32 +56,45 @@ impl From<MboxFormatConfig> for MboxFormat {
 }
 
 /// An mbox client rooted at the configured directory.
-pub struct MboxClient {
-    host: MboxHost,
+pub struct MboxClient<'a> {
+    /// The catalogue the commands run on.
+    pub app: App<'a>,
+    /// The store and the options of its operations.
+    pub session: MboxSession,
     /// Where the per-file caches live, `None` when the platform has no
     /// cache directory.
     pub cache_dir: Option<PathBuf>,
 }
 
-impl MboxClient {
+impl<'a> MboxClient<'a> {
     /// Builds a client rooted at the configured directory, with the
-    /// configured spool, format and locks.
-    pub fn new(config: MboxConfig) -> Self {
-        let mut host = MboxHost::new(config.root.as_path());
-        host.store.inbox = config.inbox.as_deref().map(Into::into);
-        host.store.thunderbird = config.thunderbird;
-        host.format = config.format.into();
-        host.scanner.content_length = host.format.has_content_length();
-        host.lock = MboxLockOptions {
+    /// configured spool, format and locks, its catalogue kept in `views`.
+    ///
+    /// A rewrite's temporary file goes beside the mbox, or in the system's
+    /// directory where that cannot be written to: without the fallback a
+    /// spool the user cannot write beside could not be rewritten at all.
+    pub fn new(views: &'a NetViews, config: MboxConfig) -> Self {
+        let mut session = MboxSession::new(config.root.as_path());
+        session.store.inbox = config.inbox.as_deref().map(Into::into);
+        session.store.thunderbird = config.thunderbird;
+        session.format = config.format.into();
+        session.scanner.content_length = session.format.has_content_length();
+        session.lock = MboxLockOptions {
             skip_dotlock: !config.lock.dotlock,
             skip_fcntl: !config.lock.fcntl,
             timeout_secs: config.lock.timeout,
             stale_secs: None,
         };
+        session.temp_fallback_dir = Some(MboxFsPath::from(env::temp_dir()));
 
+        let app = App::open(views.keep(NetView::default()));
         let cache_dir = dirs::cache_dir().map(|dir| dir.join("himalaya").join("mbox"));
 
-        Self { host, cache_dir }
+        Self {
+            app,
+            session,
+            cache_dir,
+        }
     }
 
     /// Resolves a mailbox argument to its file.
@@ -97,7 +115,7 @@ impl MboxClient {
 
         let resolved = self.resolve_name(mailbox)?;
         if mailbox.eq_ignore_ascii_case(INBOX) {
-            match &self.store.inbox {
+            match &self.session.store.inbox {
                 Some(spool) if Path::new(spool.as_str()).is_dir() => {
                     bail!("Mbox spool `{spool}` is a directory: set `mbox.inbox` to the spool file")
                 }
@@ -116,7 +134,7 @@ impl MboxClient {
     /// Resolves a name through the store, which refuses one that is empty
     /// or holds a NUL, a `.` or `..` level, or a `.lock` or `.msf` one.
     pub fn resolve_name(&self, name: &str) -> Result<MboxFsPath> {
-        let path = self.store.resolve(&MboxPath::from(name));
+        let path = self.session.store.resolve(&MboxPath::from(name));
         path.ok_or_else(|| MboxClientError::InvalidName(name.to_string()).into())
     }
 
@@ -155,20 +173,10 @@ impl MboxClient {
         Ok(path)
     }
 
-    /// Runs an io-mbox coroutine like [`MboxHost::pump`], its failure
-    /// coded.
-    pub fn exec<F, T, E>(&self, coroutine: F) -> Result<T>
-    where
-        F: Future<Output = std::result::Result<T, E>>,
-        MboxClientError: From<E>,
-    {
-        self.pump(coroutine).map_err(mbox_error)
-    }
-
     /// Fails when the root is no directory, so a mistyped `mbox.root` does
     /// not list as an empty store.
     pub fn check_root(&self) -> Result<()> {
-        let root = self.store.root.as_str();
+        let root = self.session.store.root.as_str();
         if !Path::new(root).is_dir() {
             bail!("Mbox root `{root}` does not exist or is not a directory");
         }
@@ -179,15 +187,16 @@ impl MboxClient {
     /// date, saving it back when the sync changed anything.
     ///
     /// `rebuild` ignores the cached index, for a read that found it stale.
-    pub fn sync(&self, path: &MboxFsPath, rebuild: bool) -> Result<MboxCache> {
+    pub fn sync(&mut self, path: &MboxFsPath, rebuild: bool) -> Result<MboxCache> {
         let mut cache = MboxCache::load(self.cache_dir.as_deref(), path);
         let index = if rebuild { None } else { cache.index.take() };
 
         let opts = MboxIndexSyncOptions {
-            scanner: self.scanner.clone(),
-            chunk_size: self.chunk_size,
+            scanner: self.session.scanner.clone(),
+            chunk_size: self.session.chunk_size,
         };
-        let output = self.exec(mbox_index_sync(IO, path, index, &opts))?;
+        let output = self.app.mbox_index_sync(path, index, &opts);
+        let output = output.map_err(mbox_error)?;
         cache.index = Some(output.index);
 
         if output.outcome != MboxIndexSyncOutcome::Reused {
@@ -198,29 +207,16 @@ impl MboxClient {
     }
 }
 
-impl Deref for MboxClient {
-    type Target = MboxHost;
-
-    fn deref(&self) -> &Self::Target {
-        &self.host
-    }
-}
-
-impl DerefMut for MboxClient {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.host
-    }
-}
-
 /// Opens the mbox client of an already-resolved account, returning it
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[mbox]` block.
-pub fn build_mbox_client(
+pub fn build_mbox_client<'a>(
+    views: &'a NetViews,
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, MboxClient)> {
+) -> Result<(Account, MboxClient<'a>)> {
     let mbox_config = account_config
         .mbox
         .take()
@@ -229,7 +225,13 @@ pub fn build_mbox_client(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    Ok((account, MboxClient::new(mbox_config)))
+    Ok((account, MboxClient::new(views, mbox_config)))
+}
+
+/// The wall clock a write takes, the time since the Unix epoch.
+pub fn now() -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default()
 }
 
 /// An io-mbox failure, `store-busy` when a lock or a rewrite of another
@@ -326,18 +328,20 @@ mod tests {
 
     #[test]
     fn the_config_reaches_io_mbox() {
-        let client = MboxClient::new(config());
+        let views = NetViews::default();
+        let client = MboxClient::new(&views, config());
 
-        assert_eq!(client.format, MboxFormat::MboxCl2);
-        assert!(client.scanner.content_length);
-        assert!(client.store.thunderbird);
-        assert!(client.lock.skip_dotlock && !client.lock.skip_fcntl);
-        assert_eq!(client.lock.timeout_secs, Some(3));
+        assert_eq!(client.session.format, MboxFormat::MboxCl2);
+        assert!(client.session.scanner.content_length);
+        assert!(client.session.store.thunderbird);
+        assert!(client.session.lock.skip_dotlock && !client.session.lock.skip_fcntl);
+        assert_eq!(client.session.lock.timeout_secs, Some(3));
     }
 
     #[test]
     fn mailboxes_resolve_by_name_or_path() {
-        let client = MboxClient::new(config());
+        let views = NetViews::default();
+        let client = MboxClient::new(&views, config());
 
         assert_eq!(
             client.resolve_mbox("inbox").unwrap().as_str(),
@@ -356,11 +360,15 @@ mod tests {
     #[test]
     fn inbox_without_a_spool_names_the_key() {
         let root = tempfile::tempdir().unwrap();
-        let client = MboxClient::new(MboxConfig {
-            root: root.path().to_path_buf(),
-            inbox: None,
-            ..config()
-        });
+        let views = NetViews::default();
+        let client = MboxClient::new(
+            &views,
+            MboxConfig {
+                root: root.path().to_path_buf(),
+                inbox: None,
+                ..config()
+            },
+        );
 
         let err = client.resolve_mbox("INBOX").unwrap_err().to_string();
         assert!(err.contains("`mbox.inbox`"), "{err}");
@@ -373,11 +381,15 @@ mod tests {
     #[test]
     fn a_spool_directory_names_the_key() {
         let root = tempfile::tempdir().unwrap();
-        let client = MboxClient::new(MboxConfig {
-            root: root.path().to_path_buf(),
-            inbox: Some(root.path().to_path_buf()),
-            ..config()
-        });
+        let views = NetViews::default();
+        let client = MboxClient::new(
+            &views,
+            MboxConfig {
+                root: root.path().to_path_buf(),
+                inbox: Some(root.path().to_path_buf()),
+                ..config()
+            },
+        );
 
         let err = client.resolve_mbox("INBOX").unwrap_err().to_string();
         assert!(err.contains("is a directory"), "{err}");

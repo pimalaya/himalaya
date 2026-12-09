@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use clap::Parser;
 use io_jmap::{
-    client::JmapClient as _,
+    client::JmapRun,
     rfc8621::mailbox::set::{JmapMailboxSetArgs, JmapMailboxUpdate},
 };
 use pimalaya_cli::printer::Printer;
@@ -78,7 +78,7 @@ impl JmapMailboxUpdateCommand {
             ..Default::default()
         };
 
-        let output = client.mailbox_set(args)?;
+        let output = client.app.jmap_mailbox_set(&mut client.state, args)?;
 
         if let Some(err) = output.not_updated.get(&self.id) {
             let mut msg = format!("Update JMAP mailbox `{}` error", self.id);

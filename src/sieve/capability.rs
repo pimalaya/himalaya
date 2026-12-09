@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -26,7 +26,8 @@ impl SieveCapabilityListCommand {
         client: &mut SieveClient,
     ) -> Result<()> {
         let capabilities = client
-            .capability()?
+            .app
+            .managesieve_capability_get(&mut client.session)?
             .capabilities
             .into_iter()
             .map(|capability| SieveCapability {

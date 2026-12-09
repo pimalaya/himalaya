@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::client::MsgraphClient as _;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
@@ -26,7 +26,8 @@ impl MsgraphMailFolderCopyCommand {
     /// Copies the folder into the destination one.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
         let folder = client
-            .mail_folder_copy(&self.id, &self.destination)?
+            .app
+            .msgraph_mail_folder_copy(&mut client.session, &self.id, &self.destination)?
             .response;
 
         printer.out(IdReceipt {

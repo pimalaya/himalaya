@@ -5,7 +5,7 @@
 use anyhow::Result;
 use clap::Parser;
 use io_gmail::v1::{
-    client::GmailClient as _,
+    client::GmailRun,
     rest::messages::{GmailMessage, encode_raw, import::GmailMessageImportParams},
 };
 use pimalaya_cli::printer::Printer;
@@ -34,7 +34,9 @@ impl GmailMessageImportCommand {
         };
 
         let params = GmailMessageImportParams::default();
-        let message = client.message_import(&message, params)?;
+        let message = client
+            .app
+            .gmail_message_import(&mut client.session, &message, params)?;
 
         printer.out(IdReceipt {
             id: message.id,

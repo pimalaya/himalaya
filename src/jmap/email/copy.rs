@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use clap::Parser;
-use io_jmap::{client::JmapClient as _, rfc8621::email::copy::JmapEmailCopyArgs};
+use io_jmap::{client::JmapRun, rfc8621::email::copy::JmapEmailCopyArgs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -50,7 +50,10 @@ impl JmapEmailCopyCommand {
             })
             .collect();
 
-        let output = client.email_copy(self.from_account.clone(), emails)?;
+        let output =
+            client
+                .app
+                .jmap_email_copy(&mut client.state, self.from_account.clone(), emails)?;
 
         let ids = output
             .created

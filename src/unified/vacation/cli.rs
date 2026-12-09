@@ -47,7 +47,7 @@ impl VacationCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: VacationClient<'_>,
+        client: VacationClient<'_, '_>,
     ) -> Result<()> {
         match self {
             Self::Get(cmd) => cmd.execute(printer, account, client),
@@ -57,17 +57,17 @@ impl VacationCommand {
 }
 
 /// The client of the backend the auto-reply resolved to.
-pub enum VacationClient<'a> {
+pub enum VacationClient<'a, 'c> {
     #[cfg(feature = "jmap")]
-    Jmap(&'a mut JmapClient),
+    Jmap(&'a mut JmapClient<'c>),
     #[cfg(feature = "gmail")]
-    Gmail(&'a mut GmailClient),
-    /// Holds the lifetime in a build with neither backend.
+    Gmail(&'a mut GmailClient<'c>),
+    /// Holds the lifetimes in a build with neither backend.
     #[cfg(not(any(feature = "jmap", feature = "gmail")))]
-    None(std::marker::PhantomData<&'a ()>),
+    None(std::marker::PhantomData<(&'a (), &'c ())>),
 }
 
-impl VacationClient<'_> {
+impl VacationClient<'_, '_> {
     /// Reads the auto-reply.
     pub fn get(self) -> Result<Vacation> {
         match self {

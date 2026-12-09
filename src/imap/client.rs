@@ -1,51 +1,134 @@
 //! # IMAP client
 //!
-//! The wrapper around the IMAP session every IMAP-specific
-//! subcommand receives.
+//! The IMAP session every IMAP-specific subcommand receives: the
+//! [`App`] it runs on, io-imap's [`ImapSession`] handle into it, and what
+//! the open reported.
 //!
-//! The dispatch layer opens the session up front and hands the ready
-//! wrapper down, the merged [`Account`] riding along as a sibling
-//! argument.
-
-use std::ops::{Deref, DerefMut};
+//! The dispatch layer opens the session up front and hands it down, the
+//! merged [`Account`] riding along. Once a command loses the connection,
+//! io-imap refuses every later one, so the late data of a failed command
+//! never lands in the next one's result.
 
 use anyhow::{Result, anyhow};
+use io_free::{buffer::ReadBuffers, net::connect::NetProfile};
+use io_free_hosts::net::view::NetView;
 use io_imap::{
-    client::{ImapClientError, default_port},
+    client::{ImapRun, ImapSession, error::ImapClientError},
     has_imap_capability,
-    session::ImapSessionOpenOptions,
+    send::IMAP_MAX_MESSAGE_LEN,
+    session::{ImapSessionOpenOptions, ImapSessionTransport, default_port},
     types::{
         extensions::thread::ThreadingAlgorithm,
         response::{Capability, Code},
     },
 };
 use io_sasl::mechanism::Sasl;
-use pimalaya_config::secret::SecretResolver;
+#[cfg(feature = "smtp")]
+use log::debug;
+use pimalaya_config::secret::{Secret, SecretResolver};
 use url::Url;
 
+#[cfg(feature = "smtp")]
+use crate::config::smtp::SmtpConfig;
 use crate::{
     account::context::Account,
-    config::{AccountConfig, Config, imap::ImapConfig, proxy::ProxyConfig},
+    app::App,
+    config::{AccountConfig, Config, imap::ImapConfig},
     error::ErrorCode,
-    imap::{host::ImapHost, id::resolve_auto_id_params},
+    imap::id::resolve_auto_id_params,
+    net::{self, NetBackend},
+    secret,
     server::parse_server,
+    session::NetViews,
 };
 
+/// The size each read buffer starts at, in octets.
+const READ_BUFFER_SIZE: usize = 16 * 1024;
+
+/// The size a read buffer may grow to, in octets: a response may reach
+/// io-imap's bound with bytes of the next one behind it.
+const READ_BUFFER_LIMIT: usize = 2 * IMAP_MAX_MESSAGE_LEN;
+
 /// A live IMAP session, its capabilities and the sort fallback policy.
-pub struct ImapClient {
-    inner: ImapHost,
+pub struct ImapClient<'a> {
+    /// The catalogue the session runs on.
+    pub app: App<'a>,
+    /// The session, a handle into the catalogue's net module.
+    pub session: ImapSession,
+    /// How the session connected, which a send filing its copy reopens
+    /// nothing with.
+    #[cfg(feature = "smtp")]
+    pub transport: ImapSessionTransport,
     capabilities: Vec<Capability<'static>>,
     sort_fallback: Option<bool>,
 }
 
-impl ImapClient {
-    /// Opens the connection and authenticates, caching the capabilities
-    /// the handshake reported.
+impl<'a> ImapClient<'a> {
+    /// Resolves the credentials of `config` into `secrets`, then opens the
+    /// session with the settings of the `imap` block alone.
+    pub fn new(
+        views: &'a NetViews,
+        config: ImapConfig,
+        secrets: &mut SecretResolver,
+    ) -> Result<Self> {
+        secret::resolve(secrets, imap_secrets(&config)?)?;
+        let backend = NetBackend {
+            profile: NetProfile::default(),
+            tls: &config.tls,
+            proxy: config.proxy.as_ref(),
+        };
+        let view = views.keep(net::view([backend], secrets)?);
+        Self::open(view, config, secrets)
+    }
+
+    /// Opens the session as [`Self::new`] does, its catalogue also holding
+    /// the [`net::SMTP`] profile of `smtp` for a send filing its copy here.
     ///
-    /// A `unix://` sirup socket greets with PREAUTH, so it negotiates no SASL.
-    pub fn new(config: ImapConfig, resolver: &mut SecretResolver) -> Result<Self> {
+    /// SMTP settings that cannot be projected leave the profile out: the
+    /// send projects them again and fails with their error, the reading
+    /// commands never meeting it.
+    #[cfg(feature = "smtp")]
+    pub fn with_smtp(
+        views: &'a NetViews,
+        config: ImapConfig,
+        smtp: &SmtpConfig,
+        secrets: &mut SecretResolver,
+    ) -> Result<Self> {
+        secret::resolve(secrets, imap_secrets(&config)?)?;
+
+        let imap = NetBackend {
+            profile: NetProfile::default(),
+            tls: &config.tls,
+            proxy: config.proxy.as_ref(),
+        };
+        let smtp = NetBackend {
+            profile: net::SMTP,
+            tls: &smtp.tls,
+            proxy: smtp.proxy.as_ref(),
+        };
+        let password = smtp.proxy.and_then(|proxy| proxy.password.as_ref());
+        let both =
+            secret::resolve(secrets, password).and_then(|()| net::view([imap, smtp], secrets));
+
+        let view = match both {
+            Ok(view) => view,
+            Err(err) => {
+                debug!("leave SMTP out of the IMAP session's catalogue: {err:#}");
+                net::view([imap], secrets)?
+            }
+        };
+
+        Self::open(views.keep(view), config, secrets)
+    }
+
+    /// Opens the connection with the default profile of `view`, logging in
+    /// with the credentials `secrets` resolved.
+    ///
+    /// A `unix://` sirup socket greets with PREAUTH, so it negotiates no
+    /// SASL. The session offers the block's ALPN protocols, none when the
+    /// list is empty.
+    pub fn open(view: &'a NetView, config: ImapConfig, secrets: &SecretResolver) -> Result<Self> {
         let sort_fallback = config.sort.fallback;
-        let tls = config.tls.into_tls(config.alpn)?;
         let auto_id = resolve_auto_id_params(&config.id)?;
         let server = parse_imap_server(&config.server)?;
         let sasl: Option<Sasl> = match config.sasl {
@@ -55,20 +138,28 @@ impl ImapClient {
                     .host_str()
                     .ok_or_else(|| anyhow!("Cannot derive host from IMAP server `{server}`"))?;
                 let port = server.port().unwrap_or(default_port(server.scheme()));
-                Some(cfg.try_into_sasl(host, port, resolver)?)
+                Some(cfg.try_into_sasl(host, port, secrets)?)
             }
             None => None,
         };
-        let proxy = ProxyConfig::resolve(config.proxy, resolver)?;
-        let session = ImapSessionOpenOptions {
+        let opts = ImapSessionOpenOptions {
             starttls: config.starttls,
             auto_id,
             sasl_ir: config.sasl_ir,
+            alpn: config.alpn,
             ..Default::default()
         };
-        let (inner, capabilities) = ImapHost::connect(&server, tls, proxy, sasl, session)?;
+        let transport = ImapSessionTransport::from_url(&server)?;
+
+        let mut app = App::open(view);
+        app.buffers = ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT);
+        let (session, capabilities) = app.imap_session_open(&transport, sasl, opts)?;
+
         Ok(Self {
-            inner,
+            app,
+            session,
+            #[cfg(feature = "smtp")]
+            transport,
             capabilities,
             sort_fallback,
         })
@@ -131,29 +222,32 @@ pub fn parse_imap_server(server: &str) -> Result<Url> {
     parse_server(server, "imaps", &["imap", "imaps", "unix"])
 }
 
-impl Deref for ImapClient {
-    type Target = ImapHost;
+/// The secrets the session of `config` authenticates with and its proxy
+/// connects through, a `unix://` socket authenticating with none.
+fn imap_secrets(config: &ImapConfig) -> Result<Vec<&Secret>> {
+    let server = parse_imap_server(&config.server)?;
+    let sasl = match server.scheme() {
+        "unix" => None,
+        _ => config.sasl.as_ref().and_then(|sasl| sasl.secret()),
+    };
+    let proxy = config
+        .proxy
+        .as_ref()
+        .and_then(|proxy| proxy.password.as_ref());
 
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for ImapClient {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
+    Ok(sasl.into_iter().chain(proxy).collect())
 }
 
 /// Opens the IMAP session of an already-resolved account, returning it
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[imap]` block.
-pub fn build_imap_client(
+pub fn build_imap_client<'a>(
+    views: &'a NetViews,
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, ImapClient)> {
+) -> Result<(Account, ImapClient<'a>)> {
     let imap_config = account_config
         .imap
         .take()
@@ -162,7 +256,7 @@ pub fn build_imap_client(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = ImapClient::new(imap_config, &mut SecretResolver::new())?;
+    let client = ImapClient::new(views, imap_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 
@@ -185,16 +279,32 @@ pub(crate) fn refusal_code(cause: &(dyn std::error::Error + 'static)) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Error;
-    use io_imap::{
-        client::ImapClientError,
-        send::{ImapCommandError, ImapCommandFailure, ImapStatusError},
-        types::response::{Capability, Code, CodeOther, StatusKind},
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::Duration,
     };
 
+    use anyhow::Error;
+    use io_free::net::{NetError, connect::NetProfile};
+    use io_imap::{
+        client::{ImapRun, error::ImapClientError},
+        rfc3501::append::ImapMessageAppendOptions,
+        send::{ImapCommandError, ImapCommandFailure, ImapSendError, ImapStatusError},
+        types::{
+            mailbox::Mailbox,
+            response::{Capability, Code, CodeOther, StatusKind},
+        },
+    };
+    use pimalaya_config::secret::SecretResolver;
+
     use crate::{
+        config::imap::ImapConfig,
         error::{self, ErrorCode},
-        imap::client::default_sort_fallback,
+        imap::client::{ImapClient, default_sort_fallback},
+        net::{self, NetBackend},
     };
 
     /// The NO `command` was refused with, under `code`.
@@ -250,5 +360,182 @@ mod tests {
 
         assert!(!default_sort_fallback(&fastmail));
         assert!(default_sort_fallback(&bare));
+    }
+
+    /// The read timeout the deadline tests give the catalogue.
+    const DEADLINE: Duration = Duration::from_millis(200);
+
+    /// Connects to `server` without authenticating, every read, connect,
+    /// handshake and write waiting [`DEADLINE`] at most.
+    fn connect(server: &str) -> anyhow::Result<ImapClient<'static>> {
+        let config: ImapConfig = toml::from_str(&format!("server = \"{server}\"")).unwrap();
+        let secrets = SecretResolver::new();
+        let backend = NetBackend {
+            profile: NetProfile::default(),
+            tls: &config.tls,
+            proxy: None,
+        };
+        let view = net::view_with([backend], &secrets, DEADLINE).unwrap();
+        let view = Box::leak(Box::new(view));
+        ImapClient::open(view, config, &secrets)
+    }
+
+    /// Whether `err` or one of its sources is a deadline passed.
+    fn timed_out(err: &anyhow::Error) -> bool {
+        err.chain()
+            .any(|err| matches!(err.downcast_ref(), Some(NetError::TimedOut)))
+    }
+
+    /// A server accepting the connection and never answering the
+    /// ClientHello fails the connect once the read timeout passed.
+    #[test]
+    fn a_silent_tls_peer_fails_the_connect_at_the_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_secs(30));
+        });
+
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let server = format!("imaps://127.0.0.1:{port}");
+            let _ = tx.send(connect(&server).map(|_| ()));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
+        let err = err.unwrap_err();
+
+        assert!(timed_out(&err), "{err:?}");
+    }
+
+    /// A server accepting the connection and never greeting fails the
+    /// greeting's read once the read timeout passed.
+    #[test]
+    fn a_silent_peer_fails_the_read_at_the_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_secs(30));
+        });
+
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let server = format!("imap://127.0.0.1:{port}");
+            let _ = tx.send(connect(&server).map(|_| ()));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("greeting still read 10 s after a 200 ms deadline");
+        let err = err.unwrap_err();
+
+        assert!(timed_out(&err), "{err:?}");
+    }
+
+    /// A server that stops reading fails a large APPEND once the read
+    /// timeout passed.
+    #[test]
+    fn a_peer_not_reading_fails_a_write_at_the_read_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n")
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream).read_line(&mut line).unwrap();
+            stream.write_all(b"+ go\r\n").unwrap();
+            thread::sleep(Duration::from_secs(30));
+        });
+
+        let mut client = connect(&format!("imap://127.0.0.1:{port}")).unwrap();
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let mailbox = Mailbox::try_from("INBOX").unwrap();
+            let message = vec![b'x'; 64 << 20];
+            let opts = ImapMessageAppendOptions::default();
+            let ImapClient { app, session, .. } = &mut client;
+            let appended = app.imap_message_append(session, mailbox, &message, opts);
+            let _ = tx.send(appended.map(|_| ()));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let err = res.expect("APPEND still writing 10 s after a 200 ms deadline");
+        let err = err.unwrap_err();
+
+        assert!(
+            matches!(
+                err,
+                ImapClientError::Command(ImapCommandError {
+                    command: "APPEND",
+                    failure: ImapCommandFailure::Send(ImapSendError::Net(NetError::TimedOut)),
+                })
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A command failing mid-response loses the connection: the next one
+    /// is refused unwritten, so the late response cannot answer it.
+    #[test]
+    fn a_command_after_a_lost_connection_is_refused_unwritten() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (late, send_late) = mpsc::channel::<()>();
+        let (done, rest) = mpsc::channel();
+
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n")
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let tag = line.split(' ').next().unwrap().to_owned();
+
+            let _ = send_late.recv();
+            let reply = format!("* LIST () \"/\" Ghost\r\n{tag} OK done\r\n");
+            stream.write_all(reply.as_bytes()).unwrap();
+
+            let mut bytes = Vec::new();
+            let _ = reader.read_to_end(&mut bytes);
+            let _ = done.send(bytes);
+        });
+
+        let mut client = connect(&format!("imap://127.0.0.1:{port}")).unwrap();
+        let (tx, rx) = mpsc::channel();
+
+        thread::spawn(move || {
+            let noop = client.app.imap_noop(&mut client.session).map(|_| ());
+            let _ = tx.send((noop, client));
+        });
+
+        let res = rx.recv_timeout(Duration::from_secs(10));
+        let (noop, mut client) = res.expect("NOOP still read 10 s after a 200 ms deadline");
+        let err = noop.unwrap_err();
+        assert!(err.is_connection_lost(), "{err:?}");
+
+        late.send(()).unwrap();
+        thread::sleep(Duration::from_millis(100));
+
+        let again = client.app.imap_noop(&mut client.session).map(|_| ());
+        assert!(
+            matches!(again, Err(ImapClientError::ConnectionLost)),
+            "{again:?}"
+        );
+
+        drop(client);
+        let rest = rest.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
     }
 }

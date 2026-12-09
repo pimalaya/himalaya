@@ -2,10 +2,11 @@
 //!
 //! The `jmap` block of an account.
 
-use pimalaya_config::{secret::Secret, toml::shell_expanded_string};
+use pimalaya_config::{
+    net::{ProxyConfig, TlsConfig},
+    secret::Secret,
+};
 use serde::Deserialize;
-
-use crate::config::{proxy::ProxyConfig, tls::TlsConfig};
 
 /// JMAP configuration.
 #[derive(Clone, Debug, Deserialize)]
@@ -62,7 +63,7 @@ pub enum JmapAuthConfig {
     /// HTTP Basic authentication.
     Basic {
         /// The account to authenticate as.
-        #[serde(deserialize_with = "shell_expanded_string")]
+        #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
         username: String,
         /// Its password.
         password: Secret,

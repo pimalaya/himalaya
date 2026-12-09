@@ -4,7 +4,7 @@
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_maildir::client::MaildirClient as _;
+use io_maildir::client::MaildirRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -37,7 +37,7 @@ impl MaildirMailboxDeleteCommand {
         }
 
         let name = client.relative_name(&maildir);
-        client.maildir_delete(&name)?;
+        client.app.maildir_delete(&client.session, &name)?;
 
         printer.out(IdReceipt {
             id: maildir.path().to_string(),

@@ -229,12 +229,12 @@ fn run_shared<P: Printer>(
         require(client.resolution())?;
     }
 
-    let build = |config, name: String, account_config| {
+    let build = |views, config, name: String, account_config| {
         let resolution = Resolution::of(&name, &account_config, backend);
         if resolution.storage.is_some() || resolution.sender.is_some() {
             require(&resolution)?;
         }
-        EmailClient::new(config, &name, account_config, backend)
+        EmailClient::new(views, config, &name, account_config, backend)
     };
 
     let result = account.run(printer, &mut session.email, build, command);
@@ -398,7 +398,7 @@ impl Command {
             Self::Pimdir(cmd) => account.run(
                 printer,
                 &mut session.pimdir,
-                build_pimdir_client,
+                |_, config, name, account_config| build_pimdir_client(config, name, account_config),
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(feature = "smtp")]

@@ -1,88 +1,53 @@
 //! # Gmail client
 //!
-//! The wrapper around Himalaya's HTTP host every Gmail-specific subcommand
-//! receives, plus the credential helper the unified client and the account
-//! checker take. The host implements io-gmail's [`GmailClientMethods`]
-//! over the credential and the mailbox owner of its [`GmailContext`].
+//! The Gmail session every Gmail-specific subcommand receives: the
+//! catalogue it runs io-gmail's commands on ([`GmailRun`]) and the
+//! session they are lent, holding the connections, the credential and the
+//! mailbox owner.
 //!
 //! The unified API covers the operations every mail backend names, where
 //! the `gmail` command reaches for the full REST surface through this
 //! wrapper.
-
-use std::{
-    future::Future,
-    ops::{Deref, DerefMut},
-    pin::pin,
-};
+//!
+//! [`GmailRun`]: io_gmail::v1::client::GmailRun
 
 use anyhow::{Result, anyhow};
+use io_free::{buffer::ReadBuffers, net::connect::NetProfile, run::Run};
 use io_gmail::v1::{
-    client::{GmailClient as GmailClientMethods, GmailClientError, IO},
+    batch::{GmailBatchRequest, GmailBatchResponse, gmail_batch},
+    client::GmailSession,
     history_poll::GmailHistoryPollError,
     send::{GmailApiError, GmailSendError, gmail_api_url, gmail_request, gmail_send},
 };
-use io_http::rfc3986::query::http_query_serialize;
+use io_http::{
+    rfc3986::query::http_query_serialize, rfc9110::request::HttpRequest,
+    rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN,
+};
 use pimalaya_config::secret::SecretResolver;
-use pimalaya_stream::{proxy::Proxy, tls::Tls};
 use secrecy::{ExposeSecret, SecretString};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use crate::{
     account::context::Account,
-    config::{
-        AccountConfig, Config,
-        gmail::{GmailAuthConfig, GmailConfig},
-        proxy::ProxyConfig,
-    },
+    app::App,
+    config::{AccountConfig, Config, gmail::GmailConfig},
     error::{ErrorCode, mailbox_not_found},
-    http::HttpHost,
+    net::{self, NetBackend},
     refusal::Refusal,
+    secret,
+    session::NetViews,
     unified::email::mailbox::{MailboxIndex, MailboxRole},
 };
 
-/// Himalaya's HTTP host serving Gmail.
-pub type GmailHost = HttpHost<GmailContext>;
+/// The size the read buffers start at, in octets.
+const READ_BUFFER_SIZE: usize = 16 * 1024;
 
-/// What io-gmail's client trait reads off the host.
-pub struct GmailContext {
-    /// The `Authorization` header value every request carries (`Bearer
-    /// <token>`).
-    pub http_auth: SecretString,
-    /// The owner of the mailbox the requests target (usually `me`).
-    pub user_id: String,
-}
-
-impl GmailClientMethods for GmailHost {
-    fn run<F, T, E>(&mut self, coroutine: F) -> Result<T, GmailClientError>
-    where
-        F: Future<Output = Result<T, E>>,
-        GmailClientError: From<E>,
-    {
-        let coroutine = pin!(coroutine);
-        Ok(self.pump(coroutine)?)
-    }
-
-    fn http_auth(&self) -> &SecretString {
-        &self.context.http_auth
-    }
-
-    fn user_id(&self) -> &str {
-        &self.context.user_id
-    }
-}
-
-impl GmailHost {
-    /// A host sending the bearer `token` for the mailbox of `user_id`.
-    pub fn connect(token: &SecretString, user_id: String, tls: Tls, proxy: Proxy) -> Self {
-        let context = GmailContext {
-            http_auth: SecretString::from(format!("Bearer {}", token.expose_secret())),
-            user_id,
-        };
-
-        Self::new(tls, proxy, context)
-    }
-}
+/// The size a read buffer may grow to, in octets: past the largest head.
+///
+/// A head too long fails in its coroutine before the buffer is full; a
+/// body moves out as it is read and never needs it.
+const READ_BUFFER_LIMIT: usize = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
 
 /// One page of a Gmail listing as Gmail sent it, its cursor lifted out.
 pub struct GmailRawPage {
@@ -96,25 +61,50 @@ pub struct GmailRawPage {
 }
 
 /// A live Gmail client and the label index it caches.
-pub struct GmailClient {
-    inner: GmailHost,
+pub struct GmailClient<'a> {
+    /// The catalogue the commands run on.
+    pub app: App<'a>,
+    /// The connections, the credential and the mailbox owner.
+    pub session: GmailSession,
     /// The labels [`Self::resolve_mailbox_id`] maps names and roles
     /// through, fetched once and cached for the client's lifetime.
     label_index: Option<MailboxIndex>,
 }
 
-impl GmailClient {
+impl<'a> GmailClient<'a> {
     /// Builds the client of the Gmail REST API with the configured bearer
     /// credential and user id; the connection opens at the first request.
-    pub fn new(config: GmailConfig) -> Result<Self> {
-        let mut resolver = SecretResolver::new();
-        let token = gmail_token(config.auth, &mut resolver)?;
-        let tls = config.tls.into_tls(config.alpn)?;
-        let proxy = ProxyConfig::resolve(config.proxy, &mut resolver)?;
-        let inner = GmailHost::connect(&token, config.user_id, tls, proxy);
+    ///
+    /// The token and the proxy password go through `secrets`, so an
+    /// account naming one command here and in another block spawns it
+    /// once; the network settings are kept in `views`.
+    pub fn new(
+        views: &'a NetViews,
+        config: GmailConfig,
+        secrets: &mut SecretResolver,
+    ) -> Result<Self> {
+        let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
+        secret::resolve(secrets, [&config.auth.token].into_iter().chain(password))?;
+
+        let token = secret::get(secrets, &config.auth.token)?;
+        let backend = NetBackend {
+            profile: NetProfile::default(),
+            tls: &config.tls,
+            proxy: config.proxy.as_ref(),
+        };
+        let view = views.keep(net::view([backend], secrets)?);
+
+        let mut app = App::open(view);
+        app.buffers = ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT);
+
+        let http_auth = format!("Bearer {}", token.expose_secret());
+        let mut session = GmailSession::new(SecretString::from(http_auth));
+        session.user_id = config.user_id;
+        session.layer.alpn = config.alpn;
 
         Ok(Self {
-            inner,
+            app,
+            session,
             label_index: None,
         })
     }
@@ -146,6 +136,26 @@ impl GmailClient {
     /// renamed or deleted since.
     pub fn forget_mailboxes(&mut self) {
         self.label_index = None;
+    }
+
+    /// Sends `request` and reads its JSON answer.
+    pub fn send<T: DeserializeOwned>(&mut self, request: HttpRequest) -> Result<T, GmailSendError> {
+        let Self { app, session, .. } = self;
+        app.run(|io| session.run(io, async move |http, _, _| gmail_send(http, request).await))
+    }
+
+    /// Sends `requests` as one call of Gmail's batch endpoint, one answer
+    /// per request.
+    pub fn batch<T: DeserializeOwned>(
+        &mut self,
+        requests: &[GmailBatchRequest],
+    ) -> Result<Vec<GmailBatchResponse<T>>, GmailSendError> {
+        let Self { app, session, .. } = self;
+        app.run(|io| {
+            session.run(io, async move |http, auth, _| {
+                gmail_batch(http, auth, requests).await
+            })
+        })
     }
 
     /// One page of `users/<user>/<collection>` as Gmail sent it, its
@@ -195,7 +205,7 @@ impl GmailClient {
         path: &[&str],
         pairs: Vec<(String, String)>,
     ) -> Result<Map<String, Value>> {
-        let user = self.context.user_id.clone();
+        let user = self.session.user_id.clone();
         let mut segments = vec!["users", user.as_str()];
         segments.extend_from_slice(path);
 
@@ -204,8 +214,8 @@ impl GmailClient {
             url.query_pairs_mut().extend_pairs(pairs);
         }
 
-        let request = gmail_request(&self.context.http_auth, "GET", url)?;
-        Ok(self.run(gmail_send(IO, request))?)
+        let request = gmail_request(&self.session.http_auth, "GET", url)?;
+        Ok(self.send(request)?)
     }
 
     fn label_index(&mut self) -> Result<&MailboxIndex> {
@@ -219,17 +229,23 @@ impl GmailClient {
 }
 
 #[cfg(test)]
-impl GmailClient {
-    /// A client over `script`, sending the token `token` for the mailbox
-    /// `me`, its labels not fetched yet.
+impl GmailClient<'static> {
+    /// A client over `script`, its idle connections reused unchecked so
+    /// that each read takes the next canned response.
+    ///
+    /// It sends the token `token` for the mailbox `me`.
     pub(crate) fn over(script: crate::http_script::Script) -> Self {
-        let context = GmailContext {
-            http_auth: SecretString::from("Bearer token"),
-            user_id: String::from("me"),
-        };
+        let views = Box::leak(Box::<NetViews>::default());
+        let view = views.keep(io_free_hosts::net::view::NetView::default());
+        let mut app = App::open(view);
+        app.modules.net = crate::http_script::NetModule::Script(script);
+
+        let mut session = GmailSession::new(SecretString::from("Bearer token"));
+        session.layer.probe = false;
 
         Self {
-            inner: HttpHost::scripted(script, context),
+            app,
+            session,
             label_index: None,
         }
     }
@@ -247,29 +263,16 @@ impl GmailClient {
     }
 }
 
-impl Deref for GmailClient {
-    type Target = GmailHost;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for GmailClient {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
-
 /// Opens the Gmail client of an already-resolved account, returning it
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[gmail]` block.
-pub fn build_gmail_client(
+pub fn build_gmail_client<'a>(
+    views: &'a NetViews,
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, GmailClient)> {
+) -> Result<(Account, GmailClient<'a>)> {
     let gmail_config = account_config
         .gmail
         .take()
@@ -278,17 +281,8 @@ pub fn build_gmail_client(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = GmailClient::new(gmail_config)?;
+    let client = GmailClient::new(views, gmail_config, &mut SecretResolver::new())?;
     Ok((account, client))
-}
-
-/// Resolves the configuration into the bare OAuth 2.0 token, the client
-/// adding the `Bearer ` prefix itself.
-///
-/// The token goes through `resolver`, so an account naming one command
-/// here and in another block spawns it once.
-pub fn gmail_token(config: GmailAuthConfig, resolver: &mut SecretResolver) -> Result<SecretString> {
-    Ok(resolver.resolve(config.token)?)
 }
 
 /// The code of a Gmail refusal in an error chain, as [`refusal_of`] reads
@@ -299,12 +293,11 @@ pub(crate) fn refusal_code(cause: &(dyn std::error::Error + 'static)) -> Option<
 
 /// The Gmail exchange error `cause` is, a history poll round's included.
 ///
-/// Both variants are transparent, so the chain never shows that exchange
-/// error as a cause of its own.
+/// The round's variant is transparent, so the chain never shows that
+/// exchange error as a cause of its own.
 fn send_error<'a>(cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a GmailSendError> {
-    match cause.downcast_ref::<GmailClientError>() {
-        Some(GmailClientError::Send(err)) => Some(err),
-        Some(GmailClientError::HistoryPoll(GmailHistoryPollError::Send(err))) => Some(err),
+    match cause.downcast_ref::<GmailHistoryPollError>() {
+        Some(GmailHistoryPollError::Send(err)) => Some(err),
         Some(_) => None,
         None => cause.downcast_ref::<GmailSendError>(),
     }
@@ -354,10 +347,7 @@ pub(crate) fn refusal(cause: &(dyn std::error::Error + 'static)) -> Option<Refus
 #[cfg(test)]
 mod tests {
     use anyhow::Error;
-    use io_gmail::v1::{
-        client::GmailClientError,
-        send::{GmailApiError, GmailSendError},
-    };
+    use io_gmail::v1::send::{GmailApiError, GmailSendError};
 
     use crate::error::{self, ErrorCode};
 
@@ -368,7 +358,7 @@ mod tests {
             reasons: vec![reason.into()],
             ..Default::default()
         };
-        let err = GmailClientError::Send(GmailSendError::Api(Box::new(err)));
+        let err = GmailSendError::Api(Box::new(err));
         Error::from(err).context("Cannot list Gmail labels")
     }
 
@@ -417,7 +407,7 @@ mod tests {
             ..Default::default()
         };
         let err = GmailHistoryPollError::Send(GmailSendError::Api(Box::new(err)));
-        let err = Error::from(GmailClientError::HistoryPoll(err)).context("Cannot poll");
+        let err = Error::from(err).context("Cannot poll");
 
         assert_eq!(error::code(&err), Some(ErrorCode::RateLimited));
         let refusal = refusal_of(&[refusal], &err).expect("refusal read");

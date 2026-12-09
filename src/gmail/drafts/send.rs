@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::{client::GmailClient as _, rest::drafts::GmailDraft};
+use io_gmail::v1::{client::GmailRun, rest::drafts::GmailDraft};
 use pimalaya_cli::printer::Printer;
 
 use crate::{gmail::client::GmailClient, receipt::IdReceipt};
@@ -25,7 +25,7 @@ impl GmailDraftSendCommand {
             message: None,
         };
 
-        let message_id = client.draft_send(&draft)?;
+        let message_id = client.app.gmail_draft_send(&mut client.session, &draft)?;
 
         printer.out(IdReceipt {
             id: message_id.id,

@@ -2,7 +2,7 @@
 //!
 //! The `sasl` block of the IMAP, SMTP and ManageSieve backends.
 
-use pimalaya_config::{secret::Secret, toml::shell_expanded_string};
+use pimalaya_config::secret::Secret;
 use serde::Deserialize;
 
 /// SASL configuration, exactly one mechanism per `[*.sasl]` block.
@@ -44,7 +44,7 @@ pub struct SaslAnonymousConfig {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslLoginConfig {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its password.
     pub password: Secret,
@@ -59,7 +59,7 @@ pub struct SaslPlainConfig {
     /// The identity to act as, when it differs from the authenticated one.
     pub authzid: Option<String>,
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     #[serde(alias = "username")]
     pub authcid: String,
     /// Its password.
@@ -77,7 +77,7 @@ pub struct SaslPlainConfig {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslOauthbearerConfig {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its OAuth 2.0 access token.
     pub token: Secret,
@@ -90,7 +90,7 @@ pub struct SaslOauthbearerConfig {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslXoauth2Config {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its OAuth 2.0 access token.
     pub token: Secret,
@@ -103,7 +103,7 @@ pub struct SaslXoauth2Config {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslScramSha256Config {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its password.
     pub password: Secret,

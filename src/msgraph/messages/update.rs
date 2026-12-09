@@ -6,7 +6,7 @@
 use anyhow::Result;
 use clap::{ArgGroup, Parser, ValueEnum};
 use io_msgraph::v1::{
-    client::MsgraphClient as _,
+    client::MsgraphRun,
     field::MsgraphField,
     rest::users::messages::{MsgraphImportance, MsgraphMessage},
 };
@@ -66,7 +66,10 @@ impl MsgraphMessageUpdateCommand {
             patch.categories = MsgraphField::Set(self.categories);
         }
 
-        let message = client.message_update(&self.id, &patch)?.response;
+        let message = client
+            .app
+            .msgraph_message_update(&mut client.session, &self.id, &patch)?
+            .response;
 
         printer.out(IdReceipt {
             id: message.id,

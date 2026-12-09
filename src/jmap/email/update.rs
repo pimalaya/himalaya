@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use clap::{ArgGroup, Parser};
-use io_jmap::{client::JmapClient as _, rfc8621::email::set::JmapEmailSetArgs};
+use io_jmap::{client::JmapRun, rfc8621::email::set::JmapEmailSetArgs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -81,7 +81,7 @@ impl JmapEmailUpdateCommand {
             }
         }
 
-        let output = client.email_set(args)?;
+        let output = client.app.jmap_email_set(&mut client.state, args)?;
 
         JmapSetReceipt::new(
             "JMAP emails successfully updated",

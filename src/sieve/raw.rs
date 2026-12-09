@@ -6,7 +6,7 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_managesieve::{client::ManagesieveClient as _, rfc5804::response::ManagesieveStatus};
+use io_managesieve::{client::ManagesieveRun, rfc5804::response::ManagesieveStatus};
 use pimalaya_cli::{error::PartialOutcome, printer::Printer};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -41,7 +41,9 @@ impl SieveRawCommand {
             bail!("ManageSieve raw accepts a single command line; batching is not supported");
         }
 
-        let response = client.raw(command.as_bytes())?;
+        let response = client
+            .app
+            .managesieve_raw(&mut client.session, command.as_bytes())?;
         let data: Vec<String> = response.data.iter().map(ToString::to_string).collect();
 
         if printer.is_json() {

@@ -9,7 +9,7 @@ use std::fmt;
 
 use anyhow::{Error, Result};
 use io_managesieve::{
-    client::ManagesieveClientError,
+    client::error::ManagesieveClientError,
     rfc5804::{getscript::ManagesieveScriptGetError, response::ManagesieveCompletion},
 };
 use pimalaya_cli::{error::PartialOutcome, printer::Printer, sanitize};
@@ -105,7 +105,7 @@ fn refusal_of(err: &Error) -> Option<SieveRefusalOutput> {
 mod tests {
     use anyhow::{Error, anyhow};
     use io_managesieve::{
-        client::ManagesieveClientError,
+        client::error::ManagesieveClientError,
         rfc5804::response::{ManagesieveCompletion, ManagesieveStatus},
         send::{ManagesieveCommandError, ManagesieveCommandFailure},
     };

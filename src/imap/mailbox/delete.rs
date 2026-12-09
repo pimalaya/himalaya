@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
+use io_imap::client::ImapRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
@@ -29,7 +29,8 @@ impl ImapMailboxDeleteCommand {
         let mailbox = name.clone().try_into()?;
 
         let result = client
-            .delete(mailbox)
+            .app
+            .imap_mailbox_delete(&mut client.session, mailbox)
             .map_err(Into::into)
             .map(|()| ImapMailboxOutput {
                 mailbox: name,

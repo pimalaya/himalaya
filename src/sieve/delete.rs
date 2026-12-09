@@ -4,7 +4,7 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{receipt::IdReceipt, sieve::client::SieveClient};
@@ -23,7 +23,9 @@ pub struct SieveScriptDeleteCommand {
 impl SieveScriptDeleteCommand {
     /// Deletes the named script.
     pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        client.script_delete(&self.name)?;
+        client
+            .app
+            .managesieve_script_delete(&mut client.session, &self.name)?;
 
         printer.out(IdReceipt {
             id: self.name,

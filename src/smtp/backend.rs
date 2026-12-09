@@ -7,13 +7,14 @@
 //! the message headers. io-smtp then removes the `Bcc:` field from what
 //! it transmits.
 
-use io_smtp::client::SmtpClient as _;
-
 use anyhow::{Result, anyhow};
 use io_smtp::{
-    client::SmtpClientError,
+    client::{SmtpRun, error::SmtpClientError},
     message::{SmtpMessageSendError, SmtpMessageSendOptions},
-    rfc5321::{SmtpForwardPath, SmtpMailbox, SmtpReversePath},
+    rfc5321::{
+        mailbox::SmtpMailbox,
+        path::{SmtpForwardPath, SmtpReversePath},
+    },
     send::{SmtpCommandError, SmtpCommandFailure},
 };
 use pimalaya_cli::{error::CodedError, sanitize};
@@ -22,7 +23,7 @@ use crate::{
     error::ErrorCode, smtp::client::SmtpClient, unified::email::submission::SubmissionEnvelope,
 };
 
-impl SmtpClient {
+impl SmtpClient<'_> {
     /// Runs the RFC 5321 mail transaction (MAIL FROM / RCPT TO / DATA)
     /// for `raw`, deriving the envelope from its headers.
     ///
@@ -39,7 +40,14 @@ impl SmtpClient {
             .collect::<Result<Vec<_>>>()?;
         let options = SmtpMessageSendOptions::default();
 
-        self.message_send(reverse_path, forward_paths, &raw, options)
+        self.app
+            .smtp_message_send(
+                &mut self.session,
+                reverse_path,
+                forward_paths,
+                &raw,
+                options,
+            )
             .map_err(send_error)?;
         Ok(())
     }
@@ -90,9 +98,9 @@ fn parse_smtp_mailbox(address: &str) -> Result<SmtpMailbox<'_>> {
 #[cfg(test)]
 mod tests {
     use io_smtp::{
-        client::SmtpClientError,
+        client::error::SmtpClientError,
         message::SmtpMessageSendError,
-        rfc5321::SmtpForwardPath,
+        rfc5321::path::SmtpForwardPath,
         send::{SmtpCommandError, SmtpCommandFailure},
     };
     use pimalaya_cli::error::code_of;

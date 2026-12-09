@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 
-use pimalaya_config::toml::{opt_shell_expanded_path, shell_expanded_path};
 use serde::Deserialize;
 
 /// mbox configuration: a directory of mbox files, plus the spool.
@@ -13,11 +12,11 @@ use serde::Deserialize;
 pub struct MboxConfig {
     /// The directory holding the mbox files, one file per mailbox,
     /// walked recursively.
-    #[serde(deserialize_with = "shell_expanded_path")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub root: PathBuf,
     /// The spool surfaced as the `INBOX` mailbox, typically `$MAIL`,
     /// wherever it lives.
-    #[serde(default, deserialize_with = "opt_shell_expanded_path")]
+    #[serde(default, deserialize_with = "pimalaya_config::shell::expanded_opt")]
     pub inbox: Option<PathBuf>,
     /// The variant new messages are written in, and whose quoting reads
     /// undo.

@@ -7,9 +7,7 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_jmap::{
-    client::JmapClient as _, rfc8621::vacation_response::JMAP_VACATION_RESPONSE_CAPABILITY,
-};
+use io_jmap::rfc8621::vacation_response::JMAP_VACATION_RESPONSE_CAPABILITY;
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -38,7 +36,9 @@ impl JmapVacationGetCommand {
         client: &mut JmapClient,
     ) -> Result<()> {
         let has_vacation = client
-            .session()
+            .state
+            .session
+            .as_ref()
             .map(|s| {
                 s.capabilities
                     .contains_key(JMAP_VACATION_RESPONSE_CAPABILITY)

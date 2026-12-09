@@ -1,7 +1,7 @@
 //! # mbox backend
 //!
 //! The mbox adapter of the unified client, glue over the
-//! mbox host [`MboxClient`] wraps.
+//! [`MboxClient`] it runs on.
 //!
 //! A mailbox is one mbox file and a message is addressed by its io-mbox
 //! content id, which no client's flag write changes. Every operation first
@@ -16,24 +16,18 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use io_mbox::{
-    client::{IO, MboxClientError},
+    client::{MboxRun, error::MboxClientError},
     entry::{
         MboxEntry,
-        append::{MboxEntryAppendItem, MboxEntryAppendOptions, mbox_entry_append},
-        copy::{MboxEntryCopyOptions, mbox_entry_copy},
-        get::{MboxEntryGetError, MboxEntryGetOptions, mbox_entry_get},
-        r#move::{MboxEntryMoveOptions, mbox_entry_move},
-        update::{
-            MboxEntryUpdateEdit, MboxEntryUpdateError, MboxEntryUpdateOptions, mbox_entry_update,
-        },
+        append::{MboxEntryAppendItem, MboxEntryAppendOptions},
+        copy::MboxEntryCopyOptions,
+        get::{MboxEntryGetError, MboxEntryGetOptions},
+        r#move::MboxEntryMoveOptions,
+        update::{MboxEntryUpdateEdit, MboxEntryUpdateError, MboxEntryUpdateOptions},
     },
     flag::{MboxFlag, MboxFlags, MboxKeyword},
     index::MboxIndex,
-    mbox::{
-        create::{MboxCreateError, mbox_create},
-        delete::mbox_delete,
-        rename::mbox_rename,
-    },
+    mbox::create::MboxCreateError,
     path::MboxFsPath,
     store::{INBOX, SBD},
 };
@@ -46,8 +40,7 @@ use crate::{
     },
     mbox::{
         cache::MboxCache,
-        client::{MboxClient, mbox_error, validate_mbox_name},
-        host::{now, temp_dirs},
+        client::{MboxClient, mbox_error, now, validate_mbox_name},
     },
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
@@ -81,20 +74,21 @@ type ReadEnvelopes = (Vec<Envelope>, Vec<ItemError>);
 /// the listing reads them.
 type KeepEnvelope<'a> = dyn FnMut(&Envelope, Option<&[u8]>) -> bool + 'a;
 
-impl MboxClient {
+impl MboxClient<'_> {
     /// Lists the mbox files of the store, the spool as `INBOX`.
     ///
     /// `with_counts` syncs the index of every file, which scans a file the
     /// cache does not know yet; a file whose index cannot be synced is
     /// listed without counts, beside its error.
-    pub fn list_mailboxes(&self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
+    pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
         self.check_root()?;
         let mut mailboxes = Vec::new();
         let mut errors = Vec::new();
 
-        for mbox in self.mbox_list_readable()? {
+        for mbox in self.app.mbox_list_readable(&self.session)? {
             let name = mbox.name.to_string();
-            let role = (self.store.inbox.is_some() && name == INBOX).then_some(MailboxRole::Inbox);
+            let role =
+                (self.session.store.inbox.is_some() && name == INBOX).then_some(MailboxRole::Inbox);
 
             let (total, unread) = match with_counts {
                 false => (None, None),
@@ -135,7 +129,7 @@ impl MboxClient {
     /// Lists envelopes from `mailbox`, sorted by `Date:` descending then
     /// paginated.
     pub fn list_envelopes(
-        &self,
+        &mut self,
         mailbox: &str,
         page: Option<u32>,
         page_size: Option<u32>,
@@ -148,7 +142,7 @@ impl MboxClient {
     /// [`Self::list_envelopes`] beside the mailbox's message count; a
     /// message holding no header field is a first-page item error.
     pub fn list_envelopes_counted(
-        &self,
+        &mut self,
         mailbox: &str,
         page: Option<u32>,
         page_size: Option<u32>,
@@ -173,7 +167,7 @@ impl MboxClient {
     /// Searches envelopes in `mailbox`: reads every message, then applies
     /// the unified filter, sort and pagination client-side.
     pub fn search_envelopes(
-        &self,
+        &mut self,
         mailbox: &str,
         query: Option<&SearchEmailsQuery>,
         page: Option<u32>,
@@ -205,7 +199,7 @@ impl MboxClient {
     /// A set keeps the `O` (old) status, which no unified flag names, so a
     /// read message never turns new again; a seen one is marked old too.
     pub fn store_flags(
-        &self,
+        &mut self,
         mailbox: &str,
         ids: &[&str],
         flags: &[Flag],
@@ -250,7 +244,7 @@ impl MboxClient {
     /// Rewrites the flags of `ids` through `edit` in one locked rewrite; an
     /// unknown id fails the whole set before any write.
     pub fn edit_flags(
-        &self,
+        &mut self,
         path: &MboxFsPath,
         ids: &[&str],
         edit: impl Fn(&MboxFlags) -> MboxFlags,
@@ -275,7 +269,7 @@ impl MboxClient {
     ///
     /// An index another client made stale is rebuilt and the read retried.
     pub fn get_message(
-        &self,
+        &mut self,
         mailbox: &str,
         id: &str,
         seen: bool,
@@ -295,7 +289,7 @@ impl MboxClient {
             }
             result => (result?, flags_of(entry)),
         };
-        let contents = strip_store_fields(&contents, self.format.has_content_length());
+        let contents = strip_store_fields(&contents, self.session.format.has_content_length());
 
         if seen {
             let seen = Flag::from_iana(IanaFlag::Seen);
@@ -307,7 +301,7 @@ impl MboxClient {
     }
 
     /// Appends `raw` to `mailbox` with `flags`, returning its id.
-    pub fn add_message(&self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
+    pub fn add_message(&mut self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
         let path = self.open_mbox(mailbox)?;
         let mut flags = flags_to_mbox(flags)?;
         read_is_old(&mut flags);
@@ -316,18 +310,19 @@ impl MboxClient {
 
     /// Appends `raw` to the mbox at `path` with `flags` under lock,
     /// returning its id.
-    pub fn append(&self, path: &MboxFsPath, flags: MboxFlags, raw: Vec<u8>) -> Result<String> {
+    pub fn append(&mut self, path: &MboxFsPath, flags: MboxFlags, raw: Vec<u8>) -> Result<String> {
         let item = MboxEntryAppendItem {
             contents: raw,
             flags,
             ..Default::default()
         };
         let opts = MboxEntryAppendOptions {
-            format: self.format,
-            lock: self.lock.clone(),
-            scanner: self.scanner.clone(),
+            format: self.session.format,
+            lock: self.session.lock.clone(),
+            scanner: self.session.scanner.clone(),
         };
-        let appended = self.exec(mbox_entry_append(IO, path, &[item], &opts, now()))?;
+        let appended = self.app.mbox_entry_append(path, &[item], &opts, now());
+        let appended = appended.map_err(mbox_error)?;
         let id = self.appended_ids(path, &appended)?.into_iter().next();
         id.ok_or_else(|| anyhow!("Cannot find the message appended to {path}"))
     }
@@ -337,7 +332,7 @@ impl MboxClient {
     ///
     /// An append knows the content id, not how many copies of the message
     /// the file already holds, which the numbered id needs.
-    fn appended_ids(&self, path: &MboxFsPath, appended: &[MboxEntry]) -> Result<Vec<String>> {
+    fn appended_ids(&mut self, path: &MboxFsPath, appended: &[MboxEntry]) -> Result<Vec<String>> {
         let (index, _) = self.index(path, false)?;
         appended
             .iter()
@@ -354,14 +349,14 @@ impl MboxClient {
 
     /// Appends `ids` of `from` to `to`, returning how many it found beside
     /// each unknown id's error; none found writes nothing.
-    pub fn copy_messages(&self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
+    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
         Ok(self.copy_message_ids(from, to, ids)?.map(|ids| ids.len()))
     }
 
     /// Copies like [`Self::copy_messages`], returning the ids of the
     /// copies in `to`, each message found once.
     pub fn copy_message_ids(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         ids: &[&str],
@@ -379,19 +374,15 @@ impl MboxClient {
         }
 
         let opts = MboxEntryCopyOptions {
-            format: self.format,
-            lock: self.lock.clone(),
-            scanner: self.scanner.clone(),
-            chunk_size: self.chunk_size,
+            format: self.session.format,
+            lock: self.session.lock.clone(),
+            scanner: self.session.scanner.clone(),
+            chunk_size: self.session.chunk_size,
         };
-        let copied = self.exec(mbox_entry_copy(
-            IO,
-            &source,
-            &target,
-            &entries,
-            &opts,
-            now(),
-        ))?;
+        let copied = self
+            .app
+            .mbox_entry_copy(&source, &target, &entries, &opts, now());
+        let copied = copied.map_err(mbox_error)?;
         Ok(Outcome {
             value: self.appended_ids(&target, &copied)?,
             errors,
@@ -400,7 +391,7 @@ impl MboxClient {
 
     /// Copies then removes `ids` of `from` into `to`, returning how many it
     /// found beside each unknown id's error; none found writes nothing.
-    pub fn move_messages(&self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
+    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
         Ok(self.move_message_ids(from, to, ids)?.map(|ids| ids.len()))
     }
 
@@ -410,7 +401,7 @@ impl MboxClient {
     /// A move onto `from` itself changes nothing, where io-mbox would
     /// append the copy then drop the original, moving it to the file's end.
     pub fn move_message_ids(
-        &self,
+        &mut self,
         from: &str,
         to: &str,
         ids: &[&str],
@@ -434,18 +425,19 @@ impl MboxClient {
             });
         }
 
-        let (temp_dir, temp_fallback_dir) = temp_dirs();
         let opts = MboxEntryMoveOptions {
-            format: self.format,
-            lock: self.lock.clone(),
-            scanner: self.scanner.clone(),
-            chunk_size: self.chunk_size,
-            temp_dir,
-            temp_fallback_dir,
+            format: self.session.format,
+            lock: self.session.lock.clone(),
+            scanner: self.session.scanner.clone(),
+            chunk_size: self.session.chunk_size,
+            temp_dir: self.session.temp_dir.clone(),
+            temp_fallback_dir: self.session.temp_fallback_dir.clone(),
         };
         let index = Some(index);
-        let coroutine = mbox_entry_move(IO, &source, &target, &entries, index, &opts, now());
-        let output = self.exec(coroutine)?;
+        let moved = self
+            .app
+            .mbox_entry_move(&source, &target, &entries, index, &opts, now());
+        let output = moved.map_err(mbox_error)?;
 
         cache.index = Some(output.index);
         cache.save(self.cache_dir.as_deref(), &source);
@@ -457,14 +449,14 @@ impl MboxClient {
 
     /// Fails unless the mbox at `path` holds every id of `ids`, for the raw
     /// commands, which act on all of them or none.
-    pub fn require_ids(&self, path: &MboxFsPath, ids: &[&str]) -> Result<()> {
+    pub fn require_ids(&mut self, path: &MboxFsPath, ids: &[&str]) -> Result<()> {
         let (index, _) = self.index(path, false)?;
         require_all(&index, ids, path)
     }
 
     /// Permanently removes `ids` of `mailbox`, returning how many it found
     /// beside each unknown id's error; none found writes nothing.
-    pub fn delete_messages(&self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
+    pub fn delete_messages(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
         let path = self.open_mbox(mailbox)?;
 
         self.update(&path, |index| {
@@ -483,13 +475,13 @@ impl MboxClient {
     /// Under an mbox file the plain layout refuses, naming `mbox.thunderbird`;
     /// Thunderbird creates a missing parent so children rename with it. An
     /// existing mbox is `mailbox-duplicate`, a directory in its way uncoded.
-    pub fn create_mailbox(&self, name: &str, parent: Option<&str>) -> Result<String> {
+    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
         let name = match parent {
             Some(parent) => child_path(parent, '/', name),
             None => name.to_string(),
         };
 
-        validate_mbox_name(&name, self.store.thunderbird)?;
+        validate_mbox_name(&name, self.session.store.thunderbird)?;
 
         let components: Vec<&str> = name.split('/').collect();
         for depth in 1..components.len() {
@@ -497,9 +489,10 @@ impl MboxClient {
             let path = self.resolve_name(&parent)?;
             let path = Path::new(path.as_str());
 
-            if self.store.thunderbird && !path.exists() {
-                self.exec(mbox_create(IO, &MboxFsPath::from(path)))?;
-            } else if !self.store.thunderbird && path.is_file() {
+            if self.session.store.thunderbird && !path.exists() {
+                let path = MboxFsPath::from(path);
+                self.app.mbox_create(&path).map_err(mbox_error)?;
+            } else if !self.session.store.thunderbird && path.is_file() {
                 bail!(
                     "Cannot create mbox `{name}`: `{parent}` is an mbox file, which holds no mailbox unless `mbox.thunderbird` is set"
                 );
@@ -507,7 +500,7 @@ impl MboxClient {
         }
 
         let path = self.resolve_name(&name)?;
-        match self.pump(mbox_create(IO, &path)) {
+        match self.app.mbox_create(&path) {
             Ok(()) => Ok(name),
             Err(err @ MboxClientError::MboxCreate(MboxCreateError::AlreadyExists(_)))
                 if Path::new(path.as_str()).is_file() =>
@@ -520,7 +513,7 @@ impl MboxClient {
 
     /// Renames the last level of the mbox `mailbox` to `name`, its parent
     /// kept, returning its new id. The target must not exist.
-    pub fn rename_mailbox(&self, mailbox: &str, name: &str) -> Result<String> {
+    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
         let to = renamed_path(mailbox, '/', name);
         self.rename_mbox(mailbox, &to)?;
         Ok(to)
@@ -530,9 +523,9 @@ impl MboxClient {
     /// following so children keep their parent.
     ///
     /// The spool is refused, and so is a directory, which is no mbox.
-    pub fn rename_mbox(&self, from: &str, to: &str) -> Result<()> {
-        validate_mbox_name(from, self.store.thunderbird)?;
-        validate_mbox_name(to, self.store.thunderbird)?;
+    pub fn rename_mbox(&mut self, from: &str, to: &str) -> Result<()> {
+        validate_mbox_name(from, self.session.store.thunderbird)?;
+        validate_mbox_name(to, self.session.store.thunderbird)?;
 
         let from_path = self.resolve_mbox(from)?;
         let to_path = self.resolve_name(to)?;
@@ -541,16 +534,19 @@ impl MboxClient {
         refuse_dir(&from_path, "rename", from)?;
         let from_sbd = from_path.with_suffix(SBD);
         let to_sbd = to_path.with_suffix(SBD);
-        let subtree = self.store.thunderbird && Path::new(from_sbd.as_str()).is_dir();
+        let subtree = self.session.store.thunderbird && Path::new(from_sbd.as_str()).is_dir();
 
         if subtree && fs::symlink_metadata(to_sbd.as_str()).is_ok() {
             bail!("Cannot rename mbox `{from}` to `{to}`: {to_sbd} already exists");
         }
 
-        self.exec(mbox_rename(IO, &from_path, &to_path))?;
+        self.app
+            .mbox_rename(&from_path, &to_path)
+            .map_err(mbox_error)?;
 
         if subtree && let Err(err) = fs::rename(from_sbd.as_str(), to_sbd.as_str()) {
-            self.exec(mbox_rename(IO, &to_path, &from_path))
+            let back = self.app.mbox_rename(&to_path, &from_path);
+            back.map_err(mbox_error)
                 .context("Cannot move the renamed mbox back")?;
             return Err(err).with_context(|| format!("Cannot rename {from_sbd} to {to_sbd}"));
         }
@@ -563,16 +559,17 @@ impl MboxClient {
     ///
     /// Thunderbird refuses one holding others, naming them, and drops its
     /// emptied `.sbd`. The spool and a directory are refused.
-    pub fn delete_mailbox(&self, name: &str) -> Result<()> {
-        validate_mbox_name(name, self.store.thunderbird)?;
+    pub fn delete_mailbox(&mut self, name: &str) -> Result<()> {
+        validate_mbox_name(name, self.session.store.thunderbird)?;
         let path = self.resolve_mbox(name)?;
         self.refuse_spool(&path, "delete", name)?;
         refuse_dir(&path, "delete", name)?;
 
-        if self.store.thunderbird {
+        if self.session.store.thunderbird {
             let prefix = format!("{name}/");
             let children: Vec<String> = self
-                .mbox_list_readable()?
+                .app
+                .mbox_list_readable(&self.session)?
                 .into_iter()
                 .map(|mbox| mbox.name.to_string())
                 .filter(|child| child.starts_with(&prefix))
@@ -584,10 +581,11 @@ impl MboxClient {
             }
         }
 
-        self.exec(mbox_delete(IO, &path, &self.lock, now()))?;
+        let deleted = self.app.mbox_delete(&path, &self.session.lock, now());
+        deleted.map_err(mbox_error)?;
 
         let sbd = path.with_suffix(SBD);
-        if self.store.thunderbird
+        if self.session.store.thunderbird
             && let Err(err) = fs::remove_dir(sbd.as_str())
             && err.kind() != io::ErrorKind::NotFound
         {
@@ -600,7 +598,7 @@ impl MboxClient {
     /// Fails on the `mbox.inbox` spool: the mail system delivers to it, and
     /// IMAP refuses to delete or rename `INBOX` alike.
     fn refuse_spool(&self, path: &MboxFsPath, verb: &str, name: &str) -> Result<()> {
-        let Some(spool) = &self.store.inbox else {
+        let Some(spool) = &self.session.store.inbox else {
             return Ok(());
         };
 
@@ -621,25 +619,26 @@ impl MboxClient {
     /// The mailbox marked with `role`: the spool is the inbox, when one is
     /// configured.
     pub fn role_mailbox_id(&self, role: &MailboxRole) -> Option<String> {
-        (*role == MailboxRole::Inbox && self.store.inbox.is_some()).then(|| INBOX.to_string())
+        (*role == MailboxRole::Inbox && self.session.store.inbox.is_some())
+            .then(|| INBOX.to_string())
     }
 
     /// Syncs the index of `path`, returning it beside the rest of the
     /// cache.
-    fn index(&self, path: &MboxFsPath, rebuild: bool) -> Result<(MboxIndex, MboxCache)> {
+    fn index(&mut self, path: &MboxFsPath, rebuild: bool) -> Result<(MboxIndex, MboxCache)> {
         let mut cache = self.sync(path, rebuild)?;
         let index = cache.index.take().unwrap_or_default();
         Ok((index, cache))
     }
 
     /// Reads the message of `entry`, unquoted.
-    fn read(&self, path: &MboxFsPath, entry: &MboxEntry) -> Result<Vec<u8>, MboxClientError> {
+    fn read(&mut self, path: &MboxFsPath, entry: &MboxEntry) -> Result<Vec<u8>, MboxClientError> {
         let opts = MboxEntryGetOptions {
-            format: self.format,
-            scanner: self.scanner.clone(),
-            chunk_size: self.chunk_size,
+            format: self.session.format,
+            scanner: self.session.scanner.clone(),
+            chunk_size: self.session.chunk_size,
         };
-        let message = self.pump(mbox_entry_get(IO, path, entry, &opts))?;
+        let message = self.app.mbox_entry_get(path, entry, &opts)?;
         Ok(message.contents)
     }
 
@@ -649,7 +648,7 @@ impl MboxClient {
     /// An update finding the index stale, another client having rewritten
     /// the file meanwhile, rebuilds it and starts over once.
     fn update(
-        &self,
+        &mut self,
         path: &MboxFsPath,
         plan: impl Fn(&MboxIndex) -> Result<UpdatePlan>,
     ) -> Result<Outcome<usize>> {
@@ -664,7 +663,7 @@ impl MboxClient {
     /// One pass of [`Self::update`], over the index rebuilt from scratch
     /// when `rebuild`, the file then being scanned whole under the lock.
     fn update_once(
-        &self,
+        &mut self,
         path: &MboxFsPath,
         plan: &impl Fn(&MboxIndex) -> Result<UpdatePlan>,
         rebuild: bool,
@@ -676,16 +675,18 @@ impl MboxClient {
             return Ok(Outcome { value: 0, errors });
         }
 
-        let (temp_dir, temp_fallback_dir) = temp_dirs();
         let opts = MboxEntryUpdateOptions {
-            lock: self.lock.clone(),
-            scanner: self.scanner.clone(),
-            chunk_size: self.chunk_size,
-            temp_dir,
-            temp_fallback_dir,
+            lock: self.session.lock.clone(),
+            scanner: self.session.scanner.clone(),
+            chunk_size: self.session.chunk_size,
+            temp_dir: self.session.temp_dir.clone(),
+            temp_fallback_dir: self.session.temp_fallback_dir.clone(),
         };
         let index = (!rebuild).then_some(index);
-        let output = self.exec(mbox_entry_update(IO, path, &edits, index, &opts, now()))?;
+        let updated = self
+            .app
+            .mbox_entry_update(path, &edits, index, &opts, now());
+        let output = updated.map_err(mbox_error)?;
 
         cache.index = Some(output.index);
         cache.save(self.cache_dir.as_deref(), path);
@@ -702,7 +703,7 @@ impl MboxClient {
     /// come from the fresh index; a stale one, rewritten by another client,
     /// is rebuilt and the read starts over once.
     fn envelopes(
-        &self,
+        &mut self,
         path: &MboxFsPath,
         contents: bool,
         keep: &mut KeepEnvelope,
@@ -718,7 +719,7 @@ impl MboxClient {
     /// One pass of [`Self::envelopes`], over the index rebuilt from
     /// scratch when `rebuild`.
     fn envelopes_once(
-        &self,
+        &mut self,
         path: &MboxFsPath,
         contents: bool,
         rebuild: bool,
@@ -959,37 +960,44 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig};
+    use crate::{
+        config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig},
+        session::NetViews,
+    };
 
     const MESSAGE: &[u8] = b"From: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
 
     /// A client over a fresh root, with no cache and no dotlock.
-    fn client(format: MboxFormatConfig, thunderbird: bool) -> (TempDir, MboxClient) {
+    fn client(format: MboxFormatConfig, thunderbird: bool) -> (TempDir, MboxClient<'static>) {
         let root = tempfile::tempdir().unwrap();
-        let mut client = MboxClient::new(MboxConfig {
-            root: root.path().to_path_buf(),
-            inbox: None,
-            format,
-            thunderbird,
-            lock: MboxLockConfig {
-                dotlock: false,
-                fcntl: true,
-                timeout: Some(1),
+        let views = Box::leak(Box::new(NetViews::default()));
+        let mut client = MboxClient::new(
+            views,
+            MboxConfig {
+                root: root.path().to_path_buf(),
+                inbox: None,
+                format,
+                thunderbird,
+                lock: MboxLockConfig {
+                    dotlock: false,
+                    fcntl: true,
+                    timeout: Some(1),
+                },
             },
-        });
+        );
         client.cache_dir = None;
         (root, client)
     }
 
     /// The names of the mailboxes of `client`.
-    fn names(client: &MboxClient) -> Vec<String> {
+    fn names(client: &mut MboxClient) -> Vec<String> {
         let mailboxes = client.list_mailboxes(false).unwrap().value;
         mailboxes.into_iter().map(|mailbox| mailbox.name).collect()
     }
 
     #[test]
     fn unknown_and_repeated_ids_are_neither_acted_on_nor_counted() {
-        let (_root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         client.create_mailbox("A", None).unwrap();
         client.create_mailbox("B", None).unwrap();
         let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
@@ -1035,7 +1043,7 @@ mod tests {
     #[test]
     fn a_read_leaves_out_the_fields_the_store_writes() {
         for format in [MboxFormatConfig::Mboxcl, MboxFormatConfig::Mboxcl2] {
-            let (_root, client) = client(format, false);
+            let (_root, mut client) = client(format, false);
             client.create_mailbox("A", None).unwrap();
             let flags = [
                 Flag::from_iana(IanaFlag::Seen),
@@ -1064,14 +1072,14 @@ mod tests {
 
     #[test]
     fn a_thunderbird_rename_moves_the_children() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, true);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
         client.create_mailbox("P", None).unwrap();
         client.create_mailbox("Kid", Some("P")).unwrap();
         client.add_message("P/Kid", &[], MESSAGE.to_vec()).unwrap();
 
         assert_eq!(client.rename_mailbox("P", "Q").unwrap(), "Q");
 
-        assert_eq!(names(&client), ["Q", "Q/Kid"]);
+        assert_eq!(names(&mut client), ["Q", "Q/Kid"]);
         assert!(!root.path().join("P.sbd").exists());
         assert_eq!(
             client
@@ -1084,35 +1092,35 @@ mod tests {
 
     #[test]
     fn a_thunderbird_rename_keeps_a_target_subtree() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, true);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
         client.create_mailbox("P", None).unwrap();
         client.create_mailbox("Kid", Some("P")).unwrap();
         fs::create_dir(root.path().join("Q.sbd")).unwrap();
 
         let err = client.rename_mailbox("P", "Q").unwrap_err().to_string();
         assert!(err.contains("Q.sbd already exists"), "{err}");
-        assert_eq!(names(&client), ["P", "P/Kid"]);
+        assert_eq!(names(&mut client), ["P", "P/Kid"]);
     }
 
     #[test]
     fn a_thunderbird_delete_refuses_a_parent() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, true);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
         client.create_mailbox("P", None).unwrap();
         client.create_mailbox("Kid", Some("P")).unwrap();
 
         let err = client.delete_mailbox("P").unwrap_err().to_string();
         assert!(err.contains("it holds `P/Kid`"), "{err}");
-        assert_eq!(names(&client), ["P", "P/Kid"]);
+        assert_eq!(names(&mut client), ["P", "P/Kid"]);
 
         client.delete_mailbox("P/Kid").unwrap();
         client.delete_mailbox("P").unwrap();
-        assert!(names(&client).is_empty());
+        assert!(names(&mut client).is_empty());
         assert!(!root.path().join("P.sbd").exists());
     }
 
     #[test]
     fn a_plain_mbox_file_holds_no_mailbox() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         client.create_mailbox("A", None).unwrap();
 
         let err = client.create_mailbox("Sub", Some("A")).unwrap_err();
@@ -1127,7 +1135,7 @@ mod tests {
 
     #[test]
     fn a_missing_root_is_no_empty_store() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         drop(root);
 
         let err = client.list_mailboxes(false).unwrap_err().to_string();
@@ -1156,7 +1164,7 @@ mod tests {
 
     #[test]
     fn a_keyword_the_file_would_not_give_back_is_refused() {
-        let (_root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         client.create_mailbox("A", None).unwrap();
         let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
 
@@ -1205,7 +1213,7 @@ mod tests {
         let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         let spool = root.path().join("spool.mbox");
         fs::write(&spool, b"").unwrap();
-        client.store.inbox = Some(MboxFsPath::from(spool.as_path()));
+        client.session.store.inbox = Some(MboxFsPath::from(spool.as_path()));
         client.add_message("INBOX", &[], MESSAGE.to_vec()).unwrap();
         client.create_mailbox("A", None).unwrap();
 
@@ -1220,7 +1228,7 @@ mod tests {
 
         let inbox = client.list_envelopes("INBOX", None, None, false).unwrap();
         assert_eq!(inbox.len(), 1);
-        assert_eq!(names(&client), ["A", "INBOX"]);
+        assert_eq!(names(&mut client), ["A", "INBOX"]);
     }
 
     #[test]
@@ -1255,12 +1263,13 @@ mod tests {
         let second = client.add_message("A", &[], other.to_vec()).unwrap();
         let path = client.resolve_mbox("A").unwrap();
 
+        let cache_dir = client.cache_dir.clone();
         let move_an_entry = || {
-            let mut cache = MboxCache::load(client.cache_dir.as_deref(), &path);
+            let mut cache = MboxCache::load(cache_dir.as_deref(), &path);
             let index = cache.index.as_mut().unwrap();
             index.entries[0].len -= 1;
             index.entries[1].offset -= 1;
-            cache.save(client.cache_dir.as_deref(), &path);
+            cache.save(cache_dir.as_deref(), &path);
         };
 
         move_an_entry();
@@ -1281,7 +1290,7 @@ mod tests {
 
     #[test]
     fn copies_report_the_ids_they_get_in_the_target() {
-        let (_root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         client.create_mailbox("A", None).unwrap();
         client.create_mailbox("B", None).unwrap();
         let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
@@ -1301,7 +1310,7 @@ mod tests {
 
     #[test]
     fn names_a_listing_hides_and_directories_are_refused() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         for name in [".hidden", "Y.msf", "Z.lock"] {
             assert!(client.create_mailbox(name, None).is_err(), "{name}");
         }
@@ -1316,21 +1325,21 @@ mod tests {
 
     #[test]
     fn a_thunderbird_child_gets_its_parent() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, true);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
         assert!(client.create_mailbox("X.sbd", None).is_err());
 
         client.create_mailbox("Ghost/Kid", None).unwrap();
         assert!(root.path().join("Ghost").is_file());
-        assert_eq!(names(&client), ["Ghost", "Ghost/Kid"]);
+        assert_eq!(names(&mut client), ["Ghost", "Ghost/Kid"]);
         client.rename_mailbox("Ghost", "G2").unwrap();
-        assert_eq!(names(&client), ["G2", "G2/Kid"]);
+        assert_eq!(names(&mut client), ["G2", "G2/Kid"]);
     }
 
     /// An existing mbox is refused `mailbox-duplicate` and left as it was;
     /// a directory in the way is no mailbox, refused uncoded.
     #[test]
     fn an_existing_mbox_is_not_created_again() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         client.create_mailbox("A", None).unwrap();
         client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
         client.create_mailbox("Kid", Some("dir")).unwrap();
@@ -1351,7 +1360,7 @@ mod tests {
 
     #[test]
     fn a_read_leaves_out_the_thunderbird_fields() {
-        let (root, client) = client(MboxFormatConfig::Mboxrd, false);
+        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         let stored = b"From - Mon Jan  1 00:00:00 2024\nX-Mozilla-Status: 0001\nX-Mozilla-Status2: 00000000\nX-Mozilla-Keys: $label1\nFrom: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
         fs::write(root.path().join("T"), stored).unwrap();
         let id = client.list_envelopes("T", None, None, false).unwrap()[0]
