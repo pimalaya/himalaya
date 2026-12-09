@@ -43,7 +43,7 @@ pub mod smtp;
 use std::{collections::HashMap, path::PathBuf};
 
 use io_free::run::Run;
-use io_free_hosts::net::view::NetView;
+use io_free_hosts::{fs::std::fs_path_from_std, net::view::NetView};
 use pimalaya_config::{
     net::{ProxyConfig, TlsConfig},
     toml::{LoadError, TomlConfig, load},
@@ -97,13 +97,8 @@ impl Config {
     /// A missing configuration fails with its
     /// [`ConfigMissingError`](pimalaya_config::toml::ConfigMissingError).
     pub fn load(paths: &[PathBuf]) -> anyhow::Result<Self> {
-        let paths: Vec<String> = paths
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect();
-
-        let view = NetView::default();
-        let mut app = App::open(&view);
+        let paths: Vec<_> = paths.iter().map(|path| fs_path_from_std(path)).collect();
+        let mut app = App::open(NetView::default());
 
         app.run(|io| load(io, &paths)).map_err(|err| match err {
             LoadError::Missing(missing) => anyhow::Error::new(missing),

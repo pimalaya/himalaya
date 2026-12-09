@@ -28,9 +28,9 @@
 //! ## Catalogue
 //!
 //! [`app`] declares Himalaya's `App` with io-free's `app!`. A client owns
-//! one, built from the [`net`] settings of the backends it connects, which
-//! the [`session`] keeps; its secrets are resolved before ([`secret`]).
-//! Commands call the libraries' extension traits on it.
+//! one, which owns the [`net`] settings of the backends it connects; its
+//! secrets are resolved before ([`secret`]). Commands call the libraries'
+//! extension traits on it.
 //!
 //! ## Command families
 //!

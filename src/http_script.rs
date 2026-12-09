@@ -1,6 +1,6 @@
 //! # HTTP script
 //!
-//! The net module of the tests: io-free-hosts' own over real sockets, or a
+//! The net module of the tests: the binary's own over real sockets, or a
 //! network answering each request with the next scripted response, for
 //! the tests running the Gmail, Graph and JMAP backends through io-http's
 //! real layer without a network.
@@ -26,27 +26,40 @@ use io_free::{
     slot,
     vocab::{Vocab, Yields},
 };
-use io_free_hosts::net::{std::NetHostStd, view::NetView};
+use io_free_hosts::net::view::NetView;
+
+use crate::app::late::NetHost;
 
 /// The net module of the tests.
-pub enum NetModule<'a> {
-    /// io-free-hosts' own, over real sockets.
-    Std(Box<NetHostStd<'a>>),
+pub enum NetModule {
+    /// The binary's own, over real sockets.
+    Std(Box<NetHost>),
     /// A script answering canned responses.
     Script(Script),
 }
 
-/// Built over real sockets; a test swaps a script in.
-impl<'a> app::Module<'a> for NetModule<'a> {
-    type Vocab = Net;
-    type View = &'a NetView;
-
-    fn new(view: &'a NetView) -> Self {
-        Self::Std(Box::new(NetHostStd::new(view)))
+impl NetModule {
+    /// Opens the streams of the profiles of `view` on a host of their
+    /// own, as the binary's module does.
+    #[cfg(all(feature = "imap", feature = "smtp"))]
+    pub fn add_profiles(&mut self, view: NetView) {
+        if let Self::Std(host) = self {
+            host.add_profiles(view);
+        }
     }
 }
 
-impl<'a, V> Serve<Net, V> for NetModule<'a>
+/// Built over real sockets; a test swaps a script in.
+impl app::Module<'_> for NetModule {
+    type Vocab = Net;
+    type View = Arc<NetView>;
+
+    fn new(view: Arc<NetView>) -> Self {
+        Self::Std(Box::new(<NetHost as app::Module>::new(view)))
+    }
+}
+
+impl<V> Serve<Net, V> for NetModule
 where
     V: NetIo + NetOpenIo + DatagramIo + Yields<NetTlsAccept> + Yields<EnvGet>,
 {
@@ -61,16 +74,16 @@ where
         &self,
         io: Io<V>,
         ask: NetYield,
-    ) -> Result<impl Future<Output = <V as Vocab>::Output<'static>> + use<'a, V>, NetYield> {
+    ) -> Result<impl Future<Output = <V as Vocab>::Output<'static>> + use<V>, NetYield> {
         match self {
-            Self::Std(host) => <NetHostStd<'a> as Serve<Net, V>>::front(host, io, ask),
+            Self::Std(host) => <NetHost as Serve<Net, V>>::front(host, io, ask),
             Self::Script(_) => Err(ask),
         }
     }
 }
 
 /// The module `app!` reads.
-pub type Module<'a> = NetModule<'a>;
+pub type Module<'a> = NetModule;
 
 /// Its slot.
 pub type Slot = slot::Net;

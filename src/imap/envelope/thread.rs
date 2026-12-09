@@ -497,7 +497,7 @@ Mailbox:  INBOX
 
         let config: ImapConfig = toml::from_str(&format!("server = \"imap://{addr}\"")).unwrap();
         let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = ImapClient::new(Box::leak(Box::default()), config, &mut secrets).unwrap();
+        let mut client = ImapClient::new(config, &mut secrets).unwrap();
         let ids: Vec<NonZeroU32> = (1..=600).filter_map(|n| NonZeroU32::new(n * 2)).collect();
         super::fetch_envelopes(&mut client, &ids, true).unwrap();
         drop(client);

@@ -5,8 +5,12 @@
 //! filesystem module io-mbox's lock host replaces when mbox is built.
 //!
 //! An [`App`] is built from the [`NetView`] of the backends it connects
-//! (see [`crate::net`]); a client owns one, its sessions being handles
-//! into it.
+//! (see [`crate::net`]), which it shares: a client owns one, its sessions
+//! being handles into it.
+
+pub mod late;
+
+use std::sync::Arc;
 
 use io_free_hosts::net::view::NetView;
 
@@ -31,23 +35,31 @@ io_free::app! {
     time: io_free_hosts::time::std;
 }
 
-impl<'a> App<'a> {
+/// The configuration an [`App`] is built from: the shared network
+/// settings, the only view a module takes.
+struct AppConfig(Arc<NetView>);
+
+impl AsRef<Arc<NetView>> for AppConfig {
+    fn as_ref(&self) -> &Arc<NetView> {
+        &self.0
+    }
+}
+
+impl App<'static> {
     /// The catalogue over `view`, lending the terminal to a secret command
     /// so that it can prompt.
-    pub fn open(view: &'a NetView) -> Self {
-        let mut app = Self::new(view);
+    pub fn open(view: NetView) -> Self {
+        let mut app = Self::new(&AppConfig(Arc::new(view)));
         app.modules.process.terminal = true;
         app
     }
 }
 
-/// The net module: io-free-hosts' own, a script beside it in the tests.
+/// The net module: [`late`], a script beside it in the tests.
 #[cfg(not(test))]
-pub mod net {
-    pub use io_free_hosts::net::std::{Module, Slot};
-}
+pub use late as net;
 
-/// The net module: io-free-hosts' own, a script beside it in the tests.
+/// The net module: [`late`], a script beside it in the tests.
 #[cfg(test)]
 pub use crate::http_script as net;
 

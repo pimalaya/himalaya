@@ -54,18 +54,18 @@ pim_backend! {
 }
 
 /// A send through the `smtp` block of an account, on the App it is lent.
-pub struct PimSend<'r, 'a> {
-    app: &'r mut App<'a>,
+pub struct PimSend<'r> {
+    app: &'r mut App<'static>,
     smtp: SmtpConfig,
     secrets: &'r SecretResolver,
 }
 
-impl<'r, 'a> PimSend<'r, 'a> {
+impl<'r> PimSend<'r> {
     /// A send on `app`, whose view holds the SMTP profile, its credentials
     /// taken from `secrets`, which resolved them before.
     ///
     /// See [`smtp_view`](crate::smtp::client::smtp_view).
-    pub fn new(app: &'r mut App<'a>, smtp: SmtpConfig, secrets: &'r SecretResolver) -> Self {
+    pub fn new(app: &'r mut App<'static>, smtp: SmtpConfig, secrets: &'r SecretResolver) -> Self {
         Self { app, smtp, secrets }
     }
 

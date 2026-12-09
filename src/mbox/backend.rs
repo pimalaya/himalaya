@@ -74,7 +74,7 @@ type ReadEnvelopes = (Vec<Envelope>, Vec<ItemError>);
 /// the listing reads them.
 type KeepEnvelope<'a> = dyn FnMut(&Envelope, Option<&[u8]>) -> bool + 'a;
 
-impl MboxClient<'_> {
+impl MboxClient {
     /// Lists the mbox files of the store, the spool as `INBOX`.
     ///
     /// `with_counts` syncs the index of every file, which scans a file the
@@ -960,31 +960,24 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{
-        config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig},
-        session::NetViews,
-    };
+    use crate::config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig};
 
     const MESSAGE: &[u8] = b"From: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
 
     /// A client over a fresh root, with no cache and no dotlock.
-    fn client(format: MboxFormatConfig, thunderbird: bool) -> (TempDir, MboxClient<'static>) {
+    fn client(format: MboxFormatConfig, thunderbird: bool) -> (TempDir, MboxClient) {
         let root = tempfile::tempdir().unwrap();
-        let views = Box::leak(Box::new(NetViews::default()));
-        let mut client = MboxClient::new(
-            views,
-            MboxConfig {
-                root: root.path().to_path_buf(),
-                inbox: None,
-                format,
-                thunderbird,
-                lock: MboxLockConfig {
-                    dotlock: false,
-                    fcntl: true,
-                    timeout: Some(1),
-                },
+        let mut client = MboxClient::new(MboxConfig {
+            root: root.path().to_path_buf(),
+            inbox: None,
+            format,
+            thunderbird,
+            lock: MboxLockConfig {
+                dotlock: false,
+                fcntl: true,
+                timeout: Some(1),
             },
-        );
+        });
         client.cache_dir = None;
         (root, client)
     }

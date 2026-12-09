@@ -7,15 +7,11 @@
 //! [`crate::mcp`] server keep theirs, so each client connects once. A
 //! failed command drops its client, whose connection may be dead or left
 //! mid-exchange, and the next command builds it again.
-//!
-//! A client runs on an `App` borrowing the network settings it was built
-//! with, which the session's [`NetViews`] keep.
 
-use std::{cell::OnceCell, path::PathBuf};
+use std::path::PathBuf;
 
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use anyhow::Result;
-use io_free_hosts::net::view::NetView;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use pimalaya_cli::printer::Printer;
 
@@ -53,38 +49,38 @@ pub struct Session<'a> {
     pub account: SessionAccount<'a>,
     /// The client of the unified commands.
     #[cfg(any(backend, feature = "smtp"))]
-    pub email: Option<(Account, EmailClient<'a>)>,
+    pub email: Option<(Account, EmailClient)>,
     /// The client of the `imap` commands.
     #[cfg(feature = "imap")]
-    pub imap: Option<(Account, ImapClient<'a>)>,
+    pub imap: Option<(Account, ImapClient)>,
     /// The client of the `jmap` commands.
     #[cfg(feature = "jmap")]
-    pub jmap: Option<(Account, JmapClient<'a>)>,
+    pub jmap: Option<(Account, JmapClient)>,
     /// The client of the `gmail` commands.
     #[cfg(feature = "gmail")]
-    pub gmail: Option<(Account, GmailClient<'a>)>,
+    pub gmail: Option<(Account, GmailClient)>,
     /// The client of the `msgraph` commands.
     #[cfg(feature = "msgraph")]
-    pub msgraph: Option<(Account, MsgraphClient<'a>)>,
+    pub msgraph: Option<(Account, MsgraphClient)>,
     /// The client of the `maildir` commands.
     #[cfg(feature = "maildir")]
-    pub maildir: Option<(Account, MaildirClient<'a>)>,
+    pub maildir: Option<(Account, MaildirClient)>,
     /// The client of the `mbox` commands.
     #[cfg(feature = "mbox")]
-    pub mbox: Option<(Account, MboxClient<'a>)>,
+    pub mbox: Option<(Account, MboxClient)>,
     /// The client of the `pimdir` commands.
     #[cfg(feature = "pimdir")]
     pub pimdir: Option<(Account, PimdirClient)>,
     /// The client of the `smtp` commands.
     #[cfg(feature = "smtp")]
-    pub smtp: Option<(Account, SmtpClient<'a>)>,
+    pub smtp: Option<(Account, SmtpClient)>,
     /// The client of the `sieve` commands.
     #[cfg(feature = "sieve")]
-    pub sieve: Option<(Account, SieveClient<'a>)>,
+    pub sieve: Option<(Account, SieveClient)>,
 }
 
 /// The account a session runs against, as the global flags name it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct SessionAccount<'a> {
     /// The configuration paths, `-c` or the canonical ones.
     pub config_paths: &'a [PathBuf],
@@ -92,55 +88,24 @@ pub struct SessionAccount<'a> {
     pub name: Option<&'a str>,
     /// The backend `--backend` allows for the unified commands.
     pub backend: Backend,
-    /// The network settings of the clients built.
-    pub views: &'a NetViews,
-}
-
-/// The network settings of a session's clients, each kept until the
-/// session ends, so that a client's `App` can borrow them.
-///
-/// A client built again after a failure keeps the settings of its new
-/// configuration beside the ones before.
-#[derive(Debug, Default)]
-pub struct NetViews {
-    view: OnceCell<NetView>,
-    next: OnceCell<Box<NetViews>>,
-}
-
-impl NetViews {
-    /// Keeps `view` and lends it.
-    pub fn keep(&self, view: NetView) -> &NetView {
-        let mut views = self;
-
-        loop {
-            if views.view.get().is_none() {
-                return views.view.get_or_init(|| view);
-            }
-
-            views = views.next.get_or_init(Box::default);
-        }
-    }
 }
 
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
-impl<'a> SessionAccount<'a> {
+impl SessionAccount<'_> {
     /// Runs a command over the client in `slot`, building it when empty and
     /// emptying it when the command fails.
-    ///
-    /// `build` is handed the session's [`NetViews`] to keep the client's
-    /// network settings in.
     pub fn run<P: Printer, C>(
         self,
         printer: &mut P,
         slot: &mut Option<(Account, C)>,
-        build: impl FnOnce(&'a NetViews, Config, String, AccountConfig) -> Result<(Account, C)>,
+        build: impl FnOnce(Config, String, AccountConfig) -> Result<(Account, C)>,
         command: impl FnOnce(&mut P, &mut Account, &mut C) -> Result<()>,
     ) -> Result<()> {
         let (account, client) = match slot.take() {
             Some(kept) => slot.insert(kept),
             None => {
                 let (config, name, account_config) = resolve_account(self.config_paths, self.name)?;
-                slot.insert(build(self.views, config, name, account_config)?)
+                slot.insert(build(config, name, account_config)?)
             }
         };
 
@@ -228,18 +193,15 @@ mod tests {
         let config_path = dir.path().join("config.toml");
         fs::write(&config_path, "[accounts.a]\ndefault = true\n").unwrap();
         let config_paths = [config_path];
-        let views = NetViews::default();
 
         let account = SessionAccount {
             config_paths: &config_paths,
-            name: None,
-            backend: Backend::default(),
-            views: &views,
+            ..Default::default()
         };
         let mut printer = StdoutPrinter::new(&JsonFlag::default());
         let mut slot: Option<(Account, ())> = None;
         let builds = Cell::new(0);
-        let build = |_: &NetViews, config: Config, _name, _account_config| {
+        let build = |config: Config, _name, _account_config| {
             builds.set(builds.get() + 1);
             Ok((Account::from(config), ()))
         };

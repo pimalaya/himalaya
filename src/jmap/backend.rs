@@ -68,7 +68,7 @@ use crate::{
     },
 };
 
-impl JmapClient<'_> {
+impl JmapClient {
     /// Lists every mailbox in the primary mail account. JMAP returns
     /// counts inline, surfaced only when `with_counts` is set.
     ///
@@ -1827,7 +1827,6 @@ mod tests {
             config::jmap::{JmapAuthConfig, JmapConfig},
             error::ErrorCode,
             jmap::{cli::JmapCommand, client::JmapClient, email::cli::JmapEmailCommand},
-            session::NetViews,
         };
 
         /// A scripted method response, named `error` for a method error and
@@ -1948,8 +1947,7 @@ mod tests {
                 sent_mailbox_id: Some(String::from("S")),
             };
 
-            let views = NetViews::default();
-            let mut client = JmapClient::new(&views, config, &mut SecretResolver::new()).unwrap();
+            let mut client = JmapClient::new(config, &mut SecretResolver::new()).unwrap();
             let result = client.send_message(b"To: nobody@example.org\r\n\r\nbody\r\n".to_vec());
             drop(client);
 
@@ -2008,8 +2006,7 @@ mod tests {
                 sent_mailbox_id: None,
             };
 
-            let views = NetViews::default();
-            let mut client = JmapClient::new(&views, config, &mut SecretResolver::new()).unwrap();
+            let mut client = JmapClient::new(config, &mut SecretResolver::new()).unwrap();
             let err = client.get_message("INBOX", "E9", false).unwrap_err();
             drop(client);
             server.join().unwrap();
@@ -2049,8 +2046,7 @@ mod tests {
         }
 
         /// A client of the scripted server at `url`.
-        fn client_at(url: &str) -> JmapClient<'static> {
-            let views = Box::leak(Box::<NetViews>::default());
+        fn client_at(url: &str) -> JmapClient {
             let config = JmapConfig {
                 server: format!("{url}/session"),
                 tls: Default::default(),
@@ -2062,7 +2058,7 @@ mod tests {
                 sent_mailbox_id: None,
             };
 
-            JmapClient::new(views, config, &mut SecretResolver::new()).unwrap()
+            JmapClient::new(config, &mut SecretResolver::new()).unwrap()
         }
 
         /// The `Email/get` answer of one email `E1` the inbox `I` holds.

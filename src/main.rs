@@ -14,7 +14,7 @@ use himalaya::{
     cli::{self, Cli, Command},
     config::Config,
     error::{self, ErrorCode},
-    session::{NetViews, Session, SessionAccount},
+    session::{Session, SessionAccount},
 };
 use pimalaya_cli::{
     clap::{args::LogFlags, meet_bare_invocation, parse},
@@ -32,12 +32,10 @@ fn main() {
     let cli = parse::<Cli>();
     let mut printer = StdoutPrinter::new(&cli.json);
 
-    let views = NetViews::default();
     let account = SessionAccount {
         config_paths: &cli.config.paths,
         name: cli.account.name.as_deref(),
         backend: cli.backend,
-        views: &views,
     };
 
     let result = execute(cli.cmd, &cli.log, account, &mut printer).map_err(error::coded);

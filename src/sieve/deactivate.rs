@@ -106,7 +106,7 @@ mod tests {
         let toml = format!("server = \"sieve://{addr}\"\nstarttls = false");
         let config: SieveConfig = toml::from_str(&toml).unwrap();
         let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = SieveClient::new(Box::leak(Box::default()), config, &mut secrets).unwrap();
+        let mut client = SieveClient::new(config, &mut secrets).unwrap();
         let mut printer = CapturePrinter::default();
         SieveScriptDeactivateCommand
             .execute(&mut printer, &mut client)

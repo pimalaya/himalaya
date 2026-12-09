@@ -37,7 +37,7 @@ use io_maildir::{
 /// The most message files a Maildir listing holds read at once.
 const READ_CHUNK: usize = 64;
 
-impl MaildirClient<'_> {
+impl MaildirClient {
     /// Lists every Maildir under the root by name, the inbox marked with its
     /// role; an unreadable folder is an item error.
     ///
@@ -603,7 +603,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{config::maildir::MaildirConfig, error::ErrorCode, session::NetViews};
+    use crate::{config::maildir::MaildirConfig, error::ErrorCode};
 
     fn entry(name: &str, contents: &[u8]) -> MaildirFullEntry {
         let entry = MaildirEntry::from_path(MaildirFsPath::new(name));
@@ -612,16 +612,13 @@ mod tests {
 
     /// A client over a fresh store holding the Maildir `A` with one
     /// message, returning its id.
-    fn fixture() -> (tempfile::TempDir, MaildirClient<'static>, String) {
+    fn fixture() -> (tempfile::TempDir, MaildirClient, String) {
         let dir = tempdir().unwrap();
-        let mut client = MaildirClient::new(
-            Box::leak(Box::new(NetViews::default())),
-            MaildirConfig {
-                root: dir.path().to_path_buf(),
-                keywords: Default::default(),
-                layout: Default::default(),
-            },
-        );
+        let mut client = MaildirClient::new(MaildirConfig {
+            root: dir.path().to_path_buf(),
+            keywords: Default::default(),
+            layout: Default::default(),
+        });
         client.create_mailbox("A", None).unwrap();
         let id = client
             .add_message("A", &[], b"Subject: Hi\r\n\r\nbody".to_vec())
@@ -684,14 +681,11 @@ mod tests {
             .collect();
         assert_eq!(names, ["A"]);
 
-        let mut missing = MaildirClient::new(
-            Box::leak(Box::new(NetViews::default())),
-            MaildirConfig {
-                root: dir.path().join("missing"),
-                keywords: Default::default(),
-                layout: Default::default(),
-            },
-        );
+        let mut missing = MaildirClient::new(MaildirConfig {
+            root: dir.path().join("missing"),
+            keywords: Default::default(),
+            layout: Default::default(),
+        });
         let err = missing.list_mailboxes(false).unwrap_err().to_string();
         assert!(err.contains("does not exist"), "{err}");
     }

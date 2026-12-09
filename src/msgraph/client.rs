@@ -39,7 +39,6 @@ use crate::{
     net::{self, NetBackend},
     refusal::Refusal,
     secret,
-    session::NetViews,
     unified::email::mailbox::MailboxRole,
 };
 
@@ -53,9 +52,9 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 const READ_BUFFER_LIMIT: usize = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
 
 /// A live Microsoft Graph client and the folder ids it resolved.
-pub struct MsgraphClient<'a> {
+pub struct MsgraphClient {
     /// The catalogue the commands run on.
-    pub app: App<'a>,
+    pub app: App<'static>,
     /// The connections, the credential and the mailbox owner.
     pub session: MsgraphSession,
     /// The folder id each value [`Self::resolve_mailbox_id`] took maps
@@ -63,18 +62,13 @@ pub struct MsgraphClient<'a> {
     mailbox_ids: HashMap<String, String>,
 }
 
-impl<'a> MsgraphClient<'a> {
+impl MsgraphClient {
     /// Builds the client of `https://graph.microsoft.com` with the
     /// configured bearer credential and user id.
     ///
     /// The connection opens at the first request. The token and the proxy
-    /// password go through `secrets`, a command run once per account; the
-    /// network settings are kept in `views`.
-    pub fn new(
-        views: &'a NetViews,
-        config: MsgraphConfig,
-        secrets: &mut SecretResolver,
-    ) -> Result<Self> {
+    /// password go through `secrets`, a command run once per account.
+    pub fn new(config: MsgraphConfig, secrets: &mut SecretResolver) -> Result<Self> {
         let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
         secret::resolve(secrets, [&config.auth.token].into_iter().chain(password))?;
 
@@ -84,7 +78,7 @@ impl<'a> MsgraphClient<'a> {
             tls: &config.tls,
             proxy: config.proxy.as_ref(),
         };
-        let view = views.keep(net::view([backend], secrets)?);
+        let view = net::view([backend], secrets)?;
 
         let mut app = App::open(view);
         app.buffers = ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT);
@@ -233,14 +227,13 @@ impl<'a> MsgraphClient<'a> {
 }
 
 #[cfg(test)]
-impl MsgraphClient<'static> {
+impl MsgraphClient {
     /// A client over `script`, its idle connections reused unchecked so
     /// that each read takes the next canned response.
     ///
     /// It sends the token `token` for the mailbox `me`.
     pub(crate) fn over(script: crate::http_script::Script) -> Self {
-        let views = Box::leak(Box::<NetViews>::default());
-        let view = views.keep(io_free_hosts::net::view::NetView::default());
+        let view = io_free_hosts::net::view::NetView::default();
         let mut app = App::open(view);
         app.modules.net = crate::http_script::NetModule::Script(script);
 
@@ -269,12 +262,11 @@ impl MsgraphClient<'static> {
 
 /// Opens the Microsoft Graph client for a resolved account, refusing one
 /// without a `[msgraph]` block.
-pub fn build_msgraph_client<'a>(
-    views: &'a NetViews,
+pub fn build_msgraph_client(
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, MsgraphClient<'a>)> {
+) -> Result<(Account, MsgraphClient)> {
     let msgraph_config = account_config
         .msgraph
         .take()
@@ -283,7 +275,7 @@ pub fn build_msgraph_client<'a>(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = MsgraphClient::new(views, msgraph_config, &mut SecretResolver::new())?;
+    let client = MsgraphClient::new(msgraph_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 
@@ -441,7 +433,7 @@ mod tests {
 
     /// A client over a Graph server answering `responses` in order, and
     /// the requests it reads.
-    fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient<'static>, Arc<Mutex<Vec<String>>>) {
+    fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
         (MsgraphClient::over(script), requests)
     }

@@ -27,7 +27,6 @@ use crate::{
     net::{self, NetBackend},
     secret,
     server::parse_server,
-    session::NetViews,
 };
 
 /// The size each read buffer starts at, in octets.
@@ -38,28 +37,24 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 const READ_BUFFER_LIMIT: usize = 2 * MAX_RESPONSE;
 
 /// A live ManageSieve session for script management.
-pub struct SieveClient<'a> {
+pub struct SieveClient {
     /// The catalogue the session runs on.
-    pub app: App<'a>,
+    pub app: App<'static>,
     /// The session, a handle into the catalogue's net module.
     pub session: ManagesieveSession,
 }
 
-impl<'a> SieveClient<'a> {
+impl SieveClient {
     /// Resolves the credentials of `config` into `secrets`, so a command
     /// shared with IMAP and SMTP runs once, then opens the session.
-    pub fn new(
-        views: &'a NetViews,
-        config: SieveConfig,
-        secrets: &mut SecretResolver,
-    ) -> Result<Self> {
+    pub fn new(config: SieveConfig, secrets: &mut SecretResolver) -> Result<Self> {
         secret::resolve(secrets, sieve_secrets(&config)?)?;
         let backend = NetBackend {
             profile: NetProfile::default(),
             tls: &config.tls,
             proxy: config.proxy.as_ref(),
         };
-        let view = views.keep(net::view([backend], secrets)?);
+        let view = net::view([backend], secrets)?;
         Self::open(view, config, secrets)
     }
 
@@ -68,7 +63,7 @@ impl<'a> SieveClient<'a> {
     ///
     /// The session offers the block's ALPN protocols, none when the list
     /// is empty.
-    pub fn open(view: &'a NetView, config: SieveConfig, secrets: &SecretResolver) -> Result<Self> {
+    pub fn open(view: NetView, config: SieveConfig, secrets: &SecretResolver) -> Result<Self> {
         let server = parse_sieve_server(&config.server)?;
         let sasl: Option<Sasl> = match config.sasl {
             Some(_) if server.scheme() == "unix" => None,
@@ -124,12 +119,11 @@ pub fn parse_sieve_server(server: &str) -> Result<Url> {
 
 /// Opens the ManageSieve session of a resolved account, failing when it has
 /// no `[sieve]` block.
-pub fn build_sieve_client<'a>(
-    views: &'a NetViews,
+pub fn build_sieve_client(
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, SieveClient<'a>)> {
+) -> Result<(Account, SieveClient)> {
     let sieve_config = account_config
         .sieve
         .take()
@@ -138,7 +132,7 @@ pub fn build_sieve_client<'a>(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = SieveClient::new(views, sieve_config, &mut SecretResolver::new())?;
+    let client = SieveClient::new(sieve_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 
@@ -170,7 +164,7 @@ mod tests {
 
     /// Connects to `server` without STARTTLS nor authentication, every
     /// read, connect, handshake and write waiting [`DEADLINE`] at most.
-    fn connect_with(server: &str, deadline: Duration) -> anyhow::Result<SieveClient<'static>> {
+    fn connect_with(server: &str, deadline: Duration) -> anyhow::Result<SieveClient> {
         let toml = format!("server = \"{server}\"\nstarttls = false");
         let config: SieveConfig = toml::from_str(&toml).unwrap();
         let secrets = SecretResolver::new();
@@ -180,12 +174,11 @@ mod tests {
             proxy: None,
         };
         let view = net::view_with([backend], &secrets, deadline).unwrap();
-        let view = Box::leak(Box::new(view));
         SieveClient::open(view, config, &secrets)
     }
 
     /// Connects as [`connect_with`] does, with [`DEADLINE`].
-    fn connect(server: &str) -> anyhow::Result<SieveClient<'static>> {
+    fn connect(server: &str) -> anyhow::Result<SieveClient> {
         connect_with(server, DEADLINE)
     }
 

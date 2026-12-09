@@ -78,7 +78,7 @@ const BATCH_MAX_WAIT: Duration = Duration::from_secs(10);
 /// The largest page `messages.list` serves (`maxResults`).
 const LIST_MAX_RESULTS: u32 = 500;
 
-impl GmailClient<'_> {
+impl GmailClient {
     /// Lists every Gmail label as a mailbox, counted by one `labels.get`
     /// each; a label whose count Gmail refuses is listed without, beside.
     pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
@@ -1346,7 +1346,7 @@ mod script_tests {
         json!({"id": id, "labelIds": ["L"]})
     }
 
-    fn gmail(responses: Vec<Vec<u8>>) -> (GmailClient<'static>, Arc<Mutex<Vec<String>>>) {
+    fn gmail(responses: Vec<Vec<u8>>) -> (GmailClient, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
         (GmailClient::over(script), requests)
     }

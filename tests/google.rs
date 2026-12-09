@@ -165,8 +165,7 @@ mod credentialed {
             let signer = Oauth20JwtBearerKey::from_pkcs8_pem(pem)
                 .unwrap_or_else(|_| panic!("{KEY_VAR} holds no PKCS#8 key"));
 
-            let view = NetView::default();
-            let mut app = App::open(&view);
+            let mut app = App::open(NetView::default());
             let mut session = Oauth20Session::new(endpoint.parse().unwrap(), email);
 
             let subject = subject();

@@ -23,13 +23,9 @@ use io_imap::{
     },
 };
 use io_sasl::mechanism::Sasl;
-#[cfg(feature = "smtp")]
-use log::debug;
 use pimalaya_config::secret::{Secret, SecretResolver};
 use url::Url;
 
-#[cfg(feature = "smtp")]
-use crate::config::smtp::SmtpConfig;
 use crate::{
     account::context::Account,
     app::App,
@@ -39,7 +35,6 @@ use crate::{
     net::{self, NetBackend},
     secret,
     server::parse_server,
-    session::NetViews,
 };
 
 /// The size each read buffer starts at, in octets.
@@ -50,9 +45,9 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 const READ_BUFFER_LIMIT: usize = 2 * IMAP_MAX_MESSAGE_LEN;
 
 /// A live IMAP session, its capabilities and the sort fallback policy.
-pub struct ImapClient<'a> {
+pub struct ImapClient {
     /// The catalogue the session runs on.
-    pub app: App<'a>,
+    pub app: App<'static>,
     /// The session, a handle into the catalogue's net module.
     pub session: ImapSession,
     /// How the session connected, which a send filing its copy reopens
@@ -63,62 +58,21 @@ pub struct ImapClient<'a> {
     sort_fallback: Option<bool>,
 }
 
-impl<'a> ImapClient<'a> {
+impl ImapClient {
     /// Resolves the credentials of `config` into `secrets`, then opens the
     /// session with the settings of the `imap` block alone.
-    pub fn new(
-        views: &'a NetViews,
-        config: ImapConfig,
-        secrets: &mut SecretResolver,
-    ) -> Result<Self> {
+    ///
+    /// A send filing its copy here adds the [`net::SMTP`] profile to the
+    /// catalogue at the send (see [`crate::app::late`]).
+    pub fn new(config: ImapConfig, secrets: &mut SecretResolver) -> Result<Self> {
         secret::resolve(secrets, imap_secrets(&config)?)?;
         let backend = NetBackend {
             profile: NetProfile::default(),
             tls: &config.tls,
             proxy: config.proxy.as_ref(),
         };
-        let view = views.keep(net::view([backend], secrets)?);
+        let view = net::view([backend], secrets)?;
         Self::open(view, config, secrets)
-    }
-
-    /// Opens the session as [`Self::new`] does, its catalogue also holding
-    /// the [`net::SMTP`] profile of `smtp` for a send filing its copy here.
-    ///
-    /// SMTP settings that cannot be projected leave the profile out: the
-    /// send projects them again and fails with their error, the reading
-    /// commands never meeting it.
-    #[cfg(feature = "smtp")]
-    pub fn with_smtp(
-        views: &'a NetViews,
-        config: ImapConfig,
-        smtp: &SmtpConfig,
-        secrets: &mut SecretResolver,
-    ) -> Result<Self> {
-        secret::resolve(secrets, imap_secrets(&config)?)?;
-
-        let imap = NetBackend {
-            profile: NetProfile::default(),
-            tls: &config.tls,
-            proxy: config.proxy.as_ref(),
-        };
-        let smtp = NetBackend {
-            profile: net::SMTP,
-            tls: &smtp.tls,
-            proxy: smtp.proxy.as_ref(),
-        };
-        let password = smtp.proxy.and_then(|proxy| proxy.password.as_ref());
-        let both =
-            secret::resolve(secrets, password).and_then(|()| net::view([imap, smtp], secrets));
-
-        let view = match both {
-            Ok(view) => view,
-            Err(err) => {
-                debug!("leave SMTP out of the IMAP session's catalogue: {err:#}");
-                net::view([imap], secrets)?
-            }
-        };
-
-        Self::open(views.keep(view), config, secrets)
     }
 
     /// Opens the connection with the default profile of `view`, logging in
@@ -127,7 +81,7 @@ impl<'a> ImapClient<'a> {
     /// A `unix://` sirup socket greets with PREAUTH, so it negotiates no
     /// SASL. The session offers the block's ALPN protocols, none when the
     /// list is empty.
-    pub fn open(view: &'a NetView, config: ImapConfig, secrets: &SecretResolver) -> Result<Self> {
+    pub fn open(view: NetView, config: ImapConfig, secrets: &SecretResolver) -> Result<Self> {
         let sort_fallback = config.sort.fallback;
         let auto_id = resolve_auto_id_params(&config.id)?;
         let server = parse_imap_server(&config.server)?;
@@ -242,12 +196,11 @@ fn imap_secrets(config: &ImapConfig) -> Result<Vec<&Secret>> {
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[imap]` block.
-pub fn build_imap_client<'a>(
-    views: &'a NetViews,
+pub fn build_imap_client(
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, ImapClient<'a>)> {
+) -> Result<(Account, ImapClient)> {
     let imap_config = account_config
         .imap
         .take()
@@ -256,7 +209,7 @@ pub fn build_imap_client<'a>(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = ImapClient::new(views, imap_config, &mut SecretResolver::new())?;
+    let client = ImapClient::new(imap_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 
@@ -367,7 +320,7 @@ mod tests {
 
     /// Connects to `server` without authenticating, every read, connect,
     /// handshake and write waiting [`DEADLINE`] at most.
-    fn connect(server: &str) -> anyhow::Result<ImapClient<'static>> {
+    fn connect(server: &str) -> anyhow::Result<ImapClient> {
         let config: ImapConfig = toml::from_str(&format!("server = \"{server}\"")).unwrap();
         let secrets = SecretResolver::new();
         let backend = NetBackend {
@@ -376,7 +329,6 @@ mod tests {
             proxy: None,
         };
         let view = net::view_with([backend], &secrets, DEADLINE).unwrap();
-        let view = Box::leak(Box::new(view));
         ImapClient::open(view, config, &secrets)
     }
 

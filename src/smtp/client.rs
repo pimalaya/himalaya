@@ -34,7 +34,6 @@ use crate::{
     net::{self, NetBackend},
     secret,
     server::parse_server,
-    session::NetViews,
 };
 
 /// The size each read buffer starts at, in octets.
@@ -45,33 +44,29 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 const READ_BUFFER_LIMIT: usize = 2 * SMTP_MAX_REPLY_LEN;
 
 /// An SMTP session, for sending messages.
-pub struct SmtpClient<'a> {
+pub struct SmtpClient {
     /// The catalogue the session runs on.
-    pub app: App<'a>,
+    pub app: App<'static>,
     /// The session, a handle into the catalogue's net module.
     pub session: SmtpSession,
     /// The capability lines of the last EHLO, keyword first.
     pub capabilities: Vec<Cow<'static, str>>,
 }
 
-impl<'a> SmtpClient<'a> {
+impl SmtpClient {
     /// Resolves the credentials of `config` into `secrets`, then opens the
     /// SMTP connection (TCP/TLS/STARTTLS, greeting, EHLO, SASL).
     ///
     /// A `unix://` sirup socket is already authenticated, so it negotiates
     /// no SASL.
-    pub fn new(
-        views: &'a NetViews,
-        config: SmtpConfig,
-        secrets: &mut SecretResolver,
-    ) -> Result<Self> {
-        let view = views.keep(smtp_view(&config, secrets)?);
+    pub fn new(config: SmtpConfig, secrets: &mut SecretResolver) -> Result<Self> {
+        let view = smtp_view(&config, secrets)?;
         Self::open(view, config, secrets)
     }
 
     /// Opens the connection with the [`net::SMTP`] profile of `view`,
     /// authenticating with the credentials `secrets` resolved.
-    pub fn open(view: &'a NetView, config: SmtpConfig, secrets: &SecretResolver) -> Result<Self> {
+    pub fn open(view: NetView, config: SmtpConfig, secrets: &SecretResolver) -> Result<Self> {
         let domain: SmtpEhloDomain<'static> = Ipv4Addr::new(127, 0, 0, 1).into();
         let server = parse_smtp_server(&config.server)?;
         let sasl: Option<Sasl> = match config.sasl {
@@ -152,12 +147,11 @@ pub fn parse_smtp_server(server: &str) -> Result<Url> {
 /// Bails when the account declares no `[smtp]` block. The account rides
 /// along for uniformity with the other builders, the SMTP subcommands
 /// ignoring it.
-pub fn build_smtp_client<'a>(
-    views: &'a NetViews,
+pub fn build_smtp_client(
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, SmtpClient<'a>)> {
+) -> Result<(Account, SmtpClient)> {
     let smtp_config = account_config
         .smtp
         .take()
@@ -166,7 +160,7 @@ pub fn build_smtp_client<'a>(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = SmtpClient::new(views, smtp_config, &mut SecretResolver::new())?;
+    let client = SmtpClient::new(smtp_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 
@@ -203,7 +197,7 @@ mod tests {
 
     /// Connects to `server` without authenticating, every read, connect,
     /// handshake and write waiting [`DEADLINE`] at most.
-    fn connect(server: &str) -> anyhow::Result<SmtpClient<'static>> {
+    fn connect(server: &str) -> anyhow::Result<SmtpClient> {
         let config: SmtpConfig = toml::from_str(&format!("server = \"{server}\"")).unwrap();
         let secrets = SecretResolver::new();
         let backend = NetBackend {
@@ -212,7 +206,6 @@ mod tests {
             proxy: None,
         };
         let view = net::view_with([backend], &secrets, DEADLINE).unwrap();
-        let view = Box::leak(Box::new(view));
         SmtpClient::open(view, config, &secrets)
     }
 

@@ -18,8 +18,7 @@ pub fn resolve<'s>(
     resolver: &mut SecretResolver,
     secrets: impl IntoIterator<Item = &'s Secret>,
 ) -> Result<()> {
-    let view = NetView::default();
-    let mut app = App::open(&view);
+    let mut app = App::open(NetView::default());
 
     for secret in secrets {
         app.run(|io| resolver.resolve(io, secret))?;

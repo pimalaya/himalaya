@@ -163,8 +163,7 @@ mod credentialed {
         ]);
         let endpoint = format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token");
 
-        let view = NetView::default();
-        let mut app = App::open(&view);
+        let mut app = App::open(NetView::default());
         let mut session = Oauth20Session::new(endpoint.parse().unwrap(), client_id);
         session.client_secret = Some(SecretString::from(secret));
 

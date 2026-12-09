@@ -24,7 +24,7 @@ use pimalaya_config::{
 
 #[cfg(feature = "imap")]
 use crate::config::imap::ImapConfig;
-use crate::{cli::resolve_account, error::ErrorCode, session::NetViews, unified::backend::Backend};
+use crate::{cli::resolve_account, error::ErrorCode, unified::backend::Backend};
 
 /// Validate the account configuration.
 ///
@@ -80,25 +80,12 @@ impl AccountCheckCommand {
             allow(unused_mut, unused_variables)
         )]
         let mut resolver = SecretResolver::new();
-        #[cfg_attr(
-            not(any(
-                feature = "imap",
-                feature = "jmap",
-                feature = "gmail",
-                feature = "msgraph",
-                feature = "maildir",
-                feature = "smtp",
-                feature = "sieve"
-            )),
-            allow(unused_variables)
-        )]
-        let views = NetViews::default();
 
         #[cfg(feature = "imap")]
         if backend.allows_imap()
             && let Some(imap_config) = &account_config.imap
         {
-            let result = connect_imap(&views, imap_config, &mut resolver);
+            let result = connect_imap(imap_config, &mut resolver);
             let encrypted = crate::imap::client::parse_imap_server(&imap_config.server)
                 .is_ok_and(|server| server.scheme() == "imaps" || imap_config.starttls);
             backends.push(check(
@@ -112,7 +99,7 @@ impl AccountCheckCommand {
         if backend.allows_jmap()
             && let Some(jmap_config) = &account_config.jmap
         {
-            let result = connect_jmap(&views, jmap_config, &mut resolver);
+            let result = connect_jmap(jmap_config, &mut resolver);
             let encrypted = crate::jmap::client::parse_server_url(&jmap_config.server)
                 .is_ok_and(|server| server.scheme() == "https");
             backends.push(check(
@@ -126,7 +113,7 @@ impl AccountCheckCommand {
         if backend.allows_gmail()
             && let Some(gmail_config) = &account_config.gmail
         {
-            let result = connect_gmail(&views, gmail_config, &mut resolver);
+            let result = connect_gmail(gmail_config, &mut resolver);
             backends.push(check("gmail", result, tls_check(&gmail_config.tls, true)));
         }
 
@@ -134,7 +121,7 @@ impl AccountCheckCommand {
         if backend.allows_msgraph()
             && let Some(msgraph_config) = &account_config.msgraph
         {
-            let result = connect_msgraph(&views, msgraph_config, &mut resolver);
+            let result = connect_msgraph(msgraph_config, &mut resolver);
             backends.push(check(
                 "msgraph",
                 result,
@@ -146,7 +133,7 @@ impl AccountCheckCommand {
         if backend.allows_maildir()
             && let Some(maildir_config) = &account_config.maildir
         {
-            let result = connect_maildir(&views, maildir_config);
+            let result = connect_maildir(maildir_config);
             backends.push(check("maildir", result, None));
         }
 
@@ -168,7 +155,7 @@ impl AccountCheckCommand {
         if backend.allows_smtp()
             && let Some(smtp_config) = &account_config.smtp
         {
-            let result = connect_smtp(&views, smtp_config, &mut resolver);
+            let result = connect_smtp(smtp_config, &mut resolver);
             let encrypted = crate::smtp::client::parse_smtp_server(&smtp_config.server)
                 .is_ok_and(|server| server.scheme() == "smtps" || smtp_config.starttls);
             backends.push(check(
@@ -182,7 +169,7 @@ impl AccountCheckCommand {
         if backend.allows_sieve()
             && let Some(sieve_config) = &account_config.sieve
         {
-            let result = connect_sieve(&views, sieve_config, &mut resolver);
+            let result = connect_sieve(sieve_config, &mut resolver);
             let encrypted = crate::sieve::client::parse_sieve_server(&sieve_config.server)
                 .is_ok_and(|server| {
                     let starttls = sieve_config.starttls.unwrap_or(server.scheme() == "sieve");
@@ -219,25 +206,20 @@ impl AccountCheckCommand {
 
 /// Opens an authenticated IMAP session and drops it.
 #[cfg(feature = "imap")]
-fn connect_imap(
-    views: &NetViews,
-    imap_config: &ImapConfig,
-    resolver: &mut SecretResolver,
-) -> Result<()> {
-    let _client = crate::imap::client::ImapClient::new(views, imap_config.clone(), resolver)?;
+fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Result<()> {
+    let _client = crate::imap::client::ImapClient::new(imap_config.clone(), resolver)?;
     Ok(())
 }
 
 /// Opens a JMAP client and fetches the session object.
 #[cfg(feature = "jmap")]
 fn connect_jmap(
-    views: &NetViews,
     jmap_config: &crate::config::jmap::JmapConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
     use crate::jmap::client::JmapClient;
 
-    JmapClient::new(views, jmap_config.clone(), resolver)?;
+    JmapClient::new(jmap_config.clone(), resolver)?;
 
     Ok(())
 }
@@ -245,7 +227,6 @@ fn connect_jmap(
 /// Opens a Gmail client and fetches the account profile.
 #[cfg(feature = "gmail")]
 fn connect_gmail(
-    views: &NetViews,
     gmail_config: &crate::config::gmail::GmailConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
@@ -253,7 +234,7 @@ fn connect_gmail(
 
     use crate::gmail::client::GmailClient;
 
-    let mut client = GmailClient::new(views, gmail_config.clone(), resolver)?;
+    let mut client = GmailClient::new(gmail_config.clone(), resolver)?;
     client.app.gmail_profile_get(&mut client.session)?;
 
     Ok(())
@@ -262,7 +243,6 @@ fn connect_gmail(
 /// Opens a Microsoft Graph client and fetches the signed-in user.
 #[cfg(feature = "msgraph")]
 fn connect_msgraph(
-    views: &NetViews,
     msgraph_config: &crate::config::msgraph::MsgraphConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
@@ -270,7 +250,7 @@ fn connect_msgraph(
 
     use crate::msgraph::client::MsgraphClient;
 
-    let mut client = MsgraphClient::new(views, msgraph_config.clone(), resolver)?;
+    let mut client = MsgraphClient::new(msgraph_config.clone(), resolver)?;
     client.app.msgraph_user_get(&mut client.session)?;
 
     Ok(())
@@ -279,13 +259,10 @@ fn connect_msgraph(
 /// Checks that the Maildir root is a directory and lists its Maildirs, so
 /// a store the listing cannot walk fails here rather than on first use.
 #[cfg(feature = "maildir")]
-fn connect_maildir(
-    views: &NetViews,
-    maildir_config: &crate::config::maildir::MaildirConfig,
-) -> Result<()> {
+fn connect_maildir(maildir_config: &crate::config::maildir::MaildirConfig) -> Result<()> {
     use crate::maildir::client::MaildirClient;
 
-    let mut client = MaildirClient::new(views, maildir_config.clone());
+    let mut client = MaildirClient::new(maildir_config.clone());
     client.list_mailboxes(false)?;
 
     Ok(())
@@ -341,22 +318,20 @@ fn connect_pimdir(pimdir_config: &crate::config::pimdir::PimdirConfig) -> Result
 /// Opens an authenticated SMTP session and drops it.
 #[cfg(feature = "smtp")]
 fn connect_smtp(
-    views: &NetViews,
     smtp_config: &crate::config::smtp::SmtpConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    let _client = crate::smtp::client::SmtpClient::new(views, smtp_config.clone(), resolver)?;
+    let _client = crate::smtp::client::SmtpClient::new(smtp_config.clone(), resolver)?;
     Ok(())
 }
 
 /// Opens an authenticated ManageSieve session and drops it.
 #[cfg(feature = "sieve")]
 fn connect_sieve(
-    views: &NetViews,
     sieve_config: &crate::config::sieve::SieveConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    let _client = crate::sieve::client::SieveClient::new(views, sieve_config.clone(), resolver)?;
+    let _client = crate::sieve::client::SieveClient::new(sieve_config.clone(), resolver)?;
     Ok(())
 }
 

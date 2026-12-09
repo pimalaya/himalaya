@@ -36,7 +36,6 @@ use crate::{
     net::{self, NetBackend},
     refusal::Refusal,
     secret,
-    session::NetViews,
     unified::email::mailbox::{MailboxIndex, MailboxRole},
 };
 
@@ -61,9 +60,9 @@ pub struct GmailRawPage {
 }
 
 /// A live Gmail client and the label index it caches.
-pub struct GmailClient<'a> {
+pub struct GmailClient {
     /// The catalogue the commands run on.
-    pub app: App<'a>,
+    pub app: App<'static>,
     /// The connections, the credential and the mailbox owner.
     pub session: GmailSession,
     /// The labels [`Self::resolve_mailbox_id`] maps names and roles
@@ -71,18 +70,14 @@ pub struct GmailClient<'a> {
     label_index: Option<MailboxIndex>,
 }
 
-impl<'a> GmailClient<'a> {
+impl GmailClient {
     /// Builds the client of the Gmail REST API with the configured bearer
     /// credential and user id; the connection opens at the first request.
     ///
     /// The token and the proxy password go through `secrets`, so an
     /// account naming one command here and in another block spawns it
-    /// once; the network settings are kept in `views`.
-    pub fn new(
-        views: &'a NetViews,
-        config: GmailConfig,
-        secrets: &mut SecretResolver,
-    ) -> Result<Self> {
+    /// once.
+    pub fn new(config: GmailConfig, secrets: &mut SecretResolver) -> Result<Self> {
         let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
         secret::resolve(secrets, [&config.auth.token].into_iter().chain(password))?;
 
@@ -92,7 +87,7 @@ impl<'a> GmailClient<'a> {
             tls: &config.tls,
             proxy: config.proxy.as_ref(),
         };
-        let view = views.keep(net::view([backend], secrets)?);
+        let view = net::view([backend], secrets)?;
 
         let mut app = App::open(view);
         app.buffers = ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT);
@@ -229,14 +224,13 @@ impl<'a> GmailClient<'a> {
 }
 
 #[cfg(test)]
-impl GmailClient<'static> {
+impl GmailClient {
     /// A client over `script`, its idle connections reused unchecked so
     /// that each read takes the next canned response.
     ///
     /// It sends the token `token` for the mailbox `me`.
     pub(crate) fn over(script: crate::http_script::Script) -> Self {
-        let views = Box::leak(Box::<NetViews>::default());
-        let view = views.keep(io_free_hosts::net::view::NetView::default());
+        let view = io_free_hosts::net::view::NetView::default();
         let mut app = App::open(view);
         app.modules.net = crate::http_script::NetModule::Script(script);
 
@@ -267,12 +261,11 @@ impl GmailClient<'static> {
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[gmail]` block.
-pub fn build_gmail_client<'a>(
-    views: &'a NetViews,
+pub fn build_gmail_client(
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, GmailClient<'a>)> {
+) -> Result<(Account, GmailClient)> {
     let gmail_config = account_config
         .gmail
         .take()
@@ -281,7 +274,7 @@ pub fn build_gmail_client<'a>(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = GmailClient::new(views, gmail_config, &mut SecretResolver::new())?;
+    let client = GmailClient::new(gmail_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 

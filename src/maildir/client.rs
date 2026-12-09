@@ -34,7 +34,6 @@ use crate::{
         maildir::{MaildirConfig, MaildirKeywordHeaderConfig, MaildirLayoutConfig},
     },
     error::{mailbox_duplicate, mailbox_not_found},
-    session::NetViews,
     unified::email::mailbox::{validate_level, validate_name},
 };
 
@@ -56,9 +55,9 @@ impl From<MaildirKeywordHeaderConfig> for KeywordHeader {
 }
 
 /// A Maildir client rooted at the configured store.
-pub struct MaildirClient<'a> {
+pub struct MaildirClient {
     /// The catalogue the operations run on.
-    pub app: App<'a>,
+    pub app: App<'static>,
     /// The store, its layout and the options of its operations.
     pub session: MaildirSession,
     /// The filesystem root, kept here so a command joins a sub-path
@@ -66,16 +65,15 @@ pub struct MaildirClient<'a> {
     pub root: PathBuf,
 }
 
-impl<'a> MaildirClient<'a> {
-    /// Builds a client rooted at the configured Maildir path, its
-    /// catalogue kept in `views`.
-    pub fn new(views: &'a NetViews, config: MaildirConfig) -> Self {
+impl MaildirClient {
+    /// Builds a client rooted at the configured Maildir path.
+    pub fn new(config: MaildirConfig) -> Self {
         let root = config.root.clone();
         let mut session = MaildirSession::new(root.to_string_lossy().into_owned());
         session.store.maildirpp = config.layout == MaildirLayoutConfig::MaildirPlusPlus;
         session.options.dovecot_keywords = config.keywords.dovecot;
         session.options.keywords_header = config.keywords.header.map(Into::into);
-        let app = App::open(views.keep(NetView::default()));
+        let app = App::open(NetView::default());
 
         Self { app, session, root }
     }
@@ -241,12 +239,11 @@ impl<'a> MaildirClient<'a> {
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[maildir]` block.
-pub fn build_maildir_client<'a>(
-    views: &'a NetViews,
+pub fn build_maildir_client(
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, MaildirClient<'a>)> {
+) -> Result<(Account, MaildirClient)> {
     let maildir_config = account_config
         .maildir
         .take()
@@ -255,7 +252,7 @@ pub fn build_maildir_client<'a>(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    Ok((account, MaildirClient::new(views, maildir_config)))
+    Ok((account, MaildirClient::new(maildir_config)))
 }
 
 /// Rejects a folder name empty, absolute, with a `..`, or naming the root,
@@ -327,18 +324,14 @@ mod tests {
     use crate::{
         config::maildir::{MaildirConfig, MaildirLayoutConfig},
         error::ErrorCode,
-        session::NetViews,
     };
 
-    fn client(root: &Path, layout: MaildirLayoutConfig) -> MaildirClient<'static> {
-        MaildirClient::new(
-            Box::leak(Box::new(NetViews::default())),
-            MaildirConfig {
-                root: root.to_path_buf(),
-                keywords: Default::default(),
-                layout,
-            },
-        )
+    fn client(root: &Path, layout: MaildirLayoutConfig) -> MaildirClient {
+        MaildirClient::new(MaildirConfig {
+            root: root.to_path_buf(),
+            keywords: Default::default(),
+            layout,
+        })
     }
 
     fn maildir_at(path: &Path) {
@@ -374,15 +367,11 @@ mod tests {
 
     #[test]
     fn mailbox_name_is_relative_to_the_root() {
-        let views = NetViews::default();
-        let mut client = MaildirClient::new(
-            &views,
-            MaildirConfig {
-                root: PathBuf::from("/mail"),
-                keywords: Default::default(),
-                layout: Default::default(),
-            },
-        );
+        let mut client = MaildirClient::new(MaildirConfig {
+            root: PathBuf::from("/mail"),
+            keywords: Default::default(),
+            layout: Default::default(),
+        });
 
         let mut name = |path: &str| client.mailbox_name(&Maildir::from(path));
         assert_eq!(name("/mail/Archive"), "Archive");

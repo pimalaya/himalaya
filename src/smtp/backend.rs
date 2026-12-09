@@ -23,7 +23,7 @@ use crate::{
     error::ErrorCode, smtp::client::SmtpClient, unified::email::submission::SubmissionEnvelope,
 };
 
-impl SmtpClient<'_> {
+impl SmtpClient {
     /// Runs the RFC 5321 mail transaction (MAIL FROM / RCPT TO / DATA)
     /// for `raw`, deriving the envelope from its headers.
     ///

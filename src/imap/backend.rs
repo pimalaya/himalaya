@@ -80,7 +80,7 @@ use crate::{
     },
 };
 
-impl ImapClient<'_> {
+impl ImapClient {
     /// Lists every selectable mailbox, following each with a `STATUS`
     /// when counts were asked for.
     ///
@@ -1953,7 +1953,7 @@ mod tests {
 
         let config: ImapConfig = toml::from_str(&format!("server = \"imap://{addr}\"")).unwrap();
         let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = ImapClient::new(Box::leak(Box::default()), config, &mut secrets).unwrap();
+        let mut client = ImapClient::new(config, &mut secrets).unwrap();
         let query: SearchEmailsQuery = "date:2026-11-14T10:00:01+01:00..".parse().unwrap();
         let page = client
             .search_envelopes("INBOX", Some(&query), None, None, false)
@@ -2230,7 +2230,6 @@ mod tests {
             config::imap::ImapConfig,
             error::ErrorCode,
             imap::client::ImapClient,
-            session::NetViews,
             unified::email::{
                 flag::{Flag, FlagOp, IanaFlag},
                 outcome::Outcome,
@@ -2395,11 +2394,10 @@ mod tests {
             (format!("imap://{addr}"), handle)
         }
 
-        fn client(server: &str) -> ImapClient<'static> {
+        fn client(server: &str) -> ImapClient {
             let config: ImapConfig = toml::from_str(&format!("server = \"{server}\"")).unwrap();
-            let views = Box::leak(Box::<NetViews>::default());
             let mut secrets = pimalaya_config::secret::SecretResolver::new();
-            ImapClient::new(views, config, &mut secrets).unwrap()
+            ImapClient::new(config, &mut secrets).unwrap()
         }
 
         /// Runs `op` against a scripted server, returning its count, the

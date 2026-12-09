@@ -32,7 +32,6 @@ use crate::{
     net::{self, NetBackend},
     secret,
     server::parse_server,
-    session::NetViews,
     unified::email::mailbox::{MailboxIndex, MailboxRole},
 };
 
@@ -46,9 +45,9 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 const READ_BUFFER_LIMIT: usize = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
 
 /// A live JMAP session and the mailbox index it caches.
-pub struct JmapClient<'a> {
+pub struct JmapClient {
     /// The catalogue the commands run on.
-    pub app: App<'a>,
+    pub app: App<'static>,
     /// The connections, one per origin, the credential and the session.
     pub state: JmapClientState,
     /// The `[jmap]` block the session was opened from.
@@ -58,23 +57,19 @@ pub struct JmapClient<'a> {
     mailbox_index: Option<MailboxIndex>,
 }
 
-impl<'a> JmapClient<'a> {
+impl JmapClient {
     /// Establishes the session, discovering the endpoint through
     /// `/.well-known/jmap` when the configuration names an authority.
     ///
     /// The credential and the proxy password go through `secrets`, so an
     /// account naming one command here and in another block spawns it
-    /// once; the network settings are kept in `views`.
-    pub fn new(
-        views: &'a NetViews,
-        config: JmapConfig,
-        secrets: &mut SecretResolver,
-    ) -> Result<Self> {
+    /// once.
+    pub fn new(config: JmapConfig, secrets: &mut SecretResolver) -> Result<Self> {
         let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
         secret::resolve(secrets, config.auth.secrets().chain(password))?;
 
         let http_auth = jmap_http_auth(&config.auth, secrets)?;
-        let view = views.keep(net_view(&config, secrets)?);
+        let view = net_view(&config, secrets)?;
         let url = parse_server_url(&config.server)?;
         let mut client = Self::open(view, config, http_auth);
         client.app.jmap_session_get(&mut client.state, &url)?;
@@ -83,7 +78,7 @@ impl<'a> JmapClient<'a> {
     }
 
     /// The client of `config` over `view`, its session not read yet.
-    pub fn open(view: &'a NetView, config: JmapConfig, http_auth: SecretString) -> Self {
+    pub fn open(view: NetView, config: JmapConfig, http_auth: SecretString) -> Self {
         let mut app = App::open(view);
         app.buffers = ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT);
 
@@ -136,15 +131,14 @@ impl<'a> JmapClient<'a> {
 }
 
 #[cfg(test)]
-impl JmapClient<'static> {
+impl JmapClient {
     /// A client over `session`, its network `script`, its idle connections
     /// reused unchecked so that each read takes the next canned response.
     pub(crate) fn scripted(
         script: crate::http_script::Script,
         session: io_jmap::rfc8620::session::JmapSession,
     ) -> Self {
-        let views = Box::leak(Box::<NetViews>::default());
-        let view = views.keep(NetView::default());
+        let view = NetView::default();
         let config = JmapConfig {
             server: String::from("https://jmap.example.org"),
             tls: Default::default(),
@@ -180,12 +174,11 @@ impl JmapAuthConfig {
 /// beside the merged [`Account`].
 ///
 /// Bails when the account declares no `[jmap]` block.
-pub fn build_jmap_client<'a>(
-    views: &'a NetViews,
+pub fn build_jmap_client(
     config: Config,
     name: String,
     mut account_config: AccountConfig,
-) -> Result<(Account, JmapClient<'a>)> {
+) -> Result<(Account, JmapClient)> {
     let jmap_config = account_config
         .jmap
         .take()
@@ -194,7 +187,7 @@ pub fn build_jmap_client<'a>(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let client = JmapClient::new(views, jmap_config, &mut SecretResolver::new())?;
+    let client = JmapClient::new(jmap_config, &mut SecretResolver::new())?;
     Ok((account, client))
 }
 
@@ -282,7 +275,7 @@ mod tests {
 
         use io_jmap::client::JmapRun;
 
-        use crate::{config::jmap::JmapConfig, jmap::client::JmapClient, session::NetViews};
+        use crate::{config::jmap::JmapConfig, jmap::client::JmapClient};
 
         fn answer(listener: TcpListener, body: String, accepted: Arc<AtomicUsize>) {
             for stream in listener.incoming() {
@@ -331,8 +324,7 @@ mod tests {
         let config = format!("server = \"{api_url}/session\"\nauth.header.command = {command:?}\n");
         let config: JmapConfig = toml::from_str(&config).unwrap();
 
-        let views = NetViews::default();
-        let mut client = JmapClient::new(&views, config, &mut SecretResolver::new()).unwrap();
+        let mut client = JmapClient::new(config, &mut SecretResolver::new()).unwrap();
         for blob in ["B1", "B2"] {
             let url = url::Url::parse(&format!("{blob_url}/download/A/{blob}")).unwrap();
             let blob = client
@@ -401,8 +393,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
 
             thread::spawn(move || {
-                let view = view();
-                let mut app = App::open(&view);
+                let mut app = App::open(view());
                 let mut layer = HttpLayer::default();
                 let _ = tx.send(app.http_send(&mut layer, request).map(|_| ()));
             });
@@ -513,8 +504,7 @@ mod tests {
                 sent_mailbox_id: None,
             };
 
-            let view = view();
-            let mut client = JmapClient::open(&view, config, SecretString::from("token"));
+            let mut client = JmapClient::open(view(), config, SecretString::from("token"));
             let _ = client.app.jmap_session_get(&mut client.state, &url);
 
             peer.join().unwrap()

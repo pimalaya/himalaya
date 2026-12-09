@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use io_free::net::connect::NetProfile;
 use io_free_hosts::net::view::NetView;
 use pimalaya_config::{
-    net::{ProxyConfig, TlsConfig, profile_view},
+    net::{ProxyConfig, ProxyConfigError, TlsConfig, profile_view},
     secret::SecretResolver,
 };
 
@@ -74,7 +74,7 @@ pub fn view_with<'c>(
             readable(&client.key, "TLS client key")?;
         }
 
-        let profile = profile_view(backend.tls, backend.proxy, secrets)?;
+        let profile = profile_view(backend.tls, backend.proxy, secrets).map_err(proxy_error)?;
         view.profiles.insert(backend.profile, profile);
     }
 
@@ -86,4 +86,50 @@ fn readable(path: &Path, what: &str) -> Result<()> {
     File::open(path)
         .map(|_| ())
         .with_context(|| format!("Cannot read {what} `{}`", path.display()))
+}
+
+/// The error of a `proxy` table that cannot be projected: a refused URL
+/// reads as the URL's own error, its causes after it.
+fn proxy_error(err: ProxyConfigError) -> anyhow::Error {
+    match err {
+        ProxyConfigError::Url(err) => anyhow::Error::new(err),
+        err => anyhow::Error::new(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use io_free::net::connect::NetProfile;
+    use pimalaya_config::{
+        net::{ProxyConfig, TlsConfig},
+        secret::SecretResolver,
+    };
+
+    use crate::net::{NetBackend, view};
+
+    /// A refused proxy URL is the error itself, as Himalaya always showed
+    /// it, rather than a generic message with the URL's error as source.
+    #[test]
+    fn a_refused_proxy_url_reads_as_its_own_error() {
+        let tls = TlsConfig::default();
+        let proxy = ProxyConfig {
+            url: String::from("https://proxy.example.com:3128"),
+            username: None,
+            password: None,
+        };
+        let backend = NetBackend {
+            profile: NetProfile::default(),
+            tls: &tls,
+            proxy: Some(&proxy),
+        };
+
+        let err = view([backend], &SecretResolver::new()).unwrap_err();
+        let shown = err.to_string();
+
+        assert!(
+            shown.starts_with("Proxy url https://proxy.example.com:3128 "),
+            "{shown}"
+        );
+        assert!(shown.contains("`http://`"), "{shown}");
+    }
 }

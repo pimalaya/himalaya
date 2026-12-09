@@ -244,14 +244,14 @@ mod tests {
 
     /// A client over a session naming `a1` as the mail account, its
     /// requests answered by `responses`.
-    fn client(responses: Vec<serde_json::Value>) -> JmapClient<'static> {
+    fn client(responses: Vec<serde_json::Value>) -> JmapClient {
         client_and_requests(responses).0
     }
 
     /// A client as [`client`] builds it, beside the requests it sends.
     fn client_and_requests(
         responses: Vec<serde_json::Value>,
-    ) -> (JmapClient<'static>, Arc<Mutex<Vec<String>>>) {
+    ) -> (JmapClient, Arc<Mutex<Vec<String>>>) {
         let session: JmapSession = serde_json::from_value(json!({
             "username": "u",
             "accounts": {},

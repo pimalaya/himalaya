@@ -85,7 +85,7 @@ const BATCH_RETRIES: usize = 3;
 /// The longest `Retry-After` honoured between two tries, in seconds.
 const BATCH_MAX_WAIT: u64 = 10;
 
-impl MsgraphClient<'_> {
+impl MsgraphClient {
     /// Lists every Graph mail folder as a mailbox named by its path, counted
     /// through `$batch`; one whose count Graph refuses is listed without.
     pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
@@ -1337,7 +1337,7 @@ mod count_tests {
 
     /// A client over a Graph server answering `bodies` in order, each a
     /// 200 carrying JSON, and the requests it reads.
-    pub(super) fn graph(bodies: &[Value]) -> (MsgraphClient<'static>, Arc<Mutex<Vec<String>>>) {
+    pub(super) fn graph(bodies: &[Value]) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
         let responses = bodies
             .iter()
             .map(|body| ok("application/json", &body.to_string()));
@@ -1637,7 +1637,7 @@ mod read_tests {
 
     /// A client over a Graph server answering `responses` in order, and
     /// the requests it reads.
-    fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient<'static>, Arc<Mutex<Vec<String>>>) {
+    fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
         let (script, requests) = Script::new(responses);
         (MsgraphClient::over(script), requests)
     }
