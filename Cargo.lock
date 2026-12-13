@@ -931,10 +931,12 @@ dependencies = [
 [[package]]
 name = "io-free"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free?branch=master#15e338afe70df6271f0eeb95139e24cfd3bb385b"
 
 [[package]]
 name = "io-free-hosts"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free-hosts?branch=master#244120c8b8e2e97c5fcf6dda0f41528c75470221"
 dependencies = [
  "dbus",
  "getrandom 0.4.3",
@@ -953,6 +955,7 @@ dependencies = [
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#baa33674e2f813612a19de9b7f244000ea3a1059"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -968,6 +971,7 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#cde3dba593707b2697231996800f97cafacfd6c6"
 dependencies = [
  "base64-codec",
  "httparse",
@@ -982,6 +986,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#46c97f845515a881357af05a7ede56d3aec4c1cf"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -998,6 +1003,7 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#ae033fa0a3ffa4f51455c3404e9d868f845cad01"
 dependencies = [
  "io-free",
  "io-http",
@@ -1012,6 +1018,7 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#9ade6a2def732c2a7c9c2e786841e46c22f1d577"
 dependencies = [
  "gethostname",
  "io-free",
@@ -1021,6 +1028,7 @@ dependencies = [
 [[package]]
 name = "io-managesieve"
 version = "0.6.0"
+source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#d7fa9e482b62233574e7c0b3f90a19877299a8f8"
 dependencies = [
  "base64",
  "io-free",
@@ -1033,6 +1041,7 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#101ac7533edad84544897cb7a5fba330e542ad2c"
 dependencies = [
  "io-free",
  "io-free-hosts",
@@ -1047,6 +1056,7 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
+source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#8b3da3f6be73af461c2ca76dd32f82e5eb9ac7f3"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -1062,6 +1072,7 @@ dependencies = [
 [[package]]
 name = "io-oauth"
 version = "0.8.0"
+source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#15797039e3325e172afdd934df3445ade961837f"
 dependencies = [
  "base64-codec",
  "getrandom 0.4.3",
@@ -1080,6 +1091,7 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-pim#099b3f085629c5b8bc498bd56aa17082107d309c"
 dependencies = [
  "io-free",
  "log",
@@ -1089,6 +1101,8 @@ dependencies = [
 [[package]]
 name = "io-pimdir"
 version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "afa34398376964bf05f28d269bbf84fd28152f70a6233500a068243b50f4fb22"
 dependencies = [
  "blake3",
  "encoding_rs",
@@ -1126,6 +1140,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#b9cd490c0730611bc03a83d3a2cc42bde843ecdc"
 dependencies = [
  "base64-codec",
  "bounded-static",
@@ -1142,6 +1157,7 @@ dependencies = [
 [[package]]
 name = "io-socks"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-socks?branch=master#aa4f059e6984f23ddf2f53dca9a10981cc4a92dc"
 dependencies = [
  "io-free",
  "log",
@@ -1592,6 +1608,7 @@ dependencies = [
 [[package]]
 name = "pimalaya-config"
 version = "0.6.0"
+source = "git+https://github.com/pimalaya/config?branch=coroutine-v2#33d12e546a59fc884e286d7f6c2f824022564443"
 dependencies = [
  "io-free",
  "io-free-hosts",
@@ -2682,27 +2699,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[patch.unused]]
-name = "io-gcal"
-version = "0.6.0"
-
-[[patch.unused]]
-name = "io-gpeople"
-version = "0.9.1"
-
-[[patch.unused]]
-name = "io-gtasks"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "io-pim-discovery"
-version = "0.15.0"
-
-[[patch.unused]]
-name = "io-vdir"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "io-webdav"
-version = "0.14.0"
