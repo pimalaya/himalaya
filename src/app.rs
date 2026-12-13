@@ -1,8 +1,8 @@
 //! # App
 //!
 //! Himalaya's catalogue: the io-free-hosts modules every protocol runs
-//! its coroutines on, io-imap's tag module when IMAP is built, and the
-//! filesystem module io-mbox's lock host replaces when mbox is built.
+//! its coroutines on, and the filesystem module io-mbox's lock host
+//! replaces when mbox is built.
 //!
 //! An [`App`] is built from the [`NetView`] of the backends it connects
 //! (see [`crate::net`]), which it shares: a client owns one, its sessions
@@ -16,18 +16,6 @@ use std::sync::Arc;
 
 use io_free_hosts::net::view::NetView;
 
-#[cfg(feature = "imap")]
-io_free::app! {
-    net: crate::app::net;
-    env: io_free_hosts::env::std;
-    fs: crate::app::fs;
-    process: io_free_hosts::process::std;
-    random: io_free_hosts::random;
-    time: io_free_hosts::time::std;
-    tag: io_imap::tag;
-}
-
-#[cfg(not(feature = "imap"))]
 io_free::app! {
     net: crate::app::net;
     env: io_free_hosts::env::std;
