@@ -6,7 +6,7 @@
 
 use anyhow::{Result, anyhow};
 use io_free::run::Run;
-use io_free_hosts::net::view::NetView;
+use io_net_std::view::NetView;
 use pimalaya_config::secret::{Secret, SecretResolver};
 use secrecy::SecretString;
 

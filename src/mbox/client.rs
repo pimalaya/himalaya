@@ -17,7 +17,6 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use io_free_hosts::net::view::NetView;
 use io_mbox::{
     client::{MboxRun, MboxSession, error::MboxClientError},
     format::MboxFormat,
@@ -27,6 +26,7 @@ use io_mbox::{
     path::{MboxFsPath, MboxPath},
     store::{INBOX, SBD},
 };
+use io_net_std::view::NetView;
 use pimalaya_cli::error::CodedError;
 
 use crate::{

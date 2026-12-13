@@ -10,8 +10,7 @@
 //! never lands in the next one's result.
 
 use anyhow::{Result, anyhow};
-use io_free::{buffer::ReadBuffers, net::connect::NetProfile};
-use io_free_hosts::net::view::NetView;
+use io_free::buffer::ReadBuffers;
 use io_imap::{
     client::{ImapRun, ImapSession, error::ImapClientError},
     has_imap_capability,
@@ -22,6 +21,8 @@ use io_imap::{
         response::{Capability, Code},
     },
 };
+use io_net::connect::NetProfile;
+use io_net_std::view::NetView;
 use io_sasl::mechanism::Sasl;
 use pimalaya_config::secret::{Secret, SecretResolver};
 use url::Url;
@@ -241,7 +242,6 @@ mod tests {
     };
 
     use anyhow::Error;
-    use io_free::net::{NetError, connect::NetProfile};
     use io_imap::{
         client::{ImapRun, error::ImapClientError},
         rfc3501::append::ImapMessageAppendOptions,
@@ -251,6 +251,7 @@ mod tests {
             response::{Capability, Code, CodeOther, StatusKind},
         },
     };
+    use io_net::{NetError, connect::NetProfile};
     use pimalaya_config::secret::SecretResolver;
 
     use crate::{

@@ -21,9 +21,9 @@
 //! io-pimdir.
 //!
 //! The CLI plumbing and TOML loading come from pimalaya-cli and
-//! pimalaya-config, the modules of the catalogue from io-free-hosts. Every
-//! backend sits behind its own cargo feature, so a build ships only the
-//! protocols it needs.
+//! pimalaya-config, the modules of the catalogue from the std host crates
+//! (io-net-std, io-fs-std, ...). Every backend sits behind its own cargo
+//! feature, so a build ships only the protocols it needs.
 //!
 //! ## Catalogue
 //!

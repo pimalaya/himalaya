@@ -12,8 +12,8 @@
 use std::{fs::File, path::Path, time::Duration};
 
 use anyhow::{Context, Result};
-use io_free::net::connect::NetProfile;
-use io_free_hosts::net::view::NetView;
+use io_net::connect::NetProfile;
+use io_net_std::view::NetView;
 use pimalaya_config::{
     net::{ProxyConfig, ProxyConfigError, TlsConfig, profile_view},
     secret::SecretResolver,
@@ -99,7 +99,7 @@ fn proxy_error(err: ProxyConfigError) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use io_free::net::connect::NetProfile;
+    use io_net::connect::NetProfile;
     use pimalaya_config::{
         net::{ProxyConfig, TlsConfig},
         secret::SecretResolver,

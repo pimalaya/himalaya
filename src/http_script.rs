@@ -11,26 +11,25 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-#[cfg(all(feature = "imap", feature = "smtp"))]
-use io_free::net::connect::NetProfile;
+use io_env::EnvGet;
 use io_free::{
     app::{self, Serve},
-    buffer::HostBuffers,
-    env::EnvGet,
+    buffer::{Handle, HostBuffers},
     io::Io,
-    net::{
-        Handle, Net, NetClose, NetIo, NetOpenIo, NetWrite, NetYield,
-        connect::NetConnect,
-        datagram::DatagramIo,
-        tls::{NetTlsAccept, NetTlsUpgrade},
-    },
     pump::Answer,
-    slot,
     vocab::{Vocab, Yields},
 };
-use io_free_hosts::net::{std::NetHostStd, view::NetView};
 #[cfg(all(feature = "imap", feature = "smtp"))]
-use io_free_hosts::net::{std::NetProfileAddError, view::NetProfileView};
+use io_net::connect::NetProfile;
+use io_net::{
+    Net, NetAnswer, NetClose, NetIo, NetOpenIo, NetSlot, NetWrite, NetYield,
+    connect::NetConnect,
+    datagram::DatagramIo,
+    tls::{NetTlsAccept, NetTlsUpgrade},
+};
+use io_net_std::{NetHostStd, view::NetView};
+#[cfg(all(feature = "imap", feature = "smtp"))]
+use io_net_std::{NetProfileAddError, view::NetProfileView};
 
 /// The net module of the tests.
 pub enum NetModule {
@@ -93,7 +92,7 @@ where
 pub type Module<'a> = NetModule;
 
 /// Its slot.
-pub type Slot = slot::Net;
+pub type Slot = NetSlot;
 
 /// A network answering each request with the next scripted response,
 /// keeping the requests written to it.
@@ -149,8 +148,7 @@ impl Script {
                 request.push_str(&String::from_utf8_lossy(&params.bytes));
                 answer.reply(<V as Yields<NetWrite>>::reply(Ok(())));
             }
-            NetYield::Close(handle) => {
-                answer.buffers().remove(handle);
+            NetYield::Close(_) => {
                 answer.reply(<V as Yields<NetClose>>::reply(Ok(())));
             }
             NetYield::Read(params) => {

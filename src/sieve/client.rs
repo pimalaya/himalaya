@@ -9,13 +9,14 @@
 //! the session, so a late reply never answers the next one.
 
 use anyhow::{Result, anyhow};
-use io_free::{buffer::ReadBuffers, net::connect::NetProfile};
-use io_free_hosts::net::view::NetView;
+use io_free::buffer::ReadBuffers;
 use io_managesieve::{
     client::{ManagesieveRun, ManagesieveSession},
     send::MAX_RESPONSE,
     session::{ManagesieveSessionOpenOptions, ManagesieveSessionTransport, default_port},
 };
+use io_net::connect::NetProfile;
+use io_net_std::view::NetView;
 use io_sasl::mechanism::Sasl;
 use pimalaya_config::secret::{Secret, SecretResolver};
 use url::Url;
@@ -146,11 +147,11 @@ mod tests {
         time::Duration,
     };
 
-    use io_free::net::NetError;
     use io_managesieve::{
         client::{ManagesieveRun, error::ManagesieveClientError},
         send::{ManagesieveCommandError, ManagesieveCommandFailure, ManagesieveCommandSendError},
     };
+    use io_net::NetError;
     use pimalaya_config::secret::SecretResolver;
 
     use crate::{

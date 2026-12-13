@@ -18,9 +18,9 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow, bail};
 #[cfg(all(feature = "smtp", feature = "imap"))]
-use io_free_hosts::net::std::NetProfileAddError;
-#[cfg(all(feature = "smtp", feature = "imap"))]
 use io_imap::send::ImapCommandError;
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use io_net_std::NetProfileAddError;
 #[cfg(all(feature = "smtp", feature = "imap"))]
 use io_pim::mail::send::PimMailSendOutput;
 use pimalaya_config::secret::SecretResolver;

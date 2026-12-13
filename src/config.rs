@@ -43,7 +43,8 @@ pub mod smtp;
 use std::{collections::HashMap, path::PathBuf};
 
 use io_free::run::Run;
-use io_free_hosts::{fs::std::fs_path_from_std, net::view::NetView};
+use io_fs_std::fs_path_from_std;
+use io_net_std::view::NetView;
 use pimalaya_config::{
     net::{ProxyConfig, TlsConfig},
     toml::{LoadError, TomlConfig, load},

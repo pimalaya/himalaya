@@ -19,7 +19,7 @@ Himalaya is the CLI front-end of the Pimalaya email stack, a thin shell driving 
 - local storage semantics belong in [io-maildir](https://github.com/pimalaya/io-maildir) and [io-mbox](https://github.com/pimalaya/io-mbox);
 - the commands, rendering, composition and the shared cross-protocol surface live here.
 
-The clap, printer, plain text layout (columns and fields), prompt, first-run welcome, REPL loop and MCP protocol come from [pimalaya/cli](https://github.com/pimalaya/cli), the TOML loader, account resolution and secret resolution from [pimalaya/config](https://github.com/pimalaya/config), the modules performing the I/O (network with its TLS and proxy, files, programs, clock) from [pimalaya/io-free-hosts](https://github.com/pimalaya/io-free-hosts), the SASL mechanisms from [pimalaya/io-sasl](https://github.com/pimalaya/io-sasl), and MIME composition from [pimalaya/mml](https://github.com/pimalaya/mml). The src/lib.rs header maps each backend to its crate.
+The clap, printer, plain text layout (columns and fields), prompt, first-run welcome, REPL loop and MCP protocol come from [pimalaya/cli](https://github.com/pimalaya/cli), the TOML loader, account resolution and secret resolution from [pimalaya/config](https://github.com/pimalaya/config), the modules performing the I/O (network with its TLS and proxy, files, programs, clock) from the std host crate of each domain ([pimalaya/io-net-std](https://github.com/pimalaya/io-net-std) and its siblings io-fs-std, io-env-std, io-process-std, io-random-std and io-time-std), the SASL mechanisms from [pimalaya/io-sasl](https://github.com/pimalaya/io-sasl), and MIME composition from [pimalaya/mml](https://github.com/pimalaya/mml). The src/lib.rs header maps each backend to its crate.
 
 ## Feature matrix
 

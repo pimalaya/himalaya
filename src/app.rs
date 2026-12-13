@@ -1,6 +1,6 @@
 //! # App
 //!
-//! Himalaya's catalogue: the io-free-hosts modules every protocol runs
+//! Himalaya's catalogue: the std host of each domain every protocol runs
 //! its coroutines on, and the filesystem module io-mbox's lock host
 //! replaces when mbox is built.
 //!
@@ -14,15 +14,15 @@
 
 use std::sync::Arc;
 
-use io_free_hosts::net::view::NetView;
+use io_net_std::view::NetView;
 
 io_free::app! {
     net: crate::app::net;
-    env: io_free_hosts::env::std;
+    env: io_env_std;
     fs: crate::app::fs;
-    process: io_free_hosts::process::std;
-    random: io_free_hosts::random;
-    time: io_free_hosts::time::std;
+    process: io_process_std;
+    random: io_random_std;
+    time: io_time_std;
 }
 
 /// The configuration an [`App`] is built from: the shared network
@@ -45,19 +45,19 @@ impl App<'static> {
     }
 }
 
-/// The net module: io-free-hosts' own, a script beside it in the tests.
+/// The net module: io-net-std's, a script beside it in the tests.
 #[cfg(not(test))]
-pub use io_free_hosts::net::std as net;
+pub use io_net_std as net;
 
-/// The net module: io-free-hosts' own, a script beside it in the tests.
+/// The net module: io-net-std's, a script beside it in the tests.
 #[cfg(test)]
 pub use crate::http_script as net;
 
 /// The filesystem module: io-mbox's lock host when mbox is built, which
-/// answers the filesystem group too, io-free-hosts' own otherwise.
+/// answers the filesystem group too, io-fs-std's otherwise.
 pub mod fs {
     #[cfg(not(feature = "mbox"))]
-    pub use io_free_hosts::fs::std::{Module, Slot};
+    pub use io_fs_std::{Module, Slot};
     #[cfg(feature = "mbox")]
     pub use io_mbox::lock::host::{Module, Slot};
 }

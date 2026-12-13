@@ -115,7 +115,7 @@ mod credentialed {
     use std::{collections::BTreeSet, sync::OnceLock, time::Duration};
 
     use himalaya::app::App;
-    use io_free_hosts::net::view::NetView;
+    use io_net_std::view::NetView;
     use io_oauth::{
         client::{Oauth20Run, Oauth20Session},
         rfc7523::{

@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, anyhow, bail};
-use io_free::{buffer::ReadBuffers, net::connect::NetProfile, run::Run};
+use io_free::{buffer::ReadBuffers, run::Run};
 use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 use io_msgraph::v1::{
     client::{MsgraphRun, MsgraphSession},
@@ -24,6 +24,7 @@ use io_msgraph::v1::{
         path_segment, user_path,
     },
 };
+use io_net::connect::NetProfile;
 use pimalaya_config::secret::SecretResolver;
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::DeserializeOwned;
@@ -233,7 +234,7 @@ impl MsgraphClient {
     ///
     /// It sends the token `token` for the mailbox `me`.
     pub(crate) fn over(script: crate::http_script::Script) -> Self {
-        let view = io_free_hosts::net::view::NetView::default();
+        let view = io_net_std::view::NetView::default();
         let mut app = App::open(view);
         app.modules.net = crate::http_script::NetModule::Script(script);
 

@@ -14,8 +14,8 @@ use std::{borrow::Cow, net::Ipv4Addr};
 use anyhow::{Result, anyhow};
 use io_free::buffer::ReadBuffers;
 #[cfg(feature = "imap")]
-use io_free_hosts::net::view::NetProfileView;
-use io_free_hosts::net::view::NetView;
+use io_net_std::view::NetProfileView;
+use io_net_std::view::NetView;
 use io_sasl::mechanism::Sasl;
 use io_smtp::{
     client::{SmtpRun, SmtpSession},
@@ -193,7 +193,7 @@ mod tests {
         time::Duration,
     };
 
-    use io_free::net::NetError;
+    use io_net::NetError;
     use io_smtp::{
         client::{SmtpRun, error::SmtpClientError},
         message::SmtpMessageSendOptions,

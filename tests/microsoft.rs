@@ -134,7 +134,7 @@ mod credentialed {
     };
 
     use himalaya::app::App;
-    use io_free_hosts::net::view::NetView;
+    use io_net_std::view::NetView;
     use io_oauth::{
         client::{Oauth20Run, Oauth20Session},
         rfc6749::client_credentials::Oauth20ClientCredentialsRequestParams,

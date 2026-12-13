@@ -12,10 +12,11 @@
 //! [`JmapRun`]: io_jmap::client::JmapRun
 
 use anyhow::{Result, anyhow};
-use io_free::{buffer::ReadBuffers, net::connect::NetProfile};
-use io_free_hosts::net::view::NetView;
+use io_free::buffer::ReadBuffers;
 use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 use io_jmap::client::{JmapClientState, JmapRun};
+use io_net::connect::NetProfile;
+use io_net_std::view::NetView;
 use pimalaya_config::secret::{Secret, SecretResolver};
 use secrecy::{ExposeSecret, SecretString};
 use url::Url;
@@ -349,13 +350,13 @@ mod tests {
             time::Duration,
         };
 
-        use io_free::net::{NetError, connect::NetProfile};
-        use io_free_hosts::net::{proxy::NetProxy, view::NetView};
         use io_http::{
             client::HttpRun, coroutine::HttpSendError, layer::HttpLayer,
             rfc9110::request::HttpRequest,
         };
         use io_jmap::client::JmapRun;
+        use io_net::{NetError, connect::NetProfile};
+        use io_net_std::{proxy::NetProxy, view::NetView};
         use pimalaya_config::secret::{Secret, SecretResolver};
         use secrecy::SecretString;
         use url::Url;

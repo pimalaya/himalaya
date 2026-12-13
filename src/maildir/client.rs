@@ -18,13 +18,13 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use io_free_hosts::net::view::NetView;
 use io_maildir::{
     client::{MaildirRun, MaildirSession, error::MaildirClientError},
     flag::KeywordHeader,
     maildir::{Maildir, load::MaildirLoadError},
     path::MaildirFsPath,
 };
+use io_net_std::view::NetView;
 
 use crate::{
     account::context::Account,
