@@ -986,7 +986,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#46c97f845515a881357af05a7ede56d3aec4c1cf"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#9707a375a9e4f51b98b4cba3e20c158fea96d659"
 dependencies = [
  "base64-codec",
  "chrono",
