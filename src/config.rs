@@ -10,10 +10,6 @@
 //! blocks of the backends it leaves out included, so every build accepts
 //! and refuses the same file. The features turn it into runtime values
 //! (TLS, proxy, SASL, server URL).
-//!
-//! The `tls` and `proxy` tables are the exception: pimalaya-config models
-//! them with the network host, so a build with no network backend loads
-//! them unread ([`TlsConfig`], [`ProxyConfig`]).
 
 #![cfg_attr(
     not(all(
@@ -48,9 +44,10 @@ use std::{collections::HashMap, path::PathBuf};
 
 use io_free::run::Run;
 use io_fs_std::fs_path_from_std;
-#[cfg(network)]
-use pimalaya_config::net::{ProxyConfig, TlsConfig};
-use pimalaya_config::toml::{LoadError, TomlConfig, load};
+use pimalaya_config::{
+    net::{ProxyConfig, TlsConfig},
+    toml::{LoadError, TomlConfig, load},
+};
 use serde::{Deserialize, de::IgnoredAny};
 
 use crate::{
@@ -127,23 +124,16 @@ impl TomlConfig for Config {
     }
 
     fn take_named_account(&mut self, name: &str) -> Option<(String, Self::Account)> {
-        let entry = self.accounts.remove_entry(name);
-
-        #[cfg(network)]
-        let entry = entry.map(|(name, mut account)| {
-            account.inherit_proxy();
-            account.inherit_tls();
-            (name, account)
-        });
-
-        entry
+        let (name, mut account) = self.accounts.remove_entry(name)?;
+        account.inherit_proxy();
+        account.inherit_tls();
+        Some((name, account))
     }
 }
 
 impl AccountConfig {
     /// Hands the account TLS to every network backend, each field its
     /// own `tls` leaves unset taking the account's.
-    #[cfg(network)]
     fn inherit_tls(&mut self) {
         let Some(tls) = &self.tls else {
             return;
@@ -165,7 +155,6 @@ impl AccountConfig {
 
     /// Hands the account proxy to every network backend naming none of
     /// its own.
-    #[cfg(network)]
     fn inherit_proxy(&mut self) {
         let Some(proxy) = &self.proxy else {
             return;
@@ -263,14 +252,6 @@ pub struct AccountConfig {
     #[serde(default)]
     pub tui: Option<IgnoredAny>,
 }
-
-/// A `tls` table, loaded unread by a build with no network backend.
-#[cfg(not(network))]
-pub type TlsConfig = IgnoredAny;
-
-/// A `proxy` table, loaded unread by a build with no network backend.
-#[cfg(not(network))]
-pub type ProxyConfig = IgnoredAny;
 
 #[cfg(test)]
 mod tests {
@@ -428,7 +409,6 @@ mod tests {
         assert_eq!(account.signature_delim.as_deref(), Some("~~~\n"));
     }
 
-    #[cfg(network)]
     #[test]
     fn backends_inherit_the_account_proxy_unless_they_name_one() {
         let mut config: Config = toml::from_str(
@@ -457,7 +437,6 @@ mod tests {
 
     /// The account's `tls` reaches every network backend, a backend's own
     /// `tls` winning field by field.
-    #[cfg(network)]
     #[test]
     fn backends_inherit_the_account_tls_field_by_field() {
         let mut config: Config = toml::from_str(
@@ -495,6 +474,24 @@ mod tests {
         assert!(native(&smtp) && !native(&imap));
         assert_eq!(cert(&sieve).as_deref(), Some("/etc/sieve.pem"));
         assert!(!native(&sieve));
+    }
+
+    /// The `tls` and `proxy` tables are read by every build, one with no
+    /// network backend included, a malformed one refused alike.
+    #[test]
+    fn a_malformed_tls_or_proxy_table_is_refused_by_every_build() {
+        let tables = [
+            ("tls.client.cert = \"/me.pem\"", "missing field `key`"),
+            ("tls.rustls.cypto = \"ring\"", "unknown field `cypto`"),
+            ("proxy.user = \"alice\"", "unknown field `user`"),
+            ("imap.tls.provider = \"gnutls\"", "unknown variant `gnutls`"),
+        ];
+
+        for (table, expected) in tables {
+            let text = format!("[accounts.example]\n{table}\n");
+            let err = toml::from_str::<Config>(&text).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     #[test]

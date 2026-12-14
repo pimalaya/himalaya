@@ -6,7 +6,8 @@
 //!
 //! Sets the `network` cfg when any backend opening a connection is enabled
 //! (IMAP, SMTP, JMAP, Gmail, Microsoft Graph, ManageSieve): only then does
-//! the build carry the network host and the `tls` and `proxy` tables.
+//! the build carry the network host. Every build reads the `tls` and
+//! `proxy` tables.
 
 use std::env;
 

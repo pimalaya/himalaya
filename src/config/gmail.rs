@@ -2,13 +2,11 @@
 //!
 //! The `gmail` block of an account.
 
-#[cfg(network)]
-use pimalaya_config::net::{ProxyConfig, TlsConfig};
-use pimalaya_config::secret::Secret;
+use pimalaya_config::{
+    net::{ProxyConfig, TlsConfig},
+    secret::Secret,
+};
 use serde::Deserialize;
-
-#[cfg(not(network))]
-use crate::config::{ProxyConfig, TlsConfig};
 
 /// Gmail REST API configuration.
 ///

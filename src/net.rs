@@ -15,7 +15,10 @@ use anyhow::{Context, Result};
 use io_net::connect::NetProfile;
 use io_net_std::view::NetView;
 use pimalaya_config::{
-    net::{ProxyConfig, ProxyConfigError, TlsConfig, profile_view},
+    net::{
+        ProxyConfig, TlsConfig,
+        view::{ProxyConfigError, profile_view},
+    },
     secret::SecretResolver,
 };
 
