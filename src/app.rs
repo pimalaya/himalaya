@@ -22,33 +22,14 @@ use std::sync::Arc;
 #[cfg(network)]
 use io_net_std::view::NetView;
 
-#[cfg(any(feature = "imap", feature = "smtp", feature = "sieve"))]
 io_free::app! {
+    #[cfg(network)]
     net: crate::app::net;
     env: io_env_std;
     fs: crate::app::fs;
     process: io_process_std;
+    #[cfg(any(feature = "imap", feature = "smtp", feature = "sieve"))]
     random: io_random_std;
-    time: io_time_std;
-}
-
-#[cfg(all(
-    network,
-    not(any(feature = "imap", feature = "smtp", feature = "sieve"))
-))]
-io_free::app! {
-    net: crate::app::net;
-    env: io_env_std;
-    fs: crate::app::fs;
-    process: io_process_std;
-    time: io_time_std;
-}
-
-#[cfg(not(network))]
-io_free::app! {
-    env: io_env_std;
-    fs: crate::app::fs;
-    process: io_process_std;
     time: io_time_std;
 }
 
