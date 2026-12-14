@@ -359,3 +359,63 @@ fn the_view_and_parts_are_those_of_message_read() {
         }
     }
 }
+
+#[cfg(feature = "maildir")]
+#[test]
+fn message_read_and_parse_expose_disposition_notification_to_and_return_path() {
+    let himalaya = Himalaya::new();
+    let store = TempDir::new().unwrap();
+    let baseline = b"From: Alice <alice@example.org>\r\n\
+        To: Bob <bob@example.org>\r\n\
+        Subject: MDN test\r\n\
+        \r\n\
+        body\r\n";
+    let mdn = b"From: Alice <alice@example.org>\r\n\
+        To: Bob <bob@example.org>\r\n\
+        Return-Path: <bounce@example.org>\r\n\
+        Disposition-Notification-To: Alice <alice@example.org>, audit@example.org\r\n\
+        Subject: MDN test\r\n\
+        \r\n\
+        body\r\n";
+    let config = maildir(store.path(), &[("base", baseline), ("mdn", mdn)]);
+    let config = config.to_str().unwrap();
+
+    let read_view = json(himalaya.run(&["-c", config, "--json", "message", "read", "mdn"]));
+    let parse_view = json(himalaya.run_stdin(&["--json", "message", "parse"], mdn));
+
+    for view in [&read_view, &parse_view] {
+        assert_eq!(view["headers"]["returnPath"], "bounce@example.org");
+        assert_eq!(
+            view["headers"]["dispositionNotificationTo"],
+            serde_json::json!([
+                { "name": "Alice", "email": "alice@example.org" },
+                { "name": null, "email": "audit@example.org" },
+            ])
+        );
+        assert_eq!(
+            view["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+    }
+
+    let null_rp = b"From: Alice <alice@example.org>\r\n\
+        Return-Path: <>\r\n\
+        \r\n\
+        body\r\n";
+    let null_rp_view = json(himalaya.run_stdin(&["--json", "message", "parse"], null_rp));
+    assert_eq!(
+        null_rp_view["headers"].get("returnPath"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        null_rp_view["headers"].get("dispositionNotificationTo"),
+        Some(&serde_json::json!([]))
+    );
+
+    let base_read_text = ok(himalaya.run(&["-c", config, "message", "read", "base"]));
+    let mdn_read_text = ok(himalaya.run(&["-c", config, "message", "read", "mdn"]));
+    let base_parse_text = ok(himalaya.run_stdin(&["message", "parse"], baseline));
+    let mdn_parse_text = ok(himalaya.run_stdin(&["message", "parse"], mdn));
+    assert_eq!(mdn_read_text, base_read_text);
+    assert_eq!(mdn_parse_text, base_parse_text);
+}
