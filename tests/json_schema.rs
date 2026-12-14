@@ -176,4 +176,80 @@ mod settled {
         );
         assert!(admits(&flag, "string"), "{flag}");
     }
+
+    /// `message read` and `message parse` declare `dispositionNotificationTo`
+    /// and `returnPath` as required header properties.
+    #[cfg(any(backend, feature = "smtp"))]
+    #[test]
+    fn message_read_and_parse_require_mdn_and_return_path_headers() {
+        let schemas = schemas();
+        for name in ["himalaya-message-read", "himalaya-message-parse"] {
+            let schema = &schemas[name];
+            let headers = def(schema, "MessageHeaders");
+            let required = headers["required"].as_array().unwrap();
+            assert!(
+                required.iter().any(|k| k == "dispositionNotificationTo"),
+                "{name}: {headers}"
+            );
+            assert!(
+                required.iter().any(|k| k == "returnPath"),
+                "{name}: {headers}"
+            );
+            let mdn = at(
+                schema,
+                headers,
+                &["properties", "dispositionNotificationTo"],
+            );
+            assert!(
+                admits(mdn, "array") && !admits(mdn, "null"),
+                "{name}: {mdn}"
+            );
+            let mdn_item = at(schema, mdn, &["items"]);
+            assert!(
+                admits(mdn_item, "object") && !admits(mdn_item, "null"),
+                "{name}: {mdn_item}"
+            );
+            let mdn_required = mdn_item["required"].as_array().unwrap();
+            assert!(
+                mdn_required.iter().any(|k| k == "name")
+                    && mdn_required.iter().any(|k| k == "email"),
+                "{name}: {mdn_item}"
+            );
+            let email = at(schema, mdn_item, &["properties", "email"]);
+            assert!(
+                admits(email, "string") && !admits(email, "null"),
+                "{name}: {email}"
+            );
+            let display = at(schema, mdn_item, &["properties", "name"]);
+            assert!(
+                admits(display, "string") && admits(display, "null"),
+                "{name}: {display}"
+            );
+            let rp = at(schema, headers, &["properties", "returnPath"]);
+            assert!(admits(rp, "string") && admits(rp, "null"), "{name}: {rp}");
+
+            let invalid = def(schema, "InvalidAddresses");
+            let invalid_required = invalid["required"].as_array().unwrap();
+            assert!(
+                invalid_required
+                    .iter()
+                    .any(|k| k == "dispositionNotificationTo"),
+                "{name}: {invalid}"
+            );
+            let invalid_mdn = at(
+                schema,
+                invalid,
+                &["properties", "dispositionNotificationTo"],
+            );
+            assert!(
+                admits(invalid_mdn, "array") && !admits(invalid_mdn, "null"),
+                "{name}: {invalid_mdn}"
+            );
+            let invalid_mdn_item = at(schema, invalid_mdn, &["items"]);
+            assert!(
+                admits(invalid_mdn_item, "string") && !admits(invalid_mdn_item, "null"),
+                "{name}: {invalid_mdn_item}"
+            );
+        }
+    }
 }

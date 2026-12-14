@@ -223,6 +223,8 @@ pub struct MessageHeaders {
     pub reply_to: Vec<Address>,
     /// The `Sender` mailboxes.
     pub sender: Vec<Address>,
+    /// The first `Disposition-Notification-To` mailboxes, groups flattened.
+    pub disposition_notification_to: Vec<Address>,
     /// The subject, RFC 2047 decoded.
     pub subject: Option<String>,
     /// The date as RFC 3339, with the offset the header carries, `Z` for
@@ -235,6 +237,9 @@ pub struct MessageHeaders {
     pub in_reply_to: Vec<String>,
     /// The ids of `References`, in order, without angle brackets.
     pub references: Vec<String>,
+    /// The `Return-Path` bare address from its first field; `null` when
+    /// absent, `<>`, malformed, or multi-valued.
+    pub return_path: Option<String>,
     /// The `List-ID` header as found, decoded.
     pub list_id: Option<String>,
     /// The `List-Unsubscribe` header as found, decoded.
@@ -265,6 +270,8 @@ pub struct InvalidAddresses {
     pub from: Vec<String>,
     /// The unreadable entries of `Sender`.
     pub sender: Vec<String>,
+    /// Unreadable entries of the first `Disposition-Notification-To`.
+    pub disposition_notification_to: Vec<String>,
 }
 
 impl MessageHeaders {
@@ -279,12 +286,15 @@ impl MessageHeaders {
         let (bcc, bcc_invalid) = addresses(root, "Bcc");
         let (reply_to, reply_to_invalid) = addresses(root, "Reply-To");
         let (sender, sender_invalid) = addresses(root, "Sender");
+        let (disposition_notification_to, disposition_notification_to_invalid) =
+            addresses(root, "Disposition-Notification-To");
         invalid.from = from_invalid;
         invalid.to = to_invalid;
         invalid.cc = cc_invalid;
         invalid.bcc = bcc_invalid;
         invalid.reply_to = reply_to_invalid;
         invalid.sender = sender_invalid;
+        invalid.disposition_notification_to = disposition_notification_to_invalid;
 
         Self {
             from,
@@ -293,6 +303,7 @@ impl MessageHeaders {
             bcc,
             reply_to,
             sender,
+            disposition_notification_to,
             invalid,
             subject: text("Subject"),
             date: root
@@ -302,6 +313,7 @@ impl MessageHeaders {
             message_id: ids(root.header::<MESSAGE_ID>()).into_iter().next(),
             in_reply_to: ids(root.header::<IN_REPLY_TO>()),
             references: ids(root.header::<REFERENCES>()),
+            return_path: return_path(root),
             list_id: text("List-ID"),
             list_unsubscribe: text("List-Unsubscribe"),
             precedence: text("Precedence"),
@@ -343,6 +355,79 @@ pub struct MessagePartView {
     pub charset: Option<String>,
     /// The `method` parameter of a `text/calendar` part, uppercased.
     pub method: Option<String>,
+}
+
+/// The first `Return-Path` path without angle brackets; `None` when absent,
+/// `<>`, malformed, or non-single-path.
+fn return_path(entity: &MimeEntity) -> Option<String> {
+    let raw = header::raw_text(entity, "Return-Path")?;
+    if !has_balanced_comments(&raw) {
+        return None;
+    }
+    let stripped = strip_comments(&raw);
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let addr = if let Some(inner) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        // A comment inside the path leaves a space, so it is refused too.
+        if inner.is_empty() || inner.contains(['<', '>']) || inner.contains(char::is_whitespace) {
+            return None;
+        }
+        if inner.starts_with('@') {
+            let (route, addr) = inner.rsplit_once(':')?;
+            if !is_obs_route(route) {
+                return None;
+            }
+            addr
+        } else {
+            inner
+        }
+    } else {
+        trimmed
+    };
+
+    is_email(addr).then(|| addr.to_owned())
+}
+
+/// Whether `route` is an RFC 5322 §4.4 obsolete route domain list (`@d1,@d2`).
+fn is_obs_route(route: &str) -> bool {
+    !route.is_empty()
+        && route
+            .split(',')
+            .all(|hop| hop.strip_prefix('@').is_some_and(is_domain))
+}
+
+/// Whether every comment of `value` is closed and every `)` opened, as
+/// [`strip_comments`] reads them.
+fn has_balanced_comments(value: &str) -> bool {
+    let (mut quoted, mut escaped, mut comment) = (false, false, 0usize);
+
+    for c in value.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if quoted || comment > 0 {
+            match c {
+                '\\' => escaped = true,
+                '"' if quoted => quoted = false,
+                '(' if comment > 0 => comment += 1,
+                ')' if comment > 0 => comment -= 1,
+                _ => (),
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '(' => comment = 1,
+            ')' => return false,
+            _ => (),
+        }
+    }
+
+    comment == 0 && !quoted
 }
 
 /// An address header's raw list: groups flattened, names RFC 2047 decoded,
@@ -512,6 +597,11 @@ fn is_email(email: &str) -> bool {
             .split('.')
             .all(|atom| !atom.is_empty() && atom.chars().all(atext));
 
+    local_ok && is_domain(domain)
+}
+
+/// Whether `domain` is two or more valid dot-separated DNS/UTF-8 labels.
+fn is_domain(domain: &str) -> bool {
     let label_ok = |label: &str| {
         !label.is_empty()
             && label.len() <= 63
@@ -521,10 +611,8 @@ fn is_email(email: &str) -> bool {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || is_utf8_text(c))
     };
-    let domain_ok =
-        domain.len() <= 255 && domain.split('.').count() >= 2 && domain.split('.').all(label_ok);
 
-    local_ok && domain_ok
+    domain.len() <= 255 && domain.split('.').count() >= 2 && domain.split('.').all(label_ok)
 }
 
 /// A non-ASCII character that is neither a control nor a space.
@@ -912,6 +1000,7 @@ mod tests {
                 "bcc",
                 "cc",
                 "date",
+                "dispositionNotificationTo",
                 "from",
                 "inReplyTo",
                 "invalid",
@@ -921,12 +1010,21 @@ mod tests {
                 "precedence",
                 "references",
                 "replyTo",
+                "returnPath",
                 "sender",
                 "subject",
                 "to",
             ]
         );
         assert_eq!(json["headers"]["to"], serde_json::json!([]));
+        assert_eq!(
+            json["headers"].get("dispositionNotificationTo"),
+            Some(&serde_json::json!([]))
+        );
+        assert_eq!(
+            json["headers"].get("returnPath"),
+            Some(&serde_json::Value::Null)
+        );
         assert_eq!(json["text"], "Hi Bob\r\n");
         assert_eq!(json["html"], serde_json::Value::Null);
         assert_eq!(
@@ -1483,6 +1581,7 @@ mod tests {
                 "replyTo": [],
                 "from": [],
                 "sender": [],
+                "dispositionNotificationTo": [],
             })
         );
         assert_eq!(json["headers"]["cc"], serde_json::json!([]));
@@ -1503,7 +1602,15 @@ mod tests {
 
         let json = view(raw);
 
-        for field in ["to", "cc", "bcc", "replyTo", "from", "sender"] {
+        for field in [
+            "to",
+            "cc",
+            "bcc",
+            "replyTo",
+            "from",
+            "sender",
+            "dispositionNotificationTo",
+        ] {
             assert_eq!(
                 json["headers"]["invalid"][field],
                 serde_json::json!([]),
@@ -1522,5 +1629,280 @@ mod tests {
             json["headers"]["invalid"]["to"],
             serde_json::json!(["x", "y <y@nowhere>", "Zed"])
         );
+    }
+
+    #[test]
+    fn disposition_notification_to_reads_single_named_and_multiple_addresses() {
+        let single = view(b"Disposition-Notification-To: mdn@example.com\r\n\r\nbody\r\n");
+        assert_eq!(
+            single["headers"]["dispositionNotificationTo"],
+            serde_json::json!([{ "name": null, "email": "mdn@example.com" }])
+        );
+        assert_eq!(
+            single["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+
+        let angled = view(b"Disposition-Notification-To: <mdn@example.com>\r\n\r\nbody\r\n");
+        assert_eq!(
+            angled["headers"]["dispositionNotificationTo"],
+            serde_json::json!([{ "name": null, "email": "mdn@example.com" }])
+        );
+
+        let named = view(
+            b"Disposition-Notification-To: =?UTF-8?Q?Ren=C3=A9?= Dupont <rene@example.com>\r\n\r\nbody\r\n",
+        );
+        assert_eq!(
+            named["headers"]["dispositionNotificationTo"],
+            serde_json::json!([{ "name": "Ren\u{e9} Dupont", "email": "rene@example.com" }])
+        );
+
+        let multiple = view(
+            b"Disposition-Notification-To: Alice <alice@example.com>, bob@example.com\r\n\r\nbody\r\n",
+        );
+        assert_eq!(
+            multiple["headers"]["dispositionNotificationTo"],
+            serde_json::json!([
+                { "name": "Alice", "email": "alice@example.com" },
+                { "name": null, "email": "bob@example.com" },
+            ])
+        );
+
+        let grouped = view(
+            b"disposition-notification-to: Receipts: Alice <alice@example.com>, bob@example.com;\r\n\r\nbody\r\n",
+        );
+        assert_eq!(
+            grouped["headers"]["dispositionNotificationTo"],
+            serde_json::json!([
+                { "name": "Alice", "email": "alice@example.com" },
+                { "name": null, "email": "bob@example.com" },
+            ])
+        );
+    }
+
+    #[test]
+    fn disposition_notification_to_handles_malformed_empty_and_absent() {
+        let malformed = view(b"Disposition-Notification-To: not-an-address\r\n\r\nbody\r\n");
+        assert_eq!(
+            malformed["headers"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            malformed["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!(["not-an-address"])
+        );
+
+        let mixed = view(
+            b"Disposition-Notification-To: Alice <alice@example.com>, nobody, a@localhost\r\n\r\nbody\r\n",
+        );
+        assert_eq!(
+            mixed["headers"]["dispositionNotificationTo"],
+            serde_json::json!([{ "name": "Alice", "email": "alice@example.com" }])
+        );
+        assert_eq!(
+            mixed["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!(["nobody", "a@localhost"])
+        );
+
+        let empty = view(b"Disposition-Notification-To:   \r\n\r\nbody\r\n");
+        assert_eq!(
+            empty["headers"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            empty["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+
+        let absent = view(b"From: alice@example.com\r\n\r\nbody\r\n");
+        assert_eq!(
+            absent["headers"].get("dispositionNotificationTo"),
+            Some(&serde_json::json!([]))
+        );
+        assert_eq!(
+            absent["headers"]["invalid"].get("dispositionNotificationTo"),
+            Some(&serde_json::json!([]))
+        );
+    }
+
+    #[test]
+    fn disposition_notification_to_repeated_headers_use_first_field() {
+        let valid_valid = view(
+            b"Disposition-Notification-To: Alice <alice@example.com>\r\n\
+              Disposition-Notification-To: Bob <bob@example.com>\r\n\
+              \r\nbody\r\n",
+        );
+        assert_eq!(
+            valid_valid["headers"]["dispositionNotificationTo"],
+            serde_json::json!([{ "name": "Alice", "email": "alice@example.com" }])
+        );
+        assert_eq!(
+            valid_valid["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+
+        let malformed_valid = view(
+            b"Disposition-Notification-To: not-an-address\r\n\
+              Disposition-Notification-To: Bob <bob@example.com>\r\n\
+              \r\nbody\r\n",
+        );
+        assert_eq!(
+            malformed_valid["headers"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            malformed_valid["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!(["not-an-address"])
+        );
+
+        let empty_valid = view(
+            b"Disposition-Notification-To:   \r\n\
+              Disposition-Notification-To: Bob <bob@example.com>\r\n\
+              \r\nbody\r\n",
+        );
+        assert_eq!(
+            empty_valid["headers"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            empty_valid["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+
+        let valid_malformed = view(
+            b"Disposition-Notification-To: Alice <alice@example.com>\r\n\
+              Disposition-Notification-To: not-an-address\r\n\
+              \r\nbody\r\n",
+        );
+        assert_eq!(
+            valid_malformed["headers"]["dispositionNotificationTo"],
+            serde_json::json!([{ "name": "Alice", "email": "alice@example.com" }])
+        );
+        assert_eq!(
+            valid_malformed["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+
+        let mixed_case_first = view(
+            b"dIsPoSiTiOn-nOtIfIcAtIoN-tO: Alice <alice@example.com>\r\n\
+              Disposition-Notification-To: Bob <bob@example.com>\r\n\
+              \r\nbody\r\n",
+        );
+        assert_eq!(
+            mixed_case_first["headers"]["dispositionNotificationTo"],
+            serde_json::json!([{ "name": "Alice", "email": "alice@example.com" }])
+        );
+        assert_eq!(
+            mixed_case_first["headers"]["invalid"]["dispositionNotificationTo"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn return_path_reads_address_null_path_and_absent() {
+        let addr = view(b"Return-Path: <bounce@example.com>\r\n\r\nbody\r\n");
+        assert_eq!(addr["headers"]["returnPath"], "bounce@example.com");
+
+        let bare = view(b"return-path: bounce@example.com\r\n\r\nbody\r\n");
+        assert_eq!(bare["headers"]["returnPath"], "bounce@example.com");
+
+        let commented = view(b"Return-Path: <bounce@example.com> (bounces)\r\n\r\nbody\r\n");
+        assert_eq!(commented["headers"]["returnPath"], "bounce@example.com");
+
+        let leading_comment = view(b"Return-Path: (bounces) <bounce@example.com>\r\n\r\nbody\r\n");
+        assert_eq!(
+            leading_comment["headers"]["returnPath"],
+            "bounce@example.com"
+        );
+
+        let nested_comment =
+            view(b"Return-Path: <bounce@example.com> (outer (inner))\r\n\r\nbody\r\n");
+        assert_eq!(
+            nested_comment["headers"]["returnPath"],
+            "bounce@example.com"
+        );
+
+        let routed = view(b"Return-Path: <@relay.example:bounce@example.com>\r\n\r\nbody\r\n");
+        assert_eq!(routed["headers"]["returnPath"], "bounce@example.com");
+
+        let multi_routed =
+            view(b"Return-Path: <@r1.example,@r2.example:bounce@example.com>\r\n\r\nbody\r\n");
+        assert_eq!(multi_routed["headers"]["returnPath"], "bounce@example.com");
+
+        let folded = view(b"Return-Path:\r\n <bounce@example.com>\r\n\r\nbody\r\n");
+        assert_eq!(folded["headers"]["returnPath"], "bounce@example.com");
+
+        let duplicate = view(
+            b"Return-Path: <first@example.com>\r\nReturn-Path: <second@example.com>\r\n\r\nbody\r\n",
+        );
+        assert_eq!(duplicate["headers"]["returnPath"], "first@example.com");
+
+        for case in [
+            "Return-Path: <>\r\n\r\nbody\r\n",
+            "Return-Path: <   >\r\n\r\nbody\r\n",
+            "Return-Path: <>\r\nReturn-Path: <second@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: malformed\r\nReturn-Path: <second@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: Alice <bounce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: Group: bounce@example.com;\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@example.com>,\r\n\r\nbody\r\n",
+            "Return-Path: , <bounce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: garbage:bounce@example.com\r\n\r\nbody\r\n",
+            "Return-Path: <garbage:bounce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <<bounce@example.com>>\r\n\r\nbody\r\n",
+            "Return-Path: <a@example.com>, <b@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: < bounce@example.com >\r\n\r\nbody\r\n",
+            "Return-Path: <bounce @example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@exam ple.com>\r\n\r\nbody\r\n",
+            "Return-Path: <@relay.example :bounce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <@r1.example, @r2.example:bounce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <@r1.example ,@r2.example:bounce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <@relay.example:\tbounce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@\r\n example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <bou\r\n nce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@example.com>\r\n , <other@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@example.com> (unterminated\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@example.com> (outer (inner)\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@example.com> )\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@example.com> (unterminated, <other@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <bo(comment)unce@example.com>\r\n\r\nbody\r\n",
+            "Return-Path: <bounce@exam(comment)ple.com>\r\n\r\nbody\r\n",
+            "Return-Path: bo(comment)unce@example.com\r\n\r\nbody\r\n",
+            "Return-Path: not-an-address\r\n\r\nbody\r\n",
+            "Return-Path:   \r\n\r\nbody\r\n",
+            "From: alice@example.com\r\n\r\nbody\r\n",
+        ] {
+            let parsed = view(case.as_bytes());
+            assert_eq!(
+                parsed["headers"].get("returnPath"),
+                Some(&serde_json::Value::Null),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_text_output_ignores_disposition_notification_to_and_return_path() {
+        let base = b"Date: Thu, 24 Jul 2025 10:00:00 +0000\r\n\
+            From: Alice <alice@example.com>\r\n\
+            To: Bob <bob@example.com>\r\n\
+            Subject: Hello\r\n\
+            Content-Type: text/plain\r\n\
+            \r\n\
+            Hi Bob\r\n";
+        let with_mdn = b"Date: Thu, 24 Jul 2025 10:00:00 +0000\r\n\
+            From: Alice <alice@example.com>\r\n\
+            To: Bob <bob@example.com>\r\n\
+            Return-Path: <bounce@example.com>\r\n\
+            Disposition-Notification-To: Alice <alice@example.com>\r\n\
+            Subject: Hello\r\n\
+            Content-Type: text/plain\r\n\
+            \r\n\
+            Hi Bob\r\n";
+
+        let out = render(with_mdn);
+
+        assert_eq!(out, render(base));
+        assert!(!out.contains("Return-Path"));
+        assert!(!out.contains("Disposition-Notification-To"));
     }
 }
