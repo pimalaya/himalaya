@@ -112,7 +112,7 @@ impl GmailClient {
     }
 
     /// Lists envelopes from the `mailbox` label: the page's ids
-    /// ([`Self::page_ids`]), then their metadata by batched `messages.get`.
+    /// (`page_ids`), then their metadata by batched `messages.get`.
     pub fn list_envelopes(
         &mut self,
         mailbox: &str,
