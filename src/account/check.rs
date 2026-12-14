@@ -12,15 +12,16 @@ use anyhow::Result;
 #[cfg(feature = "mbox")]
 use anyhow::bail;
 use clap::Parser;
+#[cfg(any(backend, feature = "smtp", feature = "sieve"))]
+use pimalaya_cli::account::BackendCheckTls;
 use pimalaya_cli::{
-    account::{AccountCheck, AccountCheckOutput, BackendCheck, BackendCheckTls},
+    account::{AccountCheck, AccountCheckOutput, BackendCheck},
     error::PartialOutcome,
     printer::Printer,
 };
-use pimalaya_config::{
-    net::{RustlsCryptoConfig, TlsConfig, TlsProviderConfig},
-    secret::SecretResolver,
-};
+#[cfg(network)]
+use pimalaya_config::net::{RustlsCryptoConfig, TlsConfig, TlsProviderConfig};
+use pimalaya_config::secret::SecretResolver;
 
 #[cfg(feature = "imap")]
 use crate::config::imap::ImapConfig;
@@ -360,17 +361,7 @@ fn check(
 
 /// The TLS `tls` configures for an `encrypted` connection, each part
 /// `null` where the build's default answers; `null` for a cleartext one.
-#[cfg_attr(
-    not(any(
-        feature = "imap",
-        feature = "jmap",
-        feature = "gmail",
-        feature = "msgraph",
-        feature = "smtp",
-        feature = "sieve"
-    )),
-    allow(dead_code)
-)]
+#[cfg(network)]
 fn tls_check(tls: &TlsConfig, encrypted: bool) -> Option<BackendCheckTls> {
     if !encrypted {
         return None;

@@ -6,7 +6,6 @@
 
 use anyhow::{Result, anyhow};
 use io_free::run::Run;
-use io_net_std::view::NetView;
 use pimalaya_config::secret::{Secret, SecretResolver};
 use secrecy::SecretString;
 
@@ -18,7 +17,7 @@ pub fn resolve<'s>(
     resolver: &mut SecretResolver,
     secrets: impl IntoIterator<Item = &'s Secret>,
 ) -> Result<()> {
-    let mut app = App::open(NetView::default());
+    let mut app = App::local();
 
     for secret in secrets {
         app.run(|io| resolver.resolve(io, secret))?;

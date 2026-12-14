@@ -26,7 +26,6 @@ use io_mbox::{
     path::{MboxFsPath, MboxPath},
     store::{INBOX, SBD},
 };
-use io_net_std::view::NetView;
 use pimalaya_cli::error::CodedError;
 
 use crate::{
@@ -86,7 +85,7 @@ impl MboxClient {
         };
         session.temp_fallback_dir = Some(MboxFsPath::from(env::temp_dir()));
 
-        let app = App::open(NetView::default());
+        let app = App::local();
         let cache_dir = dirs::cache_dir().map(|dir| dir.join("himalaya").join("mbox"));
 
         Self {

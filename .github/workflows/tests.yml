@@ -77,9 +77,14 @@ jobs:
             "--no-default-features --features rustls-ring"
             "--no-default-features --features native-tls,jmap"
             "--no-default-features --features rustls-ring,maildir,mbox,pimdir"
+            "--no-default-features --features maildir,mbox,pimdir"
           )
           for backend in imap smtp jmap gmail msgraph maildir mbox sieve pimdir; do
             sets+=("--no-default-features --features rustls-ring,$backend")
+          done
+          # Local backends with no TLS provider: no network host.
+          for backend in maildir mbox pimdir; do
+            sets+=("--no-default-features --features $backend")
           done
           for set in "${sets[@]}"; do
             echo "::group::clippy $set"

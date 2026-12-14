@@ -4,10 +4,13 @@
 
 use std::collections::HashMap;
 
+#[cfg(network)]
 use pimalaya_config::net::{ProxyConfig, TlsConfig};
 use serde::Deserialize;
 
 use crate::config::sasl::SaslConfig;
+#[cfg(not(network))]
+use crate::config::{ProxyConfig, TlsConfig};
 
 /// IMAP configuration.
 #[derive(Clone, Debug, Deserialize)]

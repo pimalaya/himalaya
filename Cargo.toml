@@ -13,19 +13,19 @@ repository = "https://github.com/pimalaya/himalaya"
 
 [features]
 default = ["rustls-ring", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir", "mbox", "sieve", "pimdir", "vendored"]
-native-tls = ["io-net-std/native-tls"]
-rustls-aws = ["io-net-std/rustls-aws"]
-rustls-ring = ["io-net-std/rustls-ring"]
-imap = ["dep:io-imap", "dep:mime-rs", "io-imap/client", "io-imap/scram", "io-imap/url"]
-smtp = ["dep:io-smtp", "dep:io-pim", "dep:mime-rs", "io-smtp/client", "io-smtp/scram", "io-smtp/pim", "io-smtp/url", "io-imap?/pim"]
-jmap = ["dep:io-jmap", "dep:io-http", "dep:mime-rs", "io-jmap/client", "io-jmap/schemars"]
-gmail = ["dep:io-gmail", "dep:io-http", "dep:mime-rs", "io-gmail/client", "io-gmail/schemars", "io-http/serde"]
-msgraph = ["dep:io-msgraph", "dep:io-http", "dep:mime-rs", "io-msgraph/client", "io-msgraph/schemars", "io-http/serde"]
+native-tls = ["io-net-std?/native-tls"]
+rustls-aws = ["io-net-std?/rustls-aws"]
+rustls-ring = ["io-net-std?/rustls-ring"]
+imap = ["dep:io-imap", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-random-std", "dep:io-sasl", "dep:mime-rs", "dep:secrecy", "dep:url", "io-imap/client", "io-imap/scram", "io-imap/url", "pimalaya-config/net"]
+smtp = ["dep:io-smtp", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-pim", "dep:io-random-std", "dep:io-sasl", "dep:mime-rs", "dep:secrecy", "dep:url", "io-smtp/client", "io-smtp/scram", "io-smtp/pim", "io-smtp/url", "io-imap?/pim", "pimalaya-config/net"]
+jmap = ["dep:io-jmap", "dep:idna_adapter", "dep:io-http", "dep:io-net", "dep:io-net-std", "dep:mime-rs", "dep:secrecy", "dep:url", "io-jmap/client", "io-jmap/schemars", "pimalaya-config/net"]
+gmail = ["dep:io-gmail", "dep:idna_adapter", "dep:io-http", "dep:io-net", "dep:io-net-std", "dep:mime-rs", "dep:secrecy", "dep:url", "io-gmail/client", "io-gmail/schemars", "io-http/serde", "pimalaya-config/net"]
+msgraph = ["dep:io-msgraph", "dep:idna_adapter", "dep:io-http", "dep:io-net", "dep:io-net-std", "dep:mime-rs", "dep:secrecy", "dep:url", "io-msgraph/client", "io-msgraph/schemars", "io-http/serde", "pimalaya-config/net"]
 maildir = ["dep:io-maildir", "dep:mime-rs", "io-maildir/client", "io-maildir/std", "io-pimdir/mail"]
 mbox = ["dep:io-mbox", "dep:mime-rs", "dep:sha2", "io-mbox/client", "io-mbox/std", "io-mbox/serde", "io-pimdir/mail"]
-sieve = ["dep:io-managesieve", "io-managesieve/client", "io-managesieve/scram", "io-managesieve/url"]
+sieve = ["dep:io-managesieve", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-random-std", "dep:io-sasl", "dep:secrecy", "dep:url", "io-managesieve/client", "io-managesieve/scram", "io-managesieve/url", "pimalaya-config/net"]
 pimdir = ["dep:mime-rs", "io-pimdir/client", "io-pimdir/search", "io-pimdir/mail", "pimalaya-cli/prompt"]
-vendored = ["io-net-std/vendored", "io-pimdir/vendored"]
+vendored = ["io-net-std?/vendored", "io-pimdir/vendored"]
 
 [profile.release]
 lto = "fat"
@@ -53,7 +53,7 @@ clap = { version = "4.4", default-features = false, features = ["derive", "error
 dirs = { version = "7", default-features = false }
 gethostname = { version = "1", default-features = false }
 humansize = { version = "2", default-features = false }
-idna_adapter = { version = "=1.0.0", default-features = false }
+idna_adapter = { version = "=1.0.0", default-features = false, optional = true }
 io-env-std = { version = "0.1", default-features = false }
 io-fs-std = { version = "0.1", default-features = false }
 io-free = { version = "0.1", default-features = false }
@@ -65,13 +65,13 @@ io-maildir = { version = "0.5", default-features = false, optional = true }
 io-managesieve = { version = "0.6", default-features = false, optional = true }
 io-mbox = { version = "0.2", default-features = false, optional = true }
 io-msgraph = { version = "0.11.1", default-features = false, optional = true }
-io-net = { version = "0.1", default-features = false }
-io-net-std = { version = "0.1", default-features = false }
+io-net = { version = "0.1", default-features = false, optional = true }
+io-net-std = { version = "0.1", default-features = false, optional = true }
 io-pim = { version = "0.1", default-features = false, optional = true }
 io-pimdir = { version = "1.0.0", default-features = false }
 io-process-std = { version = "0.1", default-features = false }
-io-random-std = { version = "0.1", default-features = false }
-io-sasl = { version = "0.3", default-features = false, features = ["scram"] }
+io-random-std = { version = "0.1", default-features = false, optional = true }
+io-sasl = { version = "0.3", default-features = false, features = ["scram"], optional = true }
 io-smtp = { version = "0.10", default-features = false, optional = true }
 io-time-std = { version = "0.1", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
@@ -80,15 +80,15 @@ mime-rs = { version = "0.2.1", default-features = false, features = ["base64", "
 mime_guess = { version = "2", default-features = false, features = ["rev-mappings"] }
 percent-encoding = { version = "2", default-features = false }
 pimalaya-cli = { version = "0.8.1", default-features = false, features = ["mcp", "repl", "terminal"] }
-pimalaya-config = { version = "0.6.0", default-features = false, features = ["net", "toml"] }
+pimalaya-config = { version = "0.6.0", default-features = false, features = ["toml"] }
 rand = { version = "0.10", default-features = false, features = ["thread_rng"] }
 schemars = { version = "1", default-features = false, features = ["chrono04", "derive", "std"] }
-secrecy = { version = "0.10", default-features = false }
+secrecy = { version = "0.10", default-features = false, optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 sha2 = { version = "0.11", default-features = false, optional = true }
 simd-cpu = { version = "0.1", default-features = false, features = ["std"] }
-url = { version = "2.5", default-features = false }
+url = { version = "2.5", default-features = false, optional = true }
 
 [patch.crates-io]
 io-env = { git = "https://github.com/pimalaya/io-env", branch = "master" }

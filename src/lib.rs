@@ -25,6 +25,9 @@
 //! (io-net-std, io-fs-std, ...). Every backend sits behind its own cargo
 //! feature, so a build ships only the protocols it needs.
 //!
+//! The network host comes with the network backends alone (the `network`
+//! cfg of build.rs): a build of local backends opens no socket.
+//!
 //! ## Catalogue
 //!
 //! [`app`] declares Himalaya's `App` with io-free's `app!`. A client owns
@@ -114,7 +117,7 @@ pub mod crlf;
 pub mod error;
 #[cfg(feature = "gmail")]
 pub mod gmail;
-#[cfg(test)]
+#[cfg(all(network, test))]
 pub mod http_script;
 #[cfg(feature = "imap")]
 pub mod imap;
@@ -129,14 +132,7 @@ pub mod mbox;
 pub mod mcp;
 #[cfg(feature = "msgraph")]
 pub mod msgraph;
-#[cfg(any(
-    feature = "imap",
-    feature = "smtp",
-    feature = "jmap",
-    feature = "gmail",
-    feature = "msgraph",
-    feature = "sieve"
-))]
+#[cfg(network)]
 pub mod net;
 #[cfg(any(feature = "gmail", feature = "msgraph"))]
 pub mod output;
@@ -162,14 +158,7 @@ pub mod refusal;
 pub mod repl;
 #[cfg(any(feature = "imap", feature = "smtp", feature = "sieve"))]
 pub mod sasl;
-#[cfg(any(
-    feature = "imap",
-    feature = "smtp",
-    feature = "jmap",
-    feature = "gmail",
-    feature = "msgraph",
-    feature = "sieve"
-))]
+#[cfg(network)]
 pub mod secret;
 #[cfg(any(
     feature = "imap",

@@ -24,7 +24,6 @@ use io_maildir::{
     maildir::{Maildir, load::MaildirLoadError},
     path::MaildirFsPath,
 };
-use io_net_std::view::NetView;
 
 use crate::{
     account::context::Account,
@@ -73,7 +72,7 @@ impl MaildirClient {
         session.store.maildirpp = config.layout == MaildirLayoutConfig::MaildirPlusPlus;
         session.options.dovecot_keywords = config.keywords.dovecot;
         session.options.keywords_header = config.keywords.header.map(Into::into);
-        let app = App::open(NetView::default());
+        let app = App::local();
 
         Self { app, session, root }
     }

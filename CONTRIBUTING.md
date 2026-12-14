@@ -23,13 +23,17 @@ The clap, printer, plain text layout (columns and fields), prompt, first-run wel
 
 ## Feature matrix
 
-Himalaya is a binary, not a layered library, so it has no coroutine/client split. Its cargo features gate the backends (`imap`, `smtp`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox` and `pimdir`, all on by default), the ManageSieve service protocol (`sieve`, on by default), the bundled SQLite (`vendored`), and the TLS provider (`rustls-ring` default, `rustls-aws`, `native-tls`). Build a reduced set to check the feature gates still hold when touching them:
+Himalaya is a binary, not a layered library, so it has no coroutine/client split. Its cargo features gate the backends (`imap`, `smtp`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox` and `pimdir`, all on by default), the ManageSieve service protocol (`sieve`, on by default), the bundled SQLite (`vendored`), and the TLS provider (`rustls-ring` default, `rustls-aws`, `native-tls`). The network host (io-net-std and what only the network backends use) comes with the network backends alone: code needing it is gated on the `network` cfg build.rs sets, and a build of local backends with no TLS provider compiles none of it. Build a reduced set to check the feature gates still hold when touching them:
 
 ```sh
 cargo build --no-default-features --features imap,smtp,rustls-ring
 cargo build --no-default-features --features jmap,rustls-ring
 cargo test --no-default-features --features sieve,rustls-ring
+cargo build --no-default-features --features maildir
+cargo tree -e normal --no-default-features --features maildir -i io-net-std
 ```
+
+The last command must fail, io-net-std matching no package of that build.
 
 ## Dependencies
 
