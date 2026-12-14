@@ -424,17 +424,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dbus"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ab69f03cc8c4340c9c8e315114e1658e6775a9b16a04357973aa21cec22b32e"
-dependencies = [
- "libc",
- "libdbus-sys",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -757,8 +746,10 @@ dependencies = [
  "gethostname",
  "humansize",
  "idna_adapter",
+ "io-env",
+ "io-env-std",
  "io-free",
- "io-free-hosts",
+ "io-fs-std",
  "io-gmail",
  "io-http",
  "io-imap",
@@ -767,11 +758,16 @@ dependencies = [
  "io-managesieve",
  "io-mbox",
  "io-msgraph",
+ "io-net",
+ "io-net-std",
  "io-oauth",
  "io-pim",
  "io-pimdir",
+ "io-process-std",
+ "io-random-std",
  "io-sasl",
  "io-smtp",
+ "io-time-std",
  "jiff",
  "log",
  "mime-rs",
@@ -929,37 +925,56 @@ dependencies = [
 ]
 
 [[package]]
-name = "io-free"
+name = "io-env"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free?branch=master#15e338afe70df6271f0eeb95139e24cfd3bb385b"
+source = "git+https://github.com/pimalaya/io-env?branch=master#c4ce1cf6ad784e44c9768be105efbe3c96eb676d"
+dependencies = [
+ "io-free",
+]
 
 [[package]]
-name = "io-free-hosts"
+name = "io-env-std"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-free-hosts?branch=master#244120c8b8e2e97c5fcf6dda0f41528c75470221"
+source = "git+https://github.com/pimalaya/io-env-std?branch=master#ef2f68c115827e1164629b2f0c18daeabf5f26fc"
 dependencies = [
- "dbus",
- "getrandom 0.4.3",
+ "io-env",
  "io-free",
- "io-http",
- "io-socks",
  "log",
- "native-tls",
- "rustls",
- "rustls-platform-verifier",
+]
+
+[[package]]
+name = "io-free"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-free?branch=master#7a2e402a7fb061aa4d5c6fe41de114f6428fc1e4"
+
+[[package]]
+name = "io-fs"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-fs?branch=master#62e073f6cd772ee7f61fb09828a9cfd43d451e22"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-fs-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-fs-std?branch=master#9cb244b9cbf02b97d14b1b481a9aac84edaf6f9a"
+dependencies = [
+ "io-free",
+ "io-fs",
+ "log",
  "same-file",
- "secrecy",
- "uds_windows",
 ]
 
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#baa33674e2f813612a19de9b7f244000ea3a1059"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#fc274063b028d2c9900415a481e1c8864cfbaa75"
 dependencies = [
  "base64-codec",
  "io-free",
  "io-http",
+ "io-net",
  "log",
  "schemars",
  "secrecy",
@@ -971,11 +986,12 @@ dependencies = [
 [[package]]
 name = "io-http"
 version = "0.9.0"
-source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#cde3dba593707b2697231996800f97cafacfd6c6"
+source = "git+https://github.com/pimalaya/io-http?branch=coroutine-v2#37ff4807c0b8ad3ca8257e44aced0c2a18f816df"
 dependencies = [
  "base64-codec",
  "httparse",
  "io-free",
+ "io-net",
  "log",
  "memchr",
  "secrecy",
@@ -986,14 +1002,17 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#a1ae38ff212de85077b73e3e5c5f1b9cacd5c965"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#52e2ab91e96a3df6fb298570b06c862b92df2cca"
 dependencies = [
  "base64-codec",
  "chrono",
  "imap-codec",
  "io-free",
+ "io-net",
  "io-pim",
+ "io-random",
  "io-sasl",
+ "io-time",
  "log",
  "mime-rs",
  "secrecy",
@@ -1003,10 +1022,11 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#ae033fa0a3ffa4f51455c3404e9d868f845cad01"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#a6666789a0dd6ebf1082d04e281775161cd31b65"
 dependencies = [
  "io-free",
  "io-http",
+ "io-net",
  "log",
  "schemars",
  "secrecy",
@@ -1018,20 +1038,23 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#9ade6a2def732c2a7c9c2e786841e46c22f1d577"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#a8906eea36fff50e0f1226f2e4941048f4c2ceff"
 dependencies = [
  "gethostname",
  "io-free",
+ "io-fs",
  "log",
 ]
 
 [[package]]
 name = "io-managesieve"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#d7fa9e482b62233574e7c0b3f90a19877299a8f8"
+source = "git+https://github.com/pimalaya/io-managesieve?branch=coroutine-v2#71a69550511d689c052d7d5def8e3566ea8f840b"
 dependencies = [
  "base64",
  "io-free",
+ "io-net",
+ "io-random",
  "io-sasl",
  "log",
  "secrecy",
@@ -1041,10 +1064,12 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#101ac7533edad84544897cb7a5fba330e542ad2c"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#493d7e45ae8956176dcf9fd4d92212b1fc51e9a6"
 dependencies = [
  "io-free",
- "io-free-hosts",
+ "io-fs",
+ "io-fs-std",
+ "io-time",
  "libc",
  "log",
  "mail-parser",
@@ -1056,11 +1081,12 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#8b3da3f6be73af461c2ca76dd32f82e5eb9ac7f3"
+source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#03e97bfa6e4e890cbbdcea2de00785206bebdb33"
 dependencies = [
  "base64-codec",
  "io-free",
  "io-http",
+ "io-net",
  "log",
  "schemars",
  "secrecy",
@@ -1070,14 +1096,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-net"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-net?branch=master#478f0348fdca4d44699015c83bf4549cf0183a31"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-net-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-net-std?branch=master#66b08778cde56dfc64bfe28a7fa702ed28b1959d"
+dependencies = [
+ "io-env",
+ "io-free",
+ "io-http",
+ "io-net",
+ "io-socks",
+ "log",
+ "native-tls",
+ "rustls",
+ "rustls-platform-verifier",
+ "secrecy",
+ "uds_windows",
+]
+
+[[package]]
+name = "io-notify"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-notify?branch=master#992111736ab15fb12ea5d4f66c755906423e3313"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
 name = "io-oauth"
 version = "0.8.0"
-source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#15797039e3325e172afdd934df3445ade961837f"
+source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#ad7056869ffd2e7998278911ced9ea4aef28f690"
 dependencies = [
  "base64-codec",
  "getrandom 0.4.3",
  "io-free",
  "io-http",
+ "io-net",
+ "io-time",
  "log",
  "rsa",
  "secrecy",
@@ -1091,9 +1153,10 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim#099b3f085629c5b8bc498bd56aa17082107d309c"
+source = "git+https://github.com/pimalaya/io-pim#46b68f5520c4bc70e1ea7c2f89075079c9de699a"
 dependencies = [
  "io-free",
+ "io-process",
  "log",
  "secrecy",
 ]
@@ -1121,6 +1184,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-process"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-process?branch=master#f936fab828e9bd9156ed914dda35f5fbd03a98a4"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-process-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-process-std?branch=master#bd877bd601aac7223ca98152419cbca227c037d8"
+dependencies = [
+ "io-free",
+ "io-process",
+ "log",
+]
+
+[[package]]
+name = "io-random"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-random?branch=master#e6f1517b12880ddd86a48f1e0eec59d71cce6c7b"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-random-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-random-std?branch=master#03d2898683e8b8b0eb7545c24ef35670150fbd53"
+dependencies = [
+ "getrandom 0.4.3",
+ "io-free",
+ "io-random",
+ "log",
+]
+
+[[package]]
 name = "io-sasl"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1140,13 +1240,15 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#b9cd490c0730611bc03a83d3a2cc42bde843ecdc"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#d1205496011ffbfa81eeb8e733935c608b4dee4c"
 dependencies = [
  "base64-codec",
  "bounded-static",
  "bounded-static-derive",
  "io-free",
+ "io-net",
  "io-pim",
+ "io-random",
  "io-sasl",
  "log",
  "memchr",
@@ -1157,11 +1259,30 @@ dependencies = [
 [[package]]
 name = "io-socks"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-socks?branch=master#aa4f059e6984f23ddf2f53dca9a10981cc4a92dc"
+source = "git+https://github.com/pimalaya/io-socks?branch=master#144c615b09031f7a8d2d06c2bcc9791801a8559f"
 dependencies = [
  "io-free",
+ "io-net",
  "log",
  "secrecy",
+]
+
+[[package]]
+name = "io-time"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-time?branch=master#045b8b518a28460378c9ba5a4c367f5d9a4b0678"
+dependencies = [
+ "io-free",
+]
+
+[[package]]
+name = "io-time-std"
+version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-time-std?branch=master#83b0f5272792102a68528cbb5976926a18d2428a"
+dependencies = [
+ "io-free",
+ "io-time",
+ "log",
 ]
 
 [[package]]
@@ -1288,16 +1409,6 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "libdbus-sys"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
-dependencies = [
- "cc",
- "pkg-config",
-]
 
 [[package]]
 name = "libm"
@@ -1608,10 +1719,14 @@ dependencies = [
 [[package]]
 name = "pimalaya-config"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/config?branch=coroutine-v2#33d12e546a59fc884e286d7f6c2f824022564443"
+source = "git+https://github.com/pimalaya/config?branch=coroutine-v2#0b4e5169e48b5d19fb860ab6beaa5ad452112d40"
 dependencies = [
+ "io-env",
  "io-free",
- "io-free-hosts",
+ "io-fs",
+ "io-net-std",
+ "io-notify",
+ "io-process",
  "log",
  "secrecy",
  "serde",
