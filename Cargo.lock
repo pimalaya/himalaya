@@ -969,7 +969,7 @@ dependencies = [
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#4815cfd1a6040e0c15906aaa9bcee8c9362525ea"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#e8e23baf12c7476d5a90e0d7cf4786b287afe88f"
 dependencies = [
  "base64-codec",
  "io-free",
@@ -1022,7 +1022,7 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#b83f94e397352ee0a8d22ab2d949ebbd15e8c3bb"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#abd200fea37a53e4cabdd541176632c827a86557"
 dependencies = [
  "io-free",
  "io-http",
@@ -1038,7 +1038,7 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#e1f848995d24d7f371135f4aa69ca4e484c0ea27"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#b73782c17475ac786ae585bc61f067162c1e1714"
 dependencies = [
  "gethostname",
  "io-free",
@@ -1132,7 +1132,7 @@ dependencies = [
 [[package]]
 name = "io-oauth"
 version = "0.8.0"
-source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#4e4a6860825ffc1d16b6600c1034f00a1f397b29"
+source = "git+https://github.com/pimalaya/io-oauth?branch=coroutine-v2#f06d12e5ad5b102d319e8b336d09a9a554fbcdc7"
 dependencies = [
  "base64-codec",
  "getrandom 0.4.3",
