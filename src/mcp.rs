@@ -1081,6 +1081,33 @@ mod tests {
         assert!(refused.unwrap_err().to_string().contains("`stdout`"));
     }
 
+    /// A server that may send but not write sends with `--no-save` (a copy is
+    /// a write); one that may write keeps the configured copy.
+    #[cfg(any(backend, feature = "smtp"))]
+    #[test]
+    fn an_mcp_send_files_no_copy_unless_writes_are_allowed() {
+        let argv = |allow_write| {
+            let tool = McpToolSpec::all(allow_write, true, None)
+                .into_iter()
+                .find(|tool| tool.definition["name"] == "message_send")
+                .unwrap();
+            let arguments = json!({ "message": "hi" });
+            tool.grammar.argv(arguments.as_object().unwrap()).unwrap()
+        };
+
+        let send_only = argv(false);
+        assert!(
+            send_only.iter().any(|arg| arg == "--no-save"),
+            "{send_only:?}"
+        );
+
+        let send_and_write = argv(true);
+        assert!(
+            !send_and_write.iter().any(|arg| arg == "--no-save"),
+            "{send_and_write:?}"
+        );
+    }
+
     #[cfg(any(backend, feature = "smtp"))]
     #[test]
     fn an_argument_taking_one_value_is_a_required_string_described_for_the_tool() {

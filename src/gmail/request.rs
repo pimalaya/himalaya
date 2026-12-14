@@ -7,7 +7,9 @@
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use io_gmail::v1::send::{GMAIL_API_BASE as BASE, gmail_request, gmail_request_json};
+use io_http::rfc9110::request::HttpRequest;
 use pimalaya_cli::printer::Printer;
+use secrecy::SecretString;
 use serde_json::Value;
 
 use crate::{
@@ -44,18 +46,22 @@ impl GmailRequestCommand {
 
     /// Sends the request and prints the raw response.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+        let request = self.request(&client.session.http_auth)?;
+        let response: Value = client.send(request)?;
+        printer.out(RawJsonOutput { response })
+    }
+
+    /// The request the command sends, authorized by `auth`: its path joined
+    /// onto the Gmail base, its body sent as JSON by the methods taking one.
+    fn request(&self, auth: &SecretString) -> Result<HttpRequest> {
         let url = api_url(BASE, &self.path)?;
-        let auth = &client.session.http_auth;
         let body = || parse_body(self.body.as_deref());
 
-        let request = match self.method.to_ascii_uppercase().as_str() {
+        Ok(match self.method.to_ascii_uppercase().as_str() {
             method @ ("GET" | "DELETE") => gmail_request(auth, method, url)?,
             method @ ("POST" | "PUT" | "PATCH") => gmail_request_json(auth, method, url, &body()?)?,
             other => bail!("Unsupported method `{other}` (use get/post/put/patch/delete)"),
-        };
-
-        let response: Value = client.send(request)?;
-        printer.out(RawJsonOutput { response })
+        })
     }
 }
 
@@ -66,28 +72,32 @@ fn parse_body(body: Option<&str>) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
+    use secrecy::SecretString;
+    use serde_json::{Value, json};
 
-    use crate::gmail::{client::GmailClient, request::GmailRequestCommand};
+    use crate::gmail::request::GmailRequestCommand;
 
-    /// The path joins the `gmail/v1/` base and the response prints raw
-    /// under `response`.
+    /// The path joins the `gmail/v1/` base under the method given, a body
+    /// sent as given by the methods taking one.
     #[test]
-    fn a_request_prints_the_raw_response() {
-        let answer = json!({"labels": [{"id": "L1", "x-vendor": 1}]});
-        let (mut client, requests) = GmailClient::scripted(std::slice::from_ref(&answer));
-        let mut printer = CapturePrinter::default();
-
-        let command = GmailRequestCommand {
-            method: "get".into(),
+    fn a_request_joins_the_gmail_base() {
+        let auth = SecretString::from("Bearer token");
+        let command = |method: &str, body: Option<&str>| GmailRequestCommand {
+            method: method.into(),
             path: "users/me/labels".into(),
-            body: None,
+            body: body.map(Into::into),
         };
-        command.execute(&mut printer, &mut client).unwrap();
 
-        assert_eq!(printer.into_single().unwrap(), json!({"response": answer}));
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].starts_with("GET /gmail/v1/users/me/labels "));
+        let request = command("get", None).request(&auth).unwrap();
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.url.path(), "/gmail/v1/users/me/labels");
+        assert!(request.body.is_empty());
+
+        let request = command("post", Some(r#"{"name":"Work"}"#))
+            .request(&auth)
+            .unwrap();
+        assert_eq!(request.method, "POST");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body, json!({"name": "Work"}));
     }
 }

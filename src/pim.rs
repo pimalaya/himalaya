@@ -13,7 +13,7 @@
 
 use std::{error::Error, fmt, net::Ipv4Addr};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use io_free::run::Run;
 #[cfg(feature = "imap")]
 use io_imap::{
@@ -113,14 +113,8 @@ impl<'r> PimSend<'r> {
         let params = submission(raw, Some(copy))?;
         let sent = self.send(&mut backends, &params)?;
 
-        if let PimMailSendOutput::Unfiled(err) = &sent
-            && let Some(err) = err.backend().and_then(|err| err.downcast_ref())
-        {
-            let err = ImapClientError::from(ImapCommandError::clone(err));
-
-            if err.is_connection_lost() {
-                let _ = self.app.run(|_| session.run(async { Err::<(), _>(err) }));
-            }
+        if let Some(err) = copy_lost_the_connection(&sent) {
+            let _ = self.app.run(|_| session.run(async { Err::<(), _>(err) }));
         }
 
         Ok(sent)
@@ -198,6 +192,18 @@ impl<'r> PimSend<'r> {
     }
 }
 
+/// The IMAP error when the copy of `sent` lost the connection, the storage
+/// session then being rebuilt; `None` for any other outcome.
+#[cfg(feature = "imap")]
+fn copy_lost_the_connection(sent: &PimMailSendOutput) -> Option<ImapClientError> {
+    let PimMailSendOutput::Unfiled(err) = sent else {
+        return None;
+    };
+    let err = err.backend()?.downcast_ref::<ImapCommandError>()?;
+    let err = ImapClientError::from(err.clone());
+    err.is_connection_lost().then_some(err)
+}
+
 /// The failure of a submission as Himalaya reports it.
 ///
 /// A refused recipient is coded `recipient-refused`, a bad envelope
@@ -214,7 +220,7 @@ fn pim_error(err: PimError) -> anyhow::Error {
     }
 
     if let Some(err) = source.downcast_ref::<SmtpPimAddressError>() {
-        return anyhow::anyhow!("{err}: {}", err.err);
+        return anyhow!("{err}: {}", err.err);
     }
 
     match err {
@@ -261,15 +267,24 @@ impl Error for PimCause {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "imap")]
+    use io_imap::{
+        send::{ImapCommandError, ImapCommandFailure, ImapSendError, ImapStatusError},
+        types::response::StatusKind,
+    };
     use io_pim::{
         capability::{MAIL_MESSAGE_ADD, MAIL_SUBMIT, MAIL_SUBMIT_COPY},
         pim::Pim,
     };
+    #[cfg(feature = "imap")]
+    use io_pim::{error::PimError, mail::send::PimMailSendOutput};
     use io_smtp::{
         pim::{SmtpPimBackend, SmtpPimConfig},
         session::{SmtpSessionOpenOptions, transport::SmtpSessionTransport},
     };
 
+    #[cfg(feature = "imap")]
+    use crate::pim::copy_lost_the_connection;
     use crate::{
         pim::HimalayaBackend,
         unified::{
@@ -298,5 +313,33 @@ mod tests {
             let full = matches!(support(Backend::Smtp, row), Support::Full);
             assert_eq!(states(capability), full, "{capability}");
         }
+    }
+
+    /// A copy losing the IMAP connection loses the storage's session, so
+    /// that it is built again; a refused or filed copy keeps it.
+    #[cfg(feature = "imap")]
+    #[test]
+    fn a_copy_losing_the_connection_leaves_the_session_lost() {
+        let append = |failure| ImapCommandError {
+            command: "APPEND",
+            failure,
+        };
+
+        let eof = append(ImapCommandFailure::Send(ImapSendError::Eof));
+        let lost = PimMailSendOutput::Unfiled(PimError::failed(eof));
+        let err = copy_lost_the_connection(&lost).unwrap();
+        assert!(err.is_connection_lost(), "{err:?}");
+
+        let status = ImapStatusError {
+            kind: StatusKind::No,
+            code: None,
+            text: String::from("refused"),
+        };
+        let no = append(ImapCommandFailure::No(Box::new(status)));
+        let refused = PimMailSendOutput::Unfiled(PimError::refused(no));
+        assert!(copy_lost_the_connection(&refused).is_none());
+
+        let filed = PimMailSendOutput::Filed(Some(String::from("7")));
+        assert!(copy_lost_the_connection(&filed).is_none());
     }
 }

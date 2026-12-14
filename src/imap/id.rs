@@ -24,6 +24,7 @@ use crate::{
     config::imap::ImapIdConfig,
     imap::{client::ImapClient, outcome},
 };
+use log::warn;
 
 /// Exchange identification parameters with the server (ID, RFC 2971).
 ///
@@ -145,7 +146,7 @@ pub fn resolve_auto_id_params(
                     })?
                     .into_static(),
                 None => {
-                    log::warn!("imap.id.fields.{key} = true: no canned value defined, sending NIL");
+                    warn!("imap.id.fields.{key} = true: no canned value defined, sending NIL");
                     NString::NIL
                 }
             }

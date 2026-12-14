@@ -229,6 +229,7 @@ fn cells(row: &PimdirQueueRow, state: &str, last: Option<&str>) -> [String; 5] {
 
 #[cfg(test)]
 mod tests {
+    use schemars::schema_for;
     use serde_json::json;
 
     use super::{PimdirQueueListOutput, PimdirQueueRefused, PimdirQueueRow};
@@ -330,7 +331,7 @@ mod tests {
     /// declares it.
     #[test]
     fn a_row_counts_its_attempts_from_zero() {
-        let schema = schemars::schema_for!(PimdirQueueRow);
+        let schema = schema_for!(PimdirQueueRow);
         let attempts = &schema.as_value()["properties"]["attempts"];
         assert_eq!(attempts["format"], "uint64", "{attempts}");
         assert_eq!(attempts["minimum"], 0, "{attempts}");

@@ -25,11 +25,7 @@ pub struct GmailLabelUpdateCommand {
 impl GmailLabelUpdateCommand {
     /// Renames the label.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let label = GmailLabel {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            ..Default::default()
-        };
+        let label = self.patch();
         client.app.gmail_label_patch(&mut client.session, &label)?;
 
         printer.out(IdReceipt {
@@ -37,42 +33,34 @@ impl GmailLabelUpdateCommand {
             done: "Gmail label successfully updated",
         })
     }
+
+    /// The patch of the rename: the id and the new name alone, so that
+    /// Gmail keeps what a `labels.update` would clear.
+    fn patch(&self) -> GmailLabel {
+        GmailLabel {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
+    use serde_json::json;
 
-    use crate::{
-        gmail::{client::GmailClient, labels::update::GmailLabelUpdateCommand},
-        http_script::{Script, ok},
-    };
+    use crate::gmail::labels::update::GmailLabelUpdateCommand;
 
     /// A rename patches the name alone, keeping the colour and visibility a
     /// `labels.update` would clear.
     #[test]
     fn a_rename_patches_the_name_alone() {
-        let label = r#"{"id":"Label_1","name":"Renamed","type":"user"}"#;
-        let (script, requests) = Script::new(vec![ok("application/json", label)]);
-        let mut client = GmailClient::over(script);
-        let mut printer = CapturePrinter::default();
-
         let command = GmailLabelUpdateCommand {
             id: String::from("Label_1"),
             name: String::from("Renamed"),
         };
-        command.execute(&mut printer, &mut client).unwrap();
+        let patch = serde_json::to_value(command.patch()).unwrap();
 
-        let requests = requests.lock().unwrap();
-        let [request] = requests.as_slice() else {
-            panic!("{requests:?}");
-        };
-        assert!(request.starts_with("PATCH "), "{request}");
-        let body = request.split("\r\n\r\n").nth(1).unwrap();
-        let body: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"id": "Label_1", "name": "Renamed"})
-        );
+        assert_eq!(patch, json!({"id": "Label_1", "name": "Renamed"}));
     }
 }

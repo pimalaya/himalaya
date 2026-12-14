@@ -19,10 +19,11 @@
 #[cfg(network)]
 use std::sync::Arc;
 
+use io_free::app;
 #[cfg(network)]
 use io_net_std::view::NetView;
 
-io_free::app! {
+app! {
     #[cfg(network)]
     net: crate::app::net;
     env: io_env_std;
@@ -73,13 +74,9 @@ impl App<'static> {
     }
 }
 
-/// The net module: io-net-std's, a script beside it in the tests.
-#[cfg(all(network, not(test)))]
+/// The net module: io-net-std's.
+#[cfg(network)]
 pub use io_net_std as net;
-
-/// The net module: io-net-std's, a script beside it in the tests.
-#[cfg(all(network, test))]
-pub use crate::http_script as net;
 
 /// The filesystem module: io-mbox's lock host when mbox is built, which
 /// answers the filesystem group too, io-fs-std's otherwise.

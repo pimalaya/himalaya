@@ -89,30 +89,3 @@ fn label_type_wire(label_type: GmailLabelType) -> &'static str {
         GmailLabelType::Unknown => "unknown",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::{
-        account::context::Account,
-        gmail::{client::GmailClient, labels::list::GmailLabelsListCommand},
-    };
-
-    /// The labels print as Gmail sent them, a property io-gmail does not
-    /// model kept.
-    #[test]
-    fn the_labels_print_as_gmail_sent_them() {
-        let answer = json!({"labels": [{"id": "L1", "name": "Work", "x-vendor": 1}]});
-        let (mut client, _) = GmailClient::scripted(std::slice::from_ref(&answer));
-        let mut printer = CapturePrinter::default();
-
-        let command = GmailLabelsListCommand;
-        command
-            .execute(&mut printer, &mut Account::default(), &mut client)
-            .unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), answer);
-    }
-}

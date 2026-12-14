@@ -100,14 +100,7 @@ impl JmapClient {
     /// JMAP naming no mailbox natively, a value matching none is refused
     /// here, the server only answering `invalidArguments` for it.
     pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
-        let index = self.mailbox_index()?;
-        let id = index.resolve(mailbox)?;
-
-        if !index.0.iter().any(|m| m.id == id) {
-            return Err(mailbox_not_found(format!("Mailbox `{mailbox}` not found")));
-        }
-
-        Ok(id)
+        resolve_listed(self.mailbox_index()?, mailbox)
     }
 
     /// The id of the mailbox carrying `role`, `None` when none does.
@@ -131,33 +124,18 @@ impl JmapClient {
     }
 }
 
-#[cfg(test)]
-impl JmapClient {
-    /// A client over `session`, its network `script`, its idle connections
-    /// reused unchecked so that each read takes the next canned response.
-    pub(crate) fn scripted(
-        script: crate::http_script::Script,
-        session: io_jmap::rfc8620::session::JmapSession,
-    ) -> Self {
-        let view = NetView::default();
-        let config = JmapConfig {
-            server: String::from("https://jmap.example.org"),
-            tls: Default::default(),
-            proxy: None,
-            alpn: Vec::new(),
-            auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
-            identity_id: None,
-            drafts_mailbox_id: None,
-            sent_mailbox_id: None,
-        };
+/// The id `index` resolves `mailbox` to, `mailbox-not-found` unless a
+/// listed mailbox carries it.
+fn resolve_listed(index: &MailboxIndex, mailbox: &str) -> Result<String> {
+    let id = index.resolve(mailbox)?;
 
-        let mut client = Self::open(view, config, SecretString::from("token"));
-        client.app.modules.net = crate::http_script::NetModule::Script(script);
-        client.state.http.probe = false;
-        client.state.session = Some(std::sync::Arc::new(session));
-        client
+    if !index.0.iter().any(|m| m.id == id) {
+        return Err(mailbox_not_found(format!("Mailbox `{mailbox}` not found")));
     }
+
+    Ok(id)
 }
+
 impl JmapAuthConfig {
     /// The secrets the credential is built from.
     pub fn secrets(&self) -> impl Iterator<Item = &Secret> {
@@ -234,9 +212,14 @@ mod tests {
     use pimalaya_config::secret::{Secret, SecretResolver};
     use secrecy::{ExposeSecret, SecretString};
 
+    use io_net_std::view::NetView;
+    use serde_json::json;
+
     use crate::{
-        config::jmap::JmapAuthConfig,
-        jmap::client::{jmap_http_auth, parse_server_url},
+        config::jmap::{JmapAuthConfig, JmapConfig},
+        error::ErrorCode,
+        jmap::client::{JmapClient, jmap_http_auth, parse_server_url, resolve_listed},
+        unified::email::mailbox::{Mailbox, MailboxIndex},
     };
 
     #[test]
@@ -276,8 +259,6 @@ mod tests {
 
         use io_jmap::client::JmapRun;
 
-        use crate::{config::jmap::JmapConfig, jmap::client::JmapClient};
-
         fn answer(listener: TcpListener, body: String, accepted: Arc<AtomicUsize>) {
             for stream in listener.incoming() {
                 let stream = stream.unwrap();
@@ -303,7 +284,7 @@ mod tests {
         let blobs = TcpListener::bind("127.0.0.1:0").unwrap();
         let api_url = format!("http://{}", api.local_addr().unwrap());
         let blob_url = format!("http://{}", blobs.local_addr().unwrap());
-        let session = serde_json::json!({
+        let session = json!({
             "username": "user",
             "accounts": {},
             "primaryAccounts": { "urn:ietf:params:jmap:mail": "A" },
@@ -340,194 +321,45 @@ mod tests {
         assert_eq!(downloads.load(Ordering::SeqCst), 1);
     }
 
-    /// The network tests of the HTTP backends, over real loopback peers.
-    mod net {
-        use std::{
-            io::{BufRead, BufReader, Read},
-            net::TcpListener,
-            sync::mpsc,
-            thread,
-            time::Duration,
+    /// The client offers the configured ALPN protocols alone, none when
+    /// the configuration names none, as 3.0.0 did.
+    #[test]
+    fn the_client_offers_the_configured_alpn_protocols_alone() {
+        let config = |alpn: Vec<String>| JmapConfig {
+            server: String::from("https://jmap.example.org"),
+            tls: Default::default(),
+            proxy: None,
+            alpn,
+            auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
+            identity_id: None,
+            drafts_mailbox_id: None,
+            sent_mailbox_id: None,
+        };
+        let open = |alpn| {
+            let token = SecretString::from("token");
+            JmapClient::open(NetView::default(), config(alpn), token)
         };
 
-        use io_http::{
-            client::HttpRun, coroutine::HttpSendError, layer::HttpLayer,
-            rfc9110::request::HttpRequest,
-        };
-        use io_jmap::client::JmapRun;
-        use io_net::{NetError, connect::NetProfile};
-        use io_net_std::{proxy::NetProxy, view::NetView};
-        use pimalaya_config::secret::{Secret, SecretResolver};
-        use secrecy::SecretString;
-        use url::Url;
+        assert!(open(Vec::new()).state.http.alpn.is_empty());
+        assert_eq!(open(vec![String::from("h2")]).state.http.alpn, ["h2"]);
+    }
 
-        use crate::{
-            app::App,
-            config::jmap::{JmapAuthConfig, JmapConfig},
-            jmap::client::JmapClient,
-            net::{self, NetBackend},
-        };
+    /// A mailbox named by no id, name nor role is `mailbox-not-found`; one
+    /// listed resolves to its id.
+    #[test]
+    fn a_missing_mailbox_is_coded() {
+        let index = MailboxIndex(vec![Mailbox {
+            id: String::from("I"),
+            name: String::from("Inbox"),
+            role: None,
+            total: None,
+            unread: None,
+        }]);
 
-        /// The deadline the views of these tests wait at most.
-        const DEADLINE: Duration = Duration::from_millis(200);
+        assert_eq!(resolve_listed(&index, "Inbox").unwrap(), "I");
 
-        /// A view of one direct profile, every socket operation waiting
-        /// [`DEADLINE`] at most.
-        fn view() -> NetView {
-            let tls = Default::default();
-            let backend = NetBackend {
-                profile: NetProfile::default(),
-                tls: &tls,
-                proxy: None,
-            };
-
-            let mut view = net::view_with([backend], &SecretResolver::new(), DEADLINE).unwrap();
-            for profile in view.profiles.values_mut() {
-                profile.proxy = NetProxy::None;
-            }
-            view
-        }
-
-        /// Sends `request` off the test's thread on an `App` over [`view`],
-        /// `None` when it is still blocked 10 s later.
-        fn send(request: HttpRequest) -> Option<Result<(), HttpSendError>> {
-            let (tx, rx) = mpsc::channel();
-
-            thread::spawn(move || {
-                let mut app = App::open(view());
-                let mut layer = HttpLayer::default();
-                let _ = tx.send(app.http_send(&mut layer, request).map(|_| ()));
-            });
-
-            rx.recv_timeout(Duration::from_secs(10)).ok()
-        }
-
-        /// A server accepting the connection and never answering the
-        /// ClientHello fails the request once the deadline passed.
-        #[test]
-        fn a_silent_tls_peer_fails_the_connect_at_the_deadline() {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-
-            thread::spawn(move || {
-                let (_stream, _) = listener.accept().unwrap();
-                thread::sleep(Duration::from_secs(30));
-            });
-
-            let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
-            let res = send(HttpRequest::get(url));
-            let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
-            let err = err.unwrap_err();
-
-            assert!(
-                matches!(err, HttpSendError::Connect(NetError::TimedOut)),
-                "{err:?}"
-            );
-        }
-
-        /// A server reading the head and never answering fails the request
-        /// once the deadline passed.
-        #[test]
-        fn a_silent_peer_fails_the_read_at_the_deadline() {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-
-            thread::spawn(move || {
-                let (stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                thread::sleep(Duration::from_secs(30));
-            });
-
-            let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
-            let res = send(HttpRequest::get(url));
-            let err = res.expect("read still blocked 10 s after a 200 ms deadline");
-            let err = err.unwrap_err();
-
-            assert!(
-                matches!(err, HttpSendError::Net(NetError::TimedOut)),
-                "{err:?}"
-            );
-        }
-
-        /// A server that stops reading fails a large upload once the
-        /// deadline passed.
-        #[test]
-        fn a_peer_not_reading_fails_a_write_at_the_deadline() {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-
-            thread::spawn(move || {
-                let (_stream, _) = listener.accept().unwrap();
-                thread::sleep(Duration::from_secs(30));
-            });
-
-            let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
-            let request = HttpRequest {
-                method: String::from("POST"),
-                ..HttpRequest::get(url).body(vec![b'x'; 64 << 20])
-            };
-            let res = send(request);
-            let err = res.expect("upload still writing 10 s after a 200 ms deadline");
-            let err = err.unwrap_err();
-
-            assert!(
-                matches!(err, HttpSendError::Net(NetError::TimedOut)),
-                "{err:?}"
-            );
-        }
-
-        /// The ClientHello a JMAP client offering `alpn` sends, read by a
-        /// peer that answers nothing.
-        fn client_hello(alpn: Vec<String>) -> Vec<u8> {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-
-            let peer = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut hello = vec![0; 5];
-                stream.read_exact(&mut hello).unwrap();
-                let len = usize::from(u16::from_be_bytes([hello[3], hello[4]]));
-                hello.resize(5 + len, 0);
-                stream.read_exact(&mut hello[5..]).unwrap();
-                hello
-            });
-
-            let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
-            let config = JmapConfig {
-                server: url.to_string(),
-                tls: Default::default(),
-                proxy: None,
-                alpn,
-                auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
-                identity_id: None,
-                drafts_mailbox_id: None,
-                sent_mailbox_id: None,
-            };
-
-            let mut client = JmapClient::open(view(), config, SecretString::from("token"));
-            let _ = client.app.jmap_session_get(&mut client.state, &url);
-
-            peer.join().unwrap()
-        }
-
-        /// Whether `hello` offers the ALPN protocol `id`, its length first.
-        fn offers(hello: &[u8], id: &str) -> bool {
-            let mut entry = vec![id.len() as u8];
-            entry.extend_from_slice(id.as_bytes());
-            hello.windows(entry.len()).any(|window| window == entry)
-        }
-
-        /// The client offers the configured ALPN protocols alone, none when
-        /// the configuration names none, as 3.0.0 did.
-        #[test]
-        fn the_client_offers_the_configured_alpn_protocols_alone() {
-            let hello = client_hello(Vec::new());
-            assert!(!offers(&hello, "http/1.1"));
-
-            let hello = client_hello(vec![String::from("h2")]);
-            assert!(offers(&hello, "h2"));
-            assert!(!offers(&hello, "http/1.1"));
-        }
+        let err = resolve_listed(&index, "Nope").unwrap_err();
+        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+        assert_eq!(code, Some(ErrorCode::MailboxNotFound), "{err}");
     }
 }

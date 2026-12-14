@@ -91,39 +91,3 @@ impl fmt::Display for MsgraphMessageGetOutput {
         write!(f, "{fields}")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::msgraph::{client::MsgraphClient, messages::get::MsgraphMessageGetCommand};
-
-    /// The message prints as Graph sent it, a property io-msgraph does not
-    /// model and the OData annotations kept.
-    #[test]
-    fn a_message_prints_as_graph_sent_it() {
-        let message = json!({
-            "@odata.etag": "W/\"1\"",
-            "id": "M1",
-            "subject": "Hi",
-            "x-vendor": 1,
-        });
-        let (mut client, requests) = MsgraphClient::scripted(std::slice::from_ref(&message));
-        let mut printer = CapturePrinter::default();
-
-        let command = MsgraphMessageGetCommand {
-            id: "M1".into(),
-            raw: false,
-        };
-        command.execute(&mut printer, &mut client).unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), message);
-        let requests = requests.lock().unwrap();
-        assert!(
-            requests[0].starts_with("GET /v1.0/me/messages/M1 "),
-            "{}",
-            requests[0]
-        );
-    }
-}

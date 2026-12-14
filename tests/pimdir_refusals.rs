@@ -16,7 +16,7 @@ use std::{
 };
 
 use io_pimdir::client::PimdirStore;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const MAIL: &str = "message/rfc822";
@@ -196,5 +196,5 @@ fn a_configured_account_is_read_on_an_empty_store() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{stdout}");
     let mailboxes: Value = serde_json::from_str(stdout.trim()).unwrap();
-    assert_eq!(mailboxes["mailboxes"], serde_json::json!([]), "{stdout}");
+    assert_eq!(mailboxes["mailboxes"], json!([]), "{stdout}");
 }

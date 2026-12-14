@@ -308,6 +308,7 @@ impl fmt::Display for PimdirQueueShowOutput {
 mod tests {
     use io_pimdir::codec::PimdirStoreIdentity;
     use pimalaya_cli::error::code_of;
+    use serde_json::json;
 
     use crate::{error::ErrorCode, pimdir::queue::show::*};
 
@@ -340,7 +341,7 @@ mod tests {
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({
+            json!({
                 "row": 12,
                 "handle": format!("{STORE}.1.12"),
                 "kind": null,
@@ -419,7 +420,7 @@ mod tests {
         assert_eq!(json["state"], "applied");
         assert_eq!(
             json["refusals"],
-            serde_json::json!([{
+            json!([{
                 "collection": "msgraph/Inbox",
                 "source": "msgraph",
                 "reason": "ErrorInvalidOperation",

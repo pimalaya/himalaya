@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, fmt};
 
 use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local};
-use clap::Parser;
+use clap::{Parser, value_parser};
 use pimalaya_cli::{
     clap::args::PageTokenArg,
     listing::{Listing, ListingPage},
@@ -46,7 +46,7 @@ pub struct EnvelopeListCommand {
     /// envelopes.
     #[arg(long, short = 'p')]
     #[arg(value_name = "N", default_value = "1", conflicts_with = "page_token")]
-    #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(value_parser = value_parser!(u32).range(1..))]
     pub page: u32,
     /// Maximum number of envelopes per page.
     ///

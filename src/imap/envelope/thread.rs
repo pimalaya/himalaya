@@ -185,14 +185,7 @@ fn fetch_envelopes(
 ) -> Result<HashMap<u32, Envelope>> {
     let mut envelopes = HashMap::with_capacity(ids.len());
 
-    for chunk in ids.chunks(FETCH_CHUNK) {
-        let sequence_set: SequenceSet = chunk
-            .iter()
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-            .parse()?;
-
+    for sequence_set in fetch_sets(ids)? {
         let mut names = vec![MessageDataItemName::Flags, MessageDataItemName::Envelope];
         if uid {
             names.push(MessageDataItemName::Uid);
@@ -216,6 +209,22 @@ fn fetch_envelopes(
     }
 
     Ok(envelopes)
+}
+
+/// The sets the `FETCH` commands of `ids` name, [`FETCH_CHUNK`] ids each,
+/// every id listed whatever the gaps between them.
+fn fetch_sets(ids: &[NonZeroU32]) -> Result<Vec<SequenceSet>> {
+    ids.chunks(FETCH_CHUNK)
+        .map(|chunk| {
+            let set = chunk
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+                .parse()?;
+            Ok(set)
+        })
+        .collect()
 }
 
 /// One flattened thread node.
@@ -373,10 +382,12 @@ mod tests {
     use io_imap::types::{
         core::{Vec1, Vec2},
         extensions::thread::Thread,
+        sequence::{SeqOrUid, Sequence},
     };
+    use serde_json::json;
 
     use crate::{
-        imap::envelope::thread::ImapThreadOutput,
+        imap::envelope::thread::{ImapThreadOutput, fetch_sets},
         unified::email::{
             address::Address,
             envelope::Envelope,
@@ -459,59 +470,23 @@ Mailbox:  INBOX
         assert_eq!(output.to_string(), expected);
 
         let json = serde_json::to_value(&output).unwrap();
-        assert_eq!(json["threads"][0]["flags"], serde_json::json!(["\\Seen"]));
-        assert_eq!(json["threads"][1]["flags"], serde_json::json!([]));
+        assert_eq!(json["threads"][0]["flags"], json!(["\\Seen"]));
+        assert_eq!(json["threads"][1]["flags"], json!([]));
     }
 
     /// A long thread listing fetches in chunks, so no command line outgrows
     /// what a server takes, whatever the gaps between the ids.
     #[test]
     fn a_long_thread_listing_fetches_in_chunks() {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-            thread,
-        };
-
-        use crate::{config::imap::ImapConfig, imap::client::ImapClient};
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            let mut commands = Vec::new();
-            write!(out, "* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n").unwrap();
-
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap() > 0 {
-                let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                let tag = tag.to_string();
-                commands.push(command.to_string());
-                line.clear();
-                write!(out, "{tag} OK done\r\n").unwrap();
-            }
-            commands
-        });
-
-        let config: ImapConfig = toml::from_str(&format!("server = \"imap://{addr}\"")).unwrap();
-        let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = ImapClient::new(config, &mut secrets).unwrap();
         let ids: Vec<NonZeroU32> = (1..=600).filter_map(|n| NonZeroU32::new(n * 2)).collect();
-        super::fetch_envelopes(&mut client, &ids, true).unwrap();
-        drop(client);
 
-        let fetches: Vec<String> = server
-            .join()
-            .unwrap()
-            .into_iter()
-            .filter(|command| command.starts_with("UID FETCH"))
-            .collect();
-        let sizes: Vec<usize> = fetches
-            .iter()
-            .map(|fetch| fetch.split(' ').nth(2).unwrap().split(',').count())
-            .collect();
-        assert_eq!(sizes, [255, 255, 90], "{fetches:?}");
+        let sets = fetch_sets(&ids).unwrap();
+
+        let sizes: Vec<usize> = sets.iter().map(|set| set.0.as_ref().len()).collect();
+        assert_eq!(sizes, [255, 255, 90]);
+        assert_eq!(
+            sets[1].0.as_ref()[0],
+            Sequence::Single(SeqOrUid::Value(ids[255]))
+        );
     }
 }

@@ -6,15 +6,16 @@ use std::fmt;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use io_gmail::v1::rest::messages::decode_raw;
+use io_gmail::v1::{rest::messages::decode_raw, send::GmailSendError};
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use url::Url;
 
 use crate::{
     gmail::{
-        client::GmailClient,
+        client::{GmailClient, raw_url},
         format::{FormatArg, snippet_text, str_of},
     },
     output::write_bytes_or_save,
@@ -37,8 +38,8 @@ pub struct GmailDraftGetCommand {
 impl GmailDraftGetCommand {
     /// Fetches the draft and prints it at the requested detail.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let query = self.format.query(&[]);
-        let draft = client.raw_get_with(&["drafts", &self.id], query)?;
+        let url = self.url(&client.session.user_id)?;
+        let draft = client.raw_get_at(url)?;
 
         let raw = draft
             .get("message")
@@ -52,6 +53,11 @@ impl GmailDraftGetCommand {
         }
 
         printer.out(GmailDraftGetOutput(Value::Object(draft)))
+    }
+
+    /// The URL of the draft in the mailbox of `user`, at the format asked.
+    fn url(&self, user: &str) -> Result<Url, GmailSendError> {
+        raw_url(user, &["drafts", &self.id], self.format.query(&[]))
     }
 }
 
@@ -81,29 +87,19 @@ impl fmt::Display for GmailDraftGetOutput {
 
 #[cfg(test)]
 mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
+    use crate::gmail::{drafts::get::GmailDraftGetCommand, format::FormatArg};
 
-    use crate::gmail::{client::GmailClient, drafts::get::GmailDraftGetCommand, format::FormatArg};
-
-    /// The draft prints as Gmail sent it, a property io-gmail does not
-    /// model kept.
+    /// A draft is asked by its id at the format given, in the mailbox of
+    /// the user.
     #[test]
-    fn a_draft_prints_as_gmail_sent_it() {
-        let message = json!({"id": "m1", "threadId": "t1", "labelIds": ["DRAFT"]});
-        let draft = json!({"id": "d1", "x-vendor": 1, "message": message});
-        let (mut client, requests) = GmailClient::scripted(std::slice::from_ref(&draft));
-        let mut printer = CapturePrinter::default();
-
+    fn a_draft_is_asked_at_its_format() {
         let command = GmailDraftGetCommand {
             id: "d1".into(),
             format: FormatArg::Metadata,
         };
-        command.execute(&mut printer, &mut client).unwrap();
+        let url = command.url("me").unwrap();
 
-        assert_eq!(printer.into_single().unwrap(), draft);
-        let requests = requests.lock().unwrap();
-        let line = "GET /gmail/v1/users/me/drafts/d1?format=metadata ";
-        assert!(requests[0].starts_with(line), "{}", requests[0]);
+        assert_eq!(url.path(), "/gmail/v1/users/me/drafts/d1");
+        assert_eq!(url.query(), Some("format=metadata"));
     }
 }

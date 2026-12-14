@@ -154,15 +154,17 @@ impl fmt::Display for ImapDoneOutput {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Error;
+    use anyhow::{Error, anyhow};
     use io_imap::{
         client::error::ImapClientError,
+        rfc5256::sort::ImapMessageSortError,
         send::{ImapCommandError, ImapCommandFailure, ImapStatusError},
         types::response::StatusKind,
     };
+    use pimalaya_cli::{error::partial_outcome_of, printer::CapturePrinter};
     use serde_json::json;
 
-    use crate::imap::outcome::{ImapDoneOutput, ImapOutcome, ImapStatus, refusal_of};
+    use crate::imap::outcome::{ImapDoneOutput, ImapOutcome, ImapStatus, print, refusal_of};
 
     fn status(kind: StatusKind, text: &str) -> ImapStatusError {
         ImapStatusError {
@@ -185,7 +187,7 @@ mod tests {
             refusal_of(&err),
             Some((ImapStatus::No, "Mailbox does not exist".into()))
         );
-        assert_eq!(refusal_of(&anyhow::anyhow!("boom")), None);
+        assert_eq!(refusal_of(&anyhow!("boom")), None);
     }
 
     #[test]
@@ -200,6 +202,54 @@ mod tests {
             refusal_of(&err),
             Some((ImapStatus::Bad, "Parse Error".into()))
         );
+    }
+
+    /// A `BAD` is a refusal as a `NO` is: printed under its own status,
+    /// the command ending on the partial outcome (exit 3).
+    #[test]
+    fn an_imap_command_answered_bad_prints_its_completion() {
+        let status = status(StatusKind::Bad, "Parse Error");
+        let err = Error::from(ImapClientError::Command(ImapCommandError {
+            command: "LSUB",
+            failure: ImapCommandFailure::Bad(Box::new(status)),
+        }));
+        let mut printer = CapturePrinter::default();
+
+        let result = print::<ImapDoneOutput>(&mut printer, Err(err));
+        let err = result.unwrap_err();
+
+        assert!(partial_outcome_of(&err).is_some(), "{err:#}");
+        assert_eq!(
+            printer.into_single().unwrap(),
+            json!({ "status": "BAD", "text": "Parse Error" })
+        );
+    }
+
+    /// A failure that is no refusal of the command stays the failure, printing
+    /// nothing: a `BYE`, and the `SEARCH` a client-side sort runs.
+    #[test]
+    fn an_imap_failure_that_is_no_refusal_stays_the_failure() {
+        let bye = ImapClientError::Command(ImapCommandError {
+            command: "SELECT",
+            failure: ImapCommandFailure::Bye(String::from("closing")),
+        });
+        let status = status(StatusKind::No, "SEARCH refused");
+        let search = ImapClientError::MessageSort(ImapMessageSortError::Search(ImapCommandError {
+            command: "SEARCH",
+            failure: ImapCommandFailure::No(Box::new(status)),
+        }));
+
+        for err in [bye, search] {
+            let shown = err.to_string();
+            let mut printer = CapturePrinter::default();
+
+            let result = print::<ImapDoneOutput>(&mut printer, Err(Error::from(err)));
+            let err = result.unwrap_err();
+
+            assert!(partial_outcome_of(&err).is_none(), "{err:#}");
+            assert_eq!(err.to_string(), shown);
+            assert!(printer.into_single().is_err());
+        }
     }
 
     #[test]

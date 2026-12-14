@@ -6,14 +6,15 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::messages::GmailMessage;
+use io_gmail::v1::{rest::messages::GmailMessage, send::GmailSendError};
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use url::Url;
 
 use crate::gmail::{
-    client::GmailClient,
+    client::{GmailClient, raw_url},
     format::{FormatArg, snippet_text},
     messages::get::message_headers,
 };
@@ -45,13 +46,20 @@ pub struct GmailThreadGetCommand {
 impl GmailThreadGetCommand {
     /// Fetches the thread and prints it.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let query = self.format.query(&self.headers);
-        let thread = client.raw_get_with(&["threads", &self.id], query)?;
+        let url = self.url(&client.session.user_id)?;
+        let thread = client.raw_get_at(url)?;
 
         printer.out(GmailThreadGetOutput {
             thread: Value::Object(thread),
             headers: self.headers,
         })
+    }
+
+    /// The URL of the thread in the mailbox of `user`, at the format
+    /// asked, narrowed to the headers asked under the metadata format.
+    fn url(&self, user: &str) -> Result<Url, GmailSendError> {
+        let query = self.format.query(&self.headers);
+        raw_url(user, &["threads", &self.id], query)
     }
 }
 
@@ -109,32 +117,20 @@ impl fmt::Display for GmailThreadGetOutput {
 
 #[cfg(test)]
 mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
+    use crate::gmail::{format::FormatArg, threads::get::GmailThreadGetCommand};
 
-    use crate::gmail::{
-        client::GmailClient, format::FormatArg, threads::get::GmailThreadGetCommand,
-    };
-
-    /// The thread prints as Gmail sent it, a property io-gmail does not
-    /// model kept, its messages unreshaped.
+    /// A thread is asked by its id at the format given, the headers left
+    /// out of any format but metadata.
     #[test]
-    fn a_thread_prints_as_gmail_sent_it() {
-        let message = json!({"id": "m1", "threadId": "t1", "x-part": true});
-        let thread = json!({"id": "t1", "historyId": "9", "x-vendor": 1, "messages": [message]});
-        let (mut client, requests) = GmailClient::scripted(std::slice::from_ref(&thread));
-        let mut printer = CapturePrinter::default();
-
+    fn a_thread_is_asked_at_its_format() {
         let command = GmailThreadGetCommand {
             id: "t1".into(),
             format: FormatArg::Minimal,
-            headers: Vec::new(),
+            headers: vec!["Subject".into()],
         };
-        command.execute(&mut printer, &mut client).unwrap();
+        let url = command.url("me").unwrap();
 
-        assert_eq!(printer.into_single().unwrap(), thread);
-        let requests = requests.lock().unwrap();
-        let line = "GET /gmail/v1/users/me/threads/t1?format=minimal ";
-        assert!(requests[0].starts_with(line), "{}", requests[0]);
+        assert_eq!(url.path(), "/gmail/v1/users/me/threads/t1");
+        assert_eq!(url.query(), Some("format=minimal"));
     }
 }

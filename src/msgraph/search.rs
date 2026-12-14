@@ -112,11 +112,32 @@ fn date_kql(date: NaiveDate) -> String {
 
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum;
+    use io_pimdir::search::query::PimdirQuery;
+    use jiff::tz::TimeZone;
+
     use super::*;
     use crate::unified::email::{
         flag::{Flag, IanaFlag},
-        search::query::SearchEmailsQuery,
+        search::query::{SearchEmailsOrder, SearchEmailsQuery},
     };
+
+    /// Reads `text` as a search: pimdir SEARCH §8, then an optional
+    /// ` sort:<order>`, at 2026-11-21T12:00:00Z in UTC.
+    fn search_query(text: &str) -> SearchEmailsQuery {
+        let (text, order) = match text
+            .rsplit_once(" sort:")
+            .or(text.strip_prefix("sort:").map(|order| ("", order)))
+        {
+            Some((text, order)) => (
+                text,
+                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
+            ),
+            None => (text, None),
+        };
+        let query = (!text.trim().is_empty()).then(|| PimdirQuery::parse(text).unwrap());
+        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
+    }
 
     #[test]
     fn a_lone_message_id_is_a_filter_and_refused_in_a_search() {
@@ -218,7 +239,7 @@ mod tests {
     #[test]
     fn a_prefix_and_a_phrase_keep_their_meaning() {
         let kql = |query: &str| {
-            let query: SearchEmailsQuery = query.parse().unwrap();
+            let query = search_query(query);
             filter_to_kql(&query.filter.unwrap()).unwrap()
         };
 

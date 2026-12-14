@@ -372,7 +372,61 @@ fn mailbox_parser(addr: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::smtp::send::{mailbox_parser, reverse_path_parser};
+    use io_smtp::{
+        client::error::SmtpClientError,
+        message::{SmtpMessageSendError, SmtpMessageSendRefusal},
+        rfc5321::{mailbox::SmtpMailbox, path::SmtpForwardPath},
+        send::{SmtpCommandError, SmtpCommandFailure},
+    };
+    use serde_json::json;
+
+    use crate::smtp::send::{SmtpSendRefusalOutput, mailbox_parser, reverse_path_parser};
+
+    fn forward_path(addr: &'static str) -> SmtpForwardPath<'static> {
+        SmtpForwardPath(SmtpMailbox::try_from(addr).unwrap())
+    }
+
+    /// A refused recipient reaching nobody is the result of `smtp send`, its
+    /// reply kept; a failure no reply refused stays the failure.
+    #[test]
+    fn a_refused_smtp_send_is_the_result() {
+        let rejected = SmtpCommandFailure::Rejected {
+            code: 550,
+            message: String::from("5.1.1 No such user\r\n"),
+        };
+        let err = SmtpClientError::MessageSend(SmtpMessageSendError::RcptTo {
+            forward_path: Box::new(forward_path("refused@example.org")),
+            error: SmtpCommandError {
+                command: "RCPT TO",
+                failure: rejected,
+            },
+        });
+
+        let output = SmtpSendRefusalOutput::of(&err).unwrap();
+        assert_eq!(
+            serde_json::to_value(&output).unwrap(),
+            json!({
+                "refusals": [{
+                    "rcptTo": "<refused@example.org>",
+                    "code": 550,
+                    "text": "5.1.1 No such user",
+                }],
+            })
+        );
+
+        let refused = |addr: &'static str| SmtpMessageSendRefusal {
+            forward_path: forward_path(addr),
+            code: 550,
+            message: String::from("unknown"),
+        };
+        let none = SmtpMessageSendError::NoRecipient(vec![refused("a@x.org"), refused("b@x.org")]);
+        let output = SmtpSendRefusalOutput::of(&SmtpClientError::MessageSend(none)).unwrap();
+        let refusals = serde_json::to_value(&output).unwrap()["refusals"].clone();
+        assert_eq!(refusals[0]["rcptTo"], "<a@x.org>");
+        assert_eq!(refusals[1]["rcptTo"], "<b@x.org>");
+
+        assert!(SmtpSendRefusalOutput::of(&SmtpClientError::ConnectionLost).is_none());
+    }
 
     #[test]
     fn an_envelope_address_is_checked_as_the_transaction_takes_it() {

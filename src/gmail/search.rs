@@ -242,20 +242,41 @@ fn flag_q(clause: &SearchEmailsFilterQuery, flag: &Flag) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr;
-
+    use clap::ValueEnum;
+    use io_pimdir::search::query::PimdirQuery;
+    use jiff::tz::TimeZone;
     use pimalaya_cli::error::code_of;
 
     use super::*;
-    use crate::{error::ErrorCode, unified::email::search::query::SearchEmailsQuery};
+    use crate::{
+        error::ErrorCode,
+        unified::email::search::query::{SearchEmailsOrder, SearchEmailsQuery},
+    };
+
+    /// Reads `text` as a search: pimdir SEARCH §8, then an optional
+    /// ` sort:<order>`, at 2026-11-21T12:00:00Z in UTC.
+    fn search_query(text: &str) -> SearchEmailsQuery {
+        let (text, order) = match text
+            .rsplit_once(" sort:")
+            .or(text.strip_prefix("sort:").map(|order| ("", order)))
+        {
+            Some((text, order)) => (
+                text,
+                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
+            ),
+            None => (text, None),
+        };
+        let query = (!text.trim().is_empty()).then(|| PimdirQuery::parse(text).unwrap());
+        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
+    }
 
     fn q(query: &str) -> String {
-        let query = SearchEmailsQuery::from_str(query).unwrap();
+        let query = search_query(query);
         filter_to_q(&query.filter.unwrap()).unwrap()
     }
 
     fn q_err(query: &str) -> String {
-        let query = SearchEmailsQuery::from_str(query).unwrap();
+        let query = search_query(query);
         filter_to_q(&query.filter.unwrap()).unwrap_err().to_string()
     }
 
@@ -322,7 +343,7 @@ mod tests {
     #[test]
     fn a_prefix_is_refused_and_a_phrase_quoted() {
         for query in ["subject:repo*", "zebr*", "from:ali*", "not body:quart*"] {
-            let filter = SearchEmailsQuery::from_str(query).unwrap().filter.unwrap();
+            let filter = search_query(query).filter.unwrap();
             let err = filter_to_q(&filter).unwrap_err();
             assert_eq!(
                 code_of::<ErrorCode>(&err),
@@ -425,7 +446,7 @@ mod tests {
 
     #[test]
     fn unsupported_flags_bail() {
-        let query = SearchEmailsQuery::from_str("is:answered").unwrap();
+        let query = search_query("is:answered");
         let err = filter_to_q(&query.filter.unwrap()).unwrap_err();
 
         assert_eq!(

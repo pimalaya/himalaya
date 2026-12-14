@@ -194,6 +194,7 @@ pub(crate) fn span(since: Option<&str>, until: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use io_pimdir::collection::PimdirScope;
+    use serde_json::json;
 
     use crate::pimdir::mailbox::list::*;
 
@@ -233,7 +234,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&mailbox).unwrap(),
-            serde_json::json!({
+            json!({
                 "id": "imap/INBOX",
                 "name": "INBOX",
                 "role": "inbox",

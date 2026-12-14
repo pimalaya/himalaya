@@ -8,7 +8,7 @@ use std::fmt;
 
 use anyhow::Result;
 use chrono::{DateTime, Local};
-use clap::Parser;
+use clap::{Parser, value_parser};
 use humansize::{BINARY, format_size};
 use io_pimdir::client::reader::PimdirAccountAttachment;
 use pimalaya_cli::{
@@ -56,7 +56,7 @@ pub struct PageArgs {
     /// Omitted, the configured `envelope.list.page-size` answers, and 25
     /// is the hard fallback.
     #[arg(long = "page-size", short = 's')]
-    #[arg(value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(value_name = "N", value_parser = value_parser!(u32).range(1..))]
     pub page_size: Option<u32>,
     /// Start after the page that printed this token as its `nextPage`.
     #[arg(long = "page-token")]

@@ -359,36 +359,33 @@ impl SearchEmailsQuery {
     }
 }
 
-/// Reads a query for a test: pimdir SEARCH §8, then an optional
-/// ` sort:<order>`, at 2026-11-21T12:00:00Z in UTC.
 #[cfg(test)]
-impl std::str::FromStr for SearchEmailsQuery {
-    type Err = anyhow::Error;
+mod tests {
+    use clap::ValueEnum;
+    use io_pimdir::search::query::PimdirQuery;
+    use jiff::tz::TimeZone;
 
-    fn from_str(text: &str) -> Result<Self> {
-        use clap::ValueEnum;
+    use crate::unified::email::search::query::{SearchEmailsOrder, SearchEmailsQuery};
 
+    /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
+    /// at 2026-11-21T12:00:00Z in UTC.
+    fn search_query(text: &str) -> SearchEmailsQuery {
         let (text, order) = match text
             .rsplit_once(" sort:")
             .or(text.strip_prefix("sort:").map(|o| ("", o)))
         {
             Some((text, order)) => (
                 text,
-                Some(SearchEmailsOrder::from_str(order, false).map_err(anyhow::Error::msg)?),
+                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
             ),
             None => (text, None),
         };
         let query = match text.trim().is_empty() {
             true => None,
-            false => Some(PimdirQuery::parse(text).map_err(|err| anyhow::anyhow!("{err}"))?),
+            false => Some(PimdirQuery::parse(text).unwrap()),
         };
-        Self::new(query, order, 1_795_262_400, TimeZone::UTC)
+        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SearchEmailsQuery;
 
     /// The lowered filter keeps a prefix and a phrase, as the server
     /// translations and their refusals read them.
@@ -401,7 +398,7 @@ mod tests {
             "subject:\"report weekly\"",
             "\"a b\"",
         ] {
-            let query: SearchEmailsQuery = text.parse().unwrap();
+            let query = search_query(text);
             assert_eq!(query.filter.unwrap().to_string(), text);
         }
     }

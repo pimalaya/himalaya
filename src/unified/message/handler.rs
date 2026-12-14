@@ -392,6 +392,8 @@ impl fmt::Display for MessageTemplateOutput {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::MessageTemplateOutput;
 
     #[test]
@@ -411,17 +413,17 @@ mod tests {
         let json = serde_json::to_value(&template).unwrap();
         assert_eq!(
             json["from"],
-            serde_json::json!({"name": "Clément", "email": "c@example.org"})
+            json!({"name": "Clément", "email": "c@example.org"})
         );
         assert_eq!(
             json["to"],
-            serde_json::json!([
+            json!([
                 {"name": null, "email": "a@example.org"},
                 {"name": "Bob", "email": "b@example.org"},
                 {"name": "Doe, J.", "email": "j@example.org"},
             ])
         );
-        assert_eq!(json["cc"], serde_json::json!([]));
+        assert_eq!(json["cc"], json!([]));
         assert_eq!(json["subject"], "Réunion");
         assert_eq!(template.body, "à demain\n");
         assert!(template.attachments.is_empty());

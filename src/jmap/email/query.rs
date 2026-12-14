@@ -326,12 +326,14 @@ impl From<SortArg> for JmapEmailSortProperty {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::jmap::email::query::JmapEmailQueryOutput;
 
     /// An exactly full last page names no next page, in JSON as in text.
     #[test]
     fn a_full_last_page_names_no_next_page() {
-        let email = |id: &str| serde_json::json!({"id": id});
+        let email = |id: &str| json!({"id": id});
         let output = JmapEmailQueryOutput {
             account: String::from("work"),
             datetime_fmt: String::from("%F"),

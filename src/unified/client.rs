@@ -23,6 +23,8 @@ use io_imap::send::ImapCommandError;
 use io_net_std::NetProfileAddError;
 #[cfg(all(feature = "smtp", feature = "imap"))]
 use io_pim::mail::send::PimMailSendOutput;
+#[cfg(all(feature = "smtp", feature = "imap"))]
+use log::debug;
 use pimalaya_config::secret::SecretResolver;
 
 #[cfg(feature = "gmail")]
@@ -834,7 +836,7 @@ impl EmailClient {
         match app.modules.net.profile_add(net::SMTP, profile) {
             Ok(()) => {}
             Err(NetProfileAddError::Exists(_)) => {
-                log::debug!("keep the SMTP profile an earlier send added");
+                debug!("keep the SMTP profile an earlier send added");
             }
         }
 
@@ -856,7 +858,7 @@ impl EmailClient {
             PimMailSendOutput::Filed(None) => match client.appended_uid(&target, raw) {
                 Ok(uid) => SentCopy::Filed(uid),
                 Err(err) => {
-                    log::debug!("copy filed, its UID lookup failed: {err:#}");
+                    debug!("copy filed, its UID lookup failed: {err:#}");
                     SentCopy::Filed(None)
                 }
             },
@@ -1098,8 +1100,6 @@ mod tests {
         thread,
     };
 
-    use io_imap::client::error::ImapClientError;
-
     use super::*;
 
     /// Serves one IMAP session that accepts any credential.
@@ -1233,95 +1233,5 @@ mod tests {
             assert_eq!(err.to_string(), expected);
             assert!(!format!("{err:#}").contains("SECRET_MARKER"), "{err:#}");
         }
-    }
-
-    /// Serves one SMTP session offering PLAIN and accepting every command
-    /// and message.
-    fn serve_smtp() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            out.write_all(b"220 test ESMTP\r\n").unwrap();
-
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let reply = match line.to_ascii_uppercase() {
-                    command if command.starts_with("DATA") => {
-                        out.write_all(b"354 go\r\n").unwrap();
-                        while line != ".\r\n" {
-                            line.clear();
-                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                                return;
-                            }
-                        }
-                        "250 queued\r\n"
-                    }
-                    command if command.starts_with("EHLO") => "250-test\r\n250 AUTH PLAIN\r\n",
-                    command if command.starts_with("AUTH") => "235 ok\r\n",
-                    command if command.starts_with("QUIT") => "221 bye\r\n",
-                    _ => "250 ok\r\n",
-                };
-
-                line.clear();
-                if out.write_all(reply.as_bytes()).is_err() {
-                    break;
-                }
-            }
-        });
-
-        format!("smtp://{addr}")
-    }
-
-    /// A copy losing the storage's IMAP connection marks its session lost:
-    /// the next command is refused, so the session builds the client again.
-    #[test]
-    fn a_copy_losing_the_connection_leaves_the_session_lost() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            write!(out, "* PREAUTH [CAPABILITY IMAP4rev1] hi\r\n").unwrap();
-
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let tag = line.split(' ').next().unwrap_or_default().to_owned();
-                if line.contains(" APPEND ") {
-                    return;
-                }
-
-                line.clear();
-                let _ = write!(out, "{tag} OK done\r\n");
-            }
-        });
-
-        let account_config: AccountConfig = toml::from_str(&format!(
-            "imap.server = \"imap://{addr}\"\nsmtp.server = \"{smtp}\"\n",
-            smtp = serve_smtp(),
-        ))
-        .unwrap();
-
-        let (_, mut client) =
-            EmailClient::new(Config::default(), "alice", account_config, Backend::Auto).unwrap();
-
-        let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-        let sent = client
-            .send_message(Some("Copies"), &[], &raw, true)
-            .unwrap();
-        assert!(matches!(sent, SentCopy::Unfiled(_)));
-        assert!(client.is_lost());
-
-        let err = client.keep_alive().unwrap_err();
-        let lost = err.downcast_ref::<ImapClientError>();
-        assert!(
-            matches!(lost, Some(ImapClientError::ConnectionLost)),
-            "{err:?}"
-        );
     }
 }

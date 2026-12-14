@@ -19,6 +19,7 @@ use crate::{
     imap::{client::ImapClient, outcome::ImapStatus},
     raw::RawCommandArg,
 };
+use log::warn;
 
 /// Send raw IMAP commands and print the server's responses.
 ///
@@ -81,7 +82,7 @@ impl ImapRawCommand {
 
         let unread = output.unread;
         if unread {
-            log::warn!(
+            warn!(
                 "a tagged response is not UTF-8, so its status is left unread and it prints in base64"
             );
         }

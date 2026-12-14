@@ -117,8 +117,6 @@ pub mod crlf;
 pub mod error;
 #[cfg(feature = "gmail")]
 pub mod gmail;
-#[cfg(all(network, test))]
-pub mod http_script;
 #[cfg(feature = "imap")]
 pub mod imap;
 #[cfg(feature = "jmap")]

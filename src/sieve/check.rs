@@ -78,6 +78,8 @@ pub(crate) fn warning_lines(warnings: Option<impl ToString>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::sieve::check::{SieveScriptOutput, warning_lines};
 
     /// The warnings print as a list, one per line the server sent, `[]`
@@ -89,10 +91,7 @@ mod tests {
             warnings: warning_lines(Some("line 2: unused\r\nline 5: odd\r\n")),
         };
         let json = serde_json::to_value(&output).unwrap();
-        assert_eq!(
-            json["warnings"],
-            serde_json::json!(["line 2: unused", "line 5: odd"])
-        );
+        assert_eq!(json["warnings"], json!(["line 2: unused", "line 5: odd"]));
 
         let none = warning_lines(None::<String>);
         assert!(none.is_empty());

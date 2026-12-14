@@ -711,6 +711,8 @@ fn address_line(entity: &MimeEntity, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::base64;
 
     use super::*;
@@ -926,12 +928,12 @@ mod tests {
                 "to",
             ]
         );
-        assert_eq!(json["headers"]["to"], serde_json::json!([]));
+        assert_eq!(json["headers"]["to"], json!([]));
         assert_eq!(json["text"], "Hi Bob\r\n");
         assert_eq!(json["html"], serde_json::Value::Null);
         assert_eq!(
             json["parts"],
-            serde_json::json!([{
+            json!([{
                 "id": "1",
                 "role": "body",
                 "mime": "text/plain",
@@ -958,11 +960,11 @@ mod tests {
         assert_eq!(json["headers"]["subject"], "\u{c9}t\u{e9} \u{e0} Paris");
         assert_eq!(
             json["headers"]["from"],
-            serde_json::json!([{ "name": "Andr\u{e9} Dupont", "email": "andre@example.com" }])
+            json!([{ "name": "Andr\u{e9} Dupont", "email": "andre@example.com" }])
         );
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([{ "name": "\u{c9}lodie", "email": "elodie@example.com" }])
+            json!([{ "name": "\u{c9}lodie", "email": "elodie@example.com" }])
         );
     }
 
@@ -1001,13 +1003,13 @@ mod tests {
 
         assert_eq!(
             json["headers"]["from"],
-            serde_json::json!([{ "name": "Doe, John <john@x.org>", "email": "john@x.org" }])
+            json!([{ "name": "Doe, John <john@x.org>", "email": "john@x.org" }])
         );
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([{ "name": "Doe, John", "email": "john@x.org" }])
+            json!([{ "name": "Doe, John", "email": "john@x.org" }])
         );
-        assert_eq!(json["headers"]["invalid"]["from"], serde_json::json!([]));
+        assert_eq!(json["headers"]["invalid"]["from"], json!([]));
     }
 
     #[test]
@@ -1026,28 +1028,28 @@ mod tests {
 
         assert_eq!(
             json["headers"]["from"],
-            serde_json::json!([{ "name": null, "email": "alice@example.com" }])
+            json!([{ "name": null, "email": "alice@example.com" }])
         );
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([
+            json!([
                 { "name": "Bob", "email": "bob@example.com" },
                 { "name": null, "email": "carol@example.com" },
                 { "name": null, "email": "dave@example.org" },
             ])
         );
-        assert_eq!(json["headers"]["cc"], serde_json::json!([]));
+        assert_eq!(json["headers"]["cc"], json!([]));
         assert_eq!(
             json["headers"]["bcc"],
-            serde_json::json!([{ "name": null, "email": "grace@example.net" }])
+            json!([{ "name": null, "email": "grace@example.net" }])
         );
         assert_eq!(
             json["headers"]["replyTo"],
-            serde_json::json!([{ "name": "Support, Team", "email": "support@example.com" }])
+            json!([{ "name": "Support, Team", "email": "support@example.com" }])
         );
         assert_eq!(
             json["headers"]["sender"],
-            serde_json::json!([{ "name": "Mallory", "email": "mallory@example.com" }])
+            json!([{ "name": "Mallory", "email": "mallory@example.com" }])
         );
     }
 
@@ -1092,11 +1094,11 @@ mod tests {
         assert_eq!(json["headers"]["messageId"], "3@example.com");
         assert_eq!(
             json["headers"]["inReplyTo"],
-            serde_json::json!(["2@example.com", "1@example.com"])
+            json!(["2@example.com", "1@example.com"])
         );
         assert_eq!(
             json["headers"]["references"],
-            serde_json::json!(["1@example.com", "2@example.com"])
+            json!(["1@example.com", "2@example.com"])
         );
     }
 
@@ -1469,14 +1471,14 @@ mod tests {
 
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([
+            json!([
                 { "name": "Bob", "email": "bob@example.com" },
                 { "name": null, "email": "carol@example.com" },
             ])
         );
         assert_eq!(
             json["headers"]["invalid"],
-            serde_json::json!({
+            json!({
                 "to": ["nobody"],
                 "cc": ["a@localhost", "\"john doe\"@example.com", "Caf\u{e9}"],
                 "bcc": [],
@@ -1485,11 +1487,11 @@ mod tests {
                 "sender": [],
             })
         );
-        assert_eq!(json["headers"]["cc"], serde_json::json!([]));
-        assert_eq!(json["headers"]["bcc"], serde_json::json!([]));
+        assert_eq!(json["headers"]["cc"], json!([]));
+        assert_eq!(json["headers"]["bcc"], json!([]));
         assert_eq!(
             json["headers"]["replyTo"],
-            serde_json::json!([{ "name": null, "email": "dave@example.org" }])
+            json!([{ "name": null, "email": "dave@example.org" }])
         );
     }
 
@@ -1504,11 +1506,7 @@ mod tests {
         let json = view(raw);
 
         for field in ["to", "cc", "bcc", "replyTo", "from", "sender"] {
-            assert_eq!(
-                json["headers"]["invalid"][field],
-                serde_json::json!([]),
-                "{field}"
-            );
+            assert_eq!(json["headers"]["invalid"][field], json!([]), "{field}");
         }
     }
 
@@ -1520,7 +1518,7 @@ mod tests {
 
         assert_eq!(
             json["headers"]["invalid"]["to"],
-            serde_json::json!(["x", "y <y@nowhere>", "Zed"])
+            json!(["x", "y <y@nowhere>", "Zed"])
         );
     }
 }

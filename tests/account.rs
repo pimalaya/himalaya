@@ -13,7 +13,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// Runs the binary under `--json` with `args` over the configuration
@@ -149,8 +149,8 @@ fn account_list_splits_the_declared_backends_by_build() {
     let json = printed(&output, 0);
     let account = &json["accounts"][0];
     assert_eq!(account["name"], "a", "{json}");
-    assert_eq!(account["backends"], serde_json::json!(built), "{json}");
-    assert_eq!(account["notBuilt"], serde_json::json!(not_built), "{json}");
+    assert_eq!(account["backends"], json!(built), "{json}");
+    assert_eq!(account["notBuilt"], json!(not_built), "{json}");
 
     let config = home.path().join("config.toml");
     let output = Command::new(env!("CARGO_BIN_EXE_himalaya"))
@@ -237,7 +237,7 @@ fn an_account_check_names_no_tls_over_a_cleartext_connection() {
     let row = |backend: &str| backends.iter().find(|row| row["backend"] == backend);
 
     assert_eq!(row("imap").unwrap()["tls"], Value::Null, "{json}");
-    let defaults = serde_json::json!({
+    let defaults = json!({
         "provider": null,
         "crypto": null,
         "cert": null,

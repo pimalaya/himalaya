@@ -177,7 +177,7 @@ mod tests {
     };
 
     fn email(subject: &str, body: &str) -> JmapEmail {
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "id": "E1",
             "from": [{"name": "Mallory\u{1b}]0;pwn\u{7}", "email": "m@x.org"}],
             "subject": subject,

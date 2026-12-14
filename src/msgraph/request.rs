@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use io_msgraph::v1::send::{MSGRAPH_API_BASE as BASE, MsgraphRequest};
 use pimalaya_cli::printer::Printer;
+use secrecy::SecretString;
 use serde_json::Value;
 
 use crate::{
@@ -43,20 +44,24 @@ impl MsgraphRequestCommand {
 
     /// Sends the request and prints the raw response.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+        let request = self.request(&client.session.http_auth)?;
+        let response: Value = client.raw(request)?.response;
+        printer.out(RawJsonOutput { response })
+    }
+
+    /// The request the command sends, authorized by `auth`: its path joined
+    /// onto the Graph base, its body as given for the methods taking one.
+    fn request(&self, auth: &SecretString) -> Result<MsgraphRequest> {
         let url = api_url(BASE, &self.path)?;
-        let auth = &client.session.http_auth;
         let body = || parse_body(self.body.as_deref());
 
-        let request = match self.method.to_ascii_uppercase().as_str() {
+        Ok(match self.method.to_ascii_uppercase().as_str() {
             "GET" => MsgraphRequest::get(auth, url),
             "DELETE" => MsgraphRequest::delete(auth, url),
             "POST" => MsgraphRequest::post_json(auth, url, &body()?)?,
             "PATCH" => MsgraphRequest::patch_json(auth, url, &body()?)?,
             other => bail!("Unsupported method `{other}` (use get/post/patch/delete)"),
-        };
-
-        let response: Value = client.raw(request)?.response;
-        printer.out(RawJsonOutput { response })
+        })
     }
 }
 
@@ -67,29 +72,25 @@ fn parse_body(body: Option<&str>) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
+    use secrecy::SecretString;
+    use serde_json::{Value, json};
 
-    use crate::msgraph::{client::MsgraphClient, request::MsgraphRequestCommand};
+    use crate::msgraph::request::MsgraphRequestCommand;
 
-    /// The path joins the `v1.0/` base, the body goes as sent and the
-    /// response prints raw under `response`.
+    /// The path joins the `v1.0/` base and the body goes as given.
     #[test]
-    fn a_request_prints_the_raw_response() {
-        let answer = json!({"id": "F1", "x-vendor": 1});
-        let (mut client, requests) = MsgraphClient::scripted(std::slice::from_ref(&answer));
-        let mut printer = CapturePrinter::default();
-
+    fn a_request_joins_the_graph_base_its_body_as_given() {
         let command = MsgraphRequestCommand {
             method: "patch".into(),
             path: "/me/mailFolders/F1".into(),
             body: Some(r#"{"displayName":"Work"}"#.into()),
         };
-        command.execute(&mut printer, &mut client).unwrap();
+        let auth = SecretString::from("Bearer token");
+        let request = command.request(&auth).unwrap().request;
 
-        assert_eq!(printer.into_single().unwrap(), json!({"response": answer}));
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].starts_with("PATCH /v1.0/me/mailFolders/F1 "));
-        assert!(requests[0].ends_with(r#"{"displayName":"Work"}"#));
+        assert_eq!(request.method, "PATCH");
+        assert_eq!(request.url.path(), "/v1.0/me/mailFolders/F1");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body, json!({"displayName": "Work"}));
     }
 }

@@ -125,6 +125,8 @@ impl fmt::Display for JmapEmailParseOutput {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::jmap::email::parse::{JmapEmailParseBody, JmapEmailParseOutput};
 
     /// Each body names the blob it came from, and the errors print, `[]`
@@ -140,7 +142,7 @@ mod tests {
         };
 
         let json = serde_json::to_value(&output).unwrap();
-        let expected = serde_json::json!({
+        let expected = json!({
             "bodies": [{"blobId": "B1", "body": "hello\n"}],
             "errors": [],
         });

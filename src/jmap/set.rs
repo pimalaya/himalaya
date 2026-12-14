@@ -65,3 +65,34 @@ impl fmt::Display for JmapSetReceipt {
         write_item_errors(f, &self.errors)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use io_jmap::rfc8621::email::set::JmapEmailSetItemError;
+    use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
+    use serde_json::json;
+
+    use crate::{error::ErrorCode, jmap::set::JmapSetReceipt};
+
+    /// A destroy the server applies in part prints what it destroyed
+    /// beside the item error of what it refused, and exits 3.
+    #[test]
+    fn a_destroy_applied_in_part_names_both_halves() {
+        let gone: JmapEmailSetItemError =
+            serde_json::from_value(json!({"type": "notFound"})).unwrap();
+        let receipt = JmapSetReceipt::new(
+            "JMAP emails successfully deleted",
+            vec![String::from("E1"), String::from("E2")],
+            [(String::from("Egone"), gone)],
+            Some(ErrorCode::MessageNotFound),
+        );
+        let mut printer = CapturePrinter::default();
+
+        let err = receipt.print(&mut printer).unwrap_err();
+        assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
+        let output = printer.into_single().unwrap();
+        assert_eq!(output["ids"], json!(["E1", "E2"]));
+        assert_eq!(output["errors"][0]["id"], "Egone");
+        assert_eq!(output["errors"][0]["code"], "message-not-found");
+    }
+}

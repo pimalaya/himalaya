@@ -1973,9 +1973,37 @@ mod tests {
         object::PimdirHash,
         placement::{PimdirLevel, PimdirLinkId},
     };
+    use rusqlite::params;
+    use serde_json::json;
 
     use super::*;
     use crate::config::pimdir::PimdirConfig;
+
+    /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
+    /// at 2026-11-21T12:00:00Z in UTC.
+    fn search_query(text: &str) -> SearchEmailsQuery {
+        use clap::ValueEnum;
+        use io_pimdir::search::query::PimdirQuery;
+        use jiff::tz::TimeZone;
+
+        use crate::unified::email::search::query::SearchEmailsOrder;
+
+        let (text, order) = match text
+            .rsplit_once(" sort:")
+            .or(text.strip_prefix("sort:").map(|o| ("", o)))
+        {
+            Some((text, order)) => (
+                text,
+                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
+            ),
+            None => (text, None),
+        };
+        let query = match text.trim().is_empty() {
+            true => None,
+            false => Some(PimdirQuery::parse(text).unwrap()),
+        };
+        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
+    }
 
     /// A mailbox carries the role its server stated, which the sync engine
     /// recorded in the store (pimdir STORAGE §14), and none otherwise.
@@ -2144,8 +2172,8 @@ mod tests {
     #[test]
     fn the_attachment_mark_reads_as_stored() {
         for (mark, json) in [
-            (Some(true), serde_json::json!(true)),
-            (Some(false), serde_json::json!(false)),
+            (Some(true), json!(true)),
+            (Some(false), json!(false)),
             (None, serde_json::Value::Null),
         ] {
             let envelope = envelope_from_item(&item(
@@ -2393,7 +2421,7 @@ mod tests {
         assert_eq!(all["actions"][0]["collection"], "imap/Sent", "{all}");
 
         let inbox = list(&mut client, &["list", "-m", "imap/INBOX"]);
-        assert_eq!(inbox["actions"], serde_json::json!([]), "{inbox}");
+        assert_eq!(inbox["actions"], json!([]), "{inbox}");
     }
 
     /// A store holding one mail collection, `imap/Sent`, and the client
@@ -2438,7 +2466,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(payload).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({
+            json!({
                 "v": 1,
                 "source": "imap",
                 "from": "a@x.org",
@@ -2515,7 +2543,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(payload).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({
+            json!({
                 "v": 1,
                 "source": "imap",
                 "from": "a@x.org",
@@ -2916,7 +2944,7 @@ mod tests {
         let cancelled = run(&["cancel", "--yes", &row], &mut client);
         assert_eq!(cancelled["kind"], "set-property", "{cancelled}");
         let listed = run(&["list"], &mut client);
-        assert_eq!(listed["actions"], serde_json::json!([]), "{listed}");
+        assert_eq!(listed["actions"], json!([]), "{listed}");
     }
 
     /// A receipt names its row under the store's identity (pimdir STORAGE
@@ -3108,7 +3136,7 @@ mod tests {
         db.execute(
             "UPDATE store_meta SET format_version = ?1, version = ?2, \
              read_version = ?3, produce_version = ?4 WHERE id = 1",
-            rusqlite::params![format!("storage-v{version}"), version, read, produce],
+            params![format!("storage-v{version}"), version, read, produce],
         )
         .unwrap();
         db.pragma_update(None, "user_version", version).unwrap();
@@ -3399,7 +3427,7 @@ mod tests {
         let payload: serde_json::Value = serde_json::from_str(payload).unwrap();
         assert_eq!(
             payload,
-            serde_json::json!({
+            json!({
                 "v": 1,
                 "source": "imap",
                 "name": "Projets",
@@ -3674,7 +3702,7 @@ mod tests {
         assert_eq!(kind, "collection-rename");
         assert_eq!(
             payload,
-            serde_json::json!({ "v": 1, "source": "imap", "name": "Envoyés" })
+            json!({ "v": 1, "source": "imap", "name": "Envoyés" })
         );
     }
 
@@ -3689,7 +3717,7 @@ mod tests {
         let (id, kind, payload) = intent(&client);
         assert_eq!(id, deleted.queue_id.id);
         assert_eq!(kind, "collection-delete");
-        assert_eq!(payload, serde_json::json!({ "v": 1, "source": "imap" }));
+        assert_eq!(payload, json!({ "v": 1, "source": "imap" }));
     }
 
     /// Once the server renamed the mailbox, the receipt follows the
@@ -3977,8 +4005,7 @@ mod tests {
             );
 
             for query in QUERIES {
-                let parsed =
-                    (!query.is_empty()).then(|| query.parse::<SearchEmailsQuery>().unwrap());
+                let parsed = (!query.is_empty()).then(|| search_query(query));
                 let filter = parsed.as_ref().and_then(|q| q.filter.as_ref());
                 let sort = parsed.as_ref().and_then(|q| q.sort.as_deref());
                 let scanned = client
@@ -4013,7 +4040,7 @@ mod tests {
         assert!(client.store.overlay_quiet("imap/INBOX").unwrap());
         assert_paged_reads_agree(&mut client, "imap/INBOX");
 
-        let unread = "not is:read".parse::<SearchEmailsQuery>().unwrap();
+        let unread = search_query("not is:read");
         let hits = client
             .search_envelopes("imap/INBOX", Some(&unread), None, None, false)
             .unwrap()
@@ -4210,7 +4237,7 @@ mod tests {
         .unwrap();
 
         for query in ["", "date:2026-05-12..", "not is:read sort:sender"] {
-            let parsed = (!query.is_empty()).then(|| query.parse::<SearchEmailsQuery>().unwrap());
+            let parsed = (!query.is_empty()).then(|| search_query(query));
             let filter = parsed.as_ref().and_then(|q| q.filter.as_ref());
             let sort = parsed.as_ref().and_then(|q| q.sort.as_deref());
             assert!(
@@ -4237,7 +4264,7 @@ mod tests {
     #[test]
     fn date_clauses_bound_the_walk_on_the_sort_key() {
         let pushdown = |query: &str| {
-            let query = query.parse::<SearchEmailsQuery>().unwrap();
+            let query = search_query(query);
             PimdirPushdown::of(query.filter.as_ref().unwrap())
         };
         let day = |day: &str| Some(day.to_string());
@@ -4307,7 +4334,7 @@ mod tests {
         );
 
         let subjects = |client: &mut PimdirClient, query: &str| {
-            let query = query.parse::<SearchEmailsQuery>().unwrap();
+            let query = search_query(query);
             let scanned = client
                 .search_scanned("imap/Sent", Some(&query), None, None, None)
                 .unwrap();
@@ -4417,7 +4444,7 @@ mod tests {
             "from:user1",
             "subject:release sort:sender",
         ] {
-            let parsed = query.parse::<SearchEmailsQuery>().unwrap();
+            let parsed = search_query(query);
             let sort = parsed.sort.as_deref();
             let scanned = median(|| {
                 client
@@ -4714,7 +4741,7 @@ mod tests {
         assert_eq!(staged[0].partial, [warning]);
         let output = PimdirFlagStageOutput::from(staged);
         let json = serde_json::to_value(&output).unwrap();
-        assert_eq!(json["warnings"], serde_json::json!([warning]));
+        assert_eq!(json["warnings"], json!([warning]));
         let text = output.to_string();
         assert!(text.contains(&format!("\nWarning: {warning}\n")), "{text}");
     }

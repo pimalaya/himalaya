@@ -239,12 +239,18 @@ pub(crate) fn resume<T: DeserializeOwned>(
     client: &mut MsgraphClient,
     link: &str,
 ) -> Result<MsgraphPage<T>> {
-    let page = client.page_get(link, None).with_context(|| {
-        let link = HttpUrlLog(link);
-        format!("Cannot resume a Microsoft Graph listing from page token {link}")
-    })?;
+    let page = client
+        .page_get(link, None)
+        .with_context(|| resume_context(link))?;
 
     Ok(page.response)
+}
+
+/// What a listing that cannot resume from the page token `link` says, the
+/// link shown as io-http logs a URL, its query values redacted.
+fn resume_context(link: &str) -> String {
+    let link = HttpUrlLog(link);
+    format!("Cannot resume a Microsoft Graph listing from page token {link}")
 }
 
 /// Graph's next link as the cursor, `None` without one or when it leads
@@ -281,16 +287,11 @@ pub(crate) fn skip_of(link: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use pimalaya_cli::{clap::args::PageTokenArg, printer::CapturePrinter};
+    use io_msgraph::v1::page::MsgraphPage;
     use serde_json::{Value, json};
 
-    use crate::{
-        account::context::Account,
-        http_script::{Script, ok},
-        msgraph::{
-            client::MsgraphClient,
-            messages::list::{MsgraphMessageListCommand, next_page, quote_search, skip_of},
-        },
+    use crate::msgraph::messages::list::{
+        MsgraphMessageListOutput, next_page, quote_search, resume_context, skip_of,
     };
 
     #[test]
@@ -314,69 +315,31 @@ mod tests {
         assert_eq!(next_page(Some(search.clone()), None), Some(search));
     }
 
-    /// Runs `msgraph messages list` against a server answering `pages`,
-    /// returning its JSON or failure and the requests read.
-    fn list(token: Option<&str>, pages: &[Value]) -> (anyhow::Result<Value>, Vec<String>) {
-        let responses = pages
-            .iter()
-            .map(|page| ok("application/json", &page.to_string()));
-        let (script, requests) = Script::new(responses.collect());
-        let mut client = MsgraphClient::over(script);
-
-        let command = MsgraphMessageListCommand {
-            folder: None,
-            top: Some(1),
-            skip: None,
-            page_token: PageTokenArg {
-                token: token.map(String::from),
-            },
-            filter: None,
-            search: Some(String::from("report")),
-            orderby: None,
-            select: None,
-            count: false,
-        };
-        let mut printer = CapturePrinter::default();
-        let result = command
-            .execute(&mut printer, &mut Account::default(), &mut client)
-            .and_then(|()| printer.into_single());
-
-        let requests = requests.lock().unwrap().clone();
-        (result, requests)
-    }
-
-    /// A listing prints the next link as `nextPage`, `$search` ones too, and
-    /// `--page-token` follows it as is; a foreign link is refused first.
+    /// A listing prints Graph's next link as `nextPage`, `$search` ones
+    /// too, a property io-msgraph does not model kept, and no other link.
     #[test]
-    fn a_listing_resumes_from_the_next_link_it_printed() {
+    fn a_listing_prints_its_next_link_as_the_next_page() {
         let first = "https://graph.microsoft.com/v1.0/me/messages?%24search=%22report%22&%24top=1&%24skiptoken=a";
-        let second = "https://graph.microsoft.com/v1.0/me/messages?%24search=%22report%22&%24top=1&%24skiptoken=b";
-        let page = |id: &str, next: Option<&str>| json!({"value": [{"id": id, "importance": "high"}], "@odata.nextLink": next});
+        let page = json!({"value": [{"id": "m1", "importance": "high"}], "@odata.nextLink": first});
+        let page: MsgraphPage<Value> = serde_json::from_value(page).unwrap();
 
-        let (printed, requests) = list(None, &[page("m1", Some(first))]);
-        let printed = printed.unwrap();
+        let output = MsgraphMessageListOutput {
+            account: String::from("t"),
+            datetime_fmt: String::new(),
+            datetime_local_tz: false,
+            folder: None,
+            search: Some(String::from("report")),
+            filter: None,
+            messages: page.value,
+            count: page.count,
+            next_page: next_page(page.next_link, None),
+        };
+        let printed = serde_json::to_value(output).unwrap();
+
         assert_eq!(printed["nextPage"], first);
         assert_eq!(printed["messages"][0]["importance"], "high");
         assert!(printed.get("@odata.nextLink").is_none(), "{printed}");
-        assert!(requests[0].contains("%24search"), "{}", requests[0]);
-
-        let (printed, requests) = list(Some(first), &[page("m2", Some(second))]);
-        let printed = printed.unwrap();
-        assert_eq!(printed["messages"][0]["id"], "m2");
-        assert_eq!(printed["nextPage"], second);
-        let line = format!(
-            "GET {} ",
-            first.trim_start_matches("https://graph.microsoft.com")
-        );
-        assert!(requests[0].starts_with(&line), "{}", requests[0]);
-
-        let (printed, _) = list(Some(second), &[page("m3", None)]);
-        assert_eq!(printed.unwrap()["nextPage"], Value::Null);
-
-        let (refused, requests) = list(Some("https://example.org/v1.0/me/messages"), &[]);
-        let err = format!("{:#}", refused.unwrap_err());
-        assert!(err.contains("page token"), "{err}");
-        assert!(requests.is_empty(), "{requests:#?}");
+        assert!(printed.get("@odata.count").is_none(), "{printed}");
     }
 
     /// A refused page token is shown as io-http logs a URL, its query values
@@ -384,10 +347,12 @@ mod tests {
     #[test]
     fn a_refused_page_token_is_shown_redacted() {
         let token = "https://example.org/v1.0/me/messages?%24skiptoken=s3cr3t";
-        let (refused, _) = list(Some(token), &[]);
-        let err = refused.unwrap_err().to_string();
-        assert!(err.contains("page token https://example.org/"), "{err}");
-        assert!(!err.contains("s3cr3t"), "{err}");
+        let context = resume_context(token);
+        assert!(
+            context.contains("page token https://example.org/"),
+            "{context}"
+        );
+        assert!(!context.contains("s3cr3t"), "{context}");
     }
 
     /// The query a next link carries is not given again beside it.

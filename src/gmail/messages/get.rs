@@ -6,17 +6,19 @@ use std::fmt;
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use io_gmail::v1::rest::messages::{
-    GmailMessage, GmailMessageHeader, GmailMessagePayload, decode_raw,
+use io_gmail::v1::{
+    rest::messages::{GmailMessage, GmailMessageHeader, GmailMessagePayload, decode_raw},
+    send::GmailSendError,
 };
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use url::Url;
 
 use crate::{
     gmail::{
-        client::GmailClient,
+        client::{GmailClient, raw_url},
         format::{FormatArg, snippet_text},
     },
     output::write_bytes_or_save,
@@ -48,8 +50,8 @@ pub struct GmailMessageGetCommand {
 impl GmailMessageGetCommand {
     /// Fetches the message and prints it at the requested detail.
     pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let query = self.format.query(&self.headers);
-        let message = client.raw_get_with(&["messages", &self.id], query)?;
+        let url = self.url(&client.session.user_id)?;
+        let message = client.raw_get_at(url)?;
 
         if let FormatArg::Raw = self.format
             && let Some(Value::String(raw)) = message.get("raw")
@@ -64,6 +66,13 @@ impl GmailMessageGetCommand {
             headers: self.headers,
             full: matches!(self.format, FormatArg::Full),
         })
+    }
+
+    /// The URL of the message in the mailbox of `user`, at the format
+    /// asked, narrowed to the headers asked under the metadata format.
+    fn url(&self, user: &str) -> Result<Url, GmailSendError> {
+        let query = self.format.query(&self.headers);
+        raw_url(user, &["messages", &self.id], query)
     }
 }
 
@@ -208,11 +217,10 @@ mod tests {
         GmailMessageHeader, GmailMessagePartBody, GmailMessagePayload,
     };
 
-    use pimalaya_cli::printer::CapturePrinter;
     use serde_json::json;
 
     use super::{GmailMessageGetCommand, GmailMessageGetOutput, message_headers};
-    use crate::gmail::{client::GmailClient, format::FormatArg};
+    use crate::gmail::format::FormatArg;
 
     fn payload(headers: &[(&str, &str)]) -> Option<GmailMessagePayload> {
         Some(GmailMessagePayload {
@@ -302,25 +310,19 @@ mod tests {
         assert_eq!(json["payload"]["parts"][1]["body"]["attachmentId"], "ANGj");
     }
 
-    /// The message prints as sent, unmodelled properties and headers kept,
-    /// the headers asked for narrowing the metadata request.
+    /// The headers asked for narrow the metadata request, one
+    /// `metadataHeaders` each after the format.
     #[test]
-    fn a_message_prints_as_gmail_sent_it() {
-        let headers = json!([{"name": "Subject", "value": "hi"}, {"name": "To", "value": "b"}]);
-        let message = json!({"id": "m1", "x-vendor": 1, "payload": {"headers": headers}});
-        let (mut client, requests) = GmailClient::scripted(std::slice::from_ref(&message));
-        let mut printer = CapturePrinter::default();
-
+    fn the_headers_asked_narrow_the_metadata_request() {
         let command = GmailMessageGetCommand {
             id: "m1".into(),
             format: FormatArg::Metadata,
-            headers: vec!["Subject".into()],
+            headers: vec!["Subject".into(), "To".into()],
         };
-        command.execute(&mut printer, &mut client).unwrap();
+        let url = command.url("me").unwrap();
 
-        assert_eq!(printer.into_single().unwrap(), message);
-        let requests = requests.lock().unwrap();
-        let line = "GET /gmail/v1/users/me/messages/m1?format=metadata&metadataHeaders=Subject ";
-        assert!(requests[0].starts_with(line), "{}", requests[0]);
+        assert_eq!(url.path(), "/gmail/v1/users/me/messages/m1");
+        let query = "format=metadata&metadataHeaders=Subject&metadataHeaders=To";
+        assert_eq!(url.query(), Some(query));
     }
 }

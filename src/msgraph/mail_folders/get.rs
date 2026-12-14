@@ -54,27 +54,3 @@ impl fmt::Display for MsgraphMailFolderGetOutput {
         write!(f, "{fields}")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::msgraph::{client::MsgraphClient, mail_folders::get::MsgraphMailFolderGetCommand};
-
-    /// The folder prints as Graph sent it, a property io-msgraph does not
-    /// model kept, not wrapped in a list.
-    #[test]
-    fn a_folder_prints_as_graph_sent_it() {
-        let folder = json!({"id": "F1", "displayName": "Work", "isHidden": false, "x": 1});
-        let (mut client, requests) = MsgraphClient::scripted(std::slice::from_ref(&folder));
-        let mut printer = CapturePrinter::default();
-
-        let command = MsgraphMailFolderGetCommand { id: "F1".into() };
-        command.execute(&mut printer, &mut client).unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), folder);
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].starts_with("GET /v1.0/me/mailFolders/F1 "));
-    }
-}

@@ -190,6 +190,8 @@ impl fmt::Display for MessageDeleteOutput {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::{
         error::missing_message,
         unified::message::delete::{DeleteAction, MessageDeleteOutput},
@@ -239,7 +241,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(&output).unwrap()["errors"],
-            serde_json::json!([{
+            json!([{
                 "id": "99",
                 "code": "message-not-found",
                 "error": "Message not found in the mailbox",

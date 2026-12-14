@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, TimeDelta};
+use io_free::run::Run;
 use io_jmap::{
     client::JmapRun,
     rfc8620::{filter::JmapFilter, get::JmapUnparsed},
@@ -18,18 +19,15 @@ use io_jmap::{
         JMAP_MAIL_CAPABILITY,
         email::{
             JmapEmail, JmapEmailAddress, JmapEmailProperty,
-            get::JmapEmailGetOptions,
+            get::{JmapEmailGetOptions, JmapEmailGetOutput},
             import::{JmapEmailImportArgs, JmapEmailImportItemError, JmapEmailImportOutput},
             query::{
                 JmapEmailComparator, JmapEmailFilter, JmapEmailQueryOptions, JmapEmailQueryOutput,
                 JmapEmailSortProperty,
             },
-            set::{JmapEmailPatch, JmapEmailSetArgs, JmapEmailSetOutput},
+            set::{JmapEmailSetArgs, JmapEmailSetOutput},
         },
-        email_submission::{
-            JMAP_SUBMISSION_CAPABILITY, JmapEmailSubmissionSetItemError,
-            set::{JmapEmailSubmissionCreate, JmapEmailSubmissionSetArgs},
-        },
+        email_submission::{JMAP_SUBMISSION_CAPABILITY, JmapEmailSubmissionSetItemError},
         identity::get::JmapIdentityGetOptions,
         mailbox::{
             JmapMailbox, JmapMailboxRole,
@@ -39,7 +37,6 @@ use io_jmap::{
         vacation_response::{JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate},
     },
 };
-use log::warn;
 use pimalaya_cli::{error::CodedError, sanitize};
 
 use crate::{
@@ -47,6 +44,7 @@ use crate::{
     jmap::{
         client::JmapClient,
         error::{format_set_error, set_error, set_item_error},
+        send::{JmapEmailSendParams, jmap_email_send},
     },
     unified::{
         capability,
@@ -116,24 +114,8 @@ impl JmapClient {
         page_size: Option<u32>,
         _with_attachment: bool,
     ) -> Result<(Outcome<EnvelopePage>, Option<u64>)> {
-        let (position, limit) = compute_position_limit(page, page_size);
-        let filter = JmapEmailFilter {
-            in_mailbox: Some(mailbox.to_string()),
-            ..Default::default()
-        };
-
-        let output = self.app.jmap_email_query(
-            &mut self.state,
-            JmapEmailQueryOptions {
-                filter: Some(JmapFilter::from(filter)),
-                sort: Some(vec![sent_at_desc()]),
-                position,
-                limit,
-                calculate_total: true,
-                properties: Some(envelope_properties()),
-                ..Default::default()
-            },
-        )?;
+        let query = envelope_query(mailbox, page, page_size);
+        let output = self.app.jmap_email_query(&mut self.state, query)?;
 
         let total = output.total;
         let more = query_follows(&output, page, page_size);
@@ -303,32 +285,14 @@ impl JmapClient {
             &mut self.state,
             vec![id.to_string()],
             JmapEmailGetOptions {
-                properties: Some(vec![
-                    JmapEmailProperty::BlobId,
-                    JmapEmailProperty::MailboxIds,
-                    JmapEmailProperty::Keywords,
-                ]),
+                properties: Some(message_properties()),
                 ..Default::default()
             },
         )?;
 
-        let Some(email) = output.emails.into_iter().next() else {
-            if !output.unparsed.is_empty() {
-                let message = format!(
-                    "Cannot read message `{id}`: its Email/get object does not deserialize"
-                );
-                return Err(CodedError::new(ErrorCode::MessageUnreadable, message).into());
-            }
-            return Err(message_not_found(format!("Message `{id}` not found")));
-        };
-        let held = |mailbox: &str| {
-            let mailboxes = email.mailbox_ids.as_ref();
-            mailboxes.is_some_and(|ids| ids.get(mailbox).copied().unwrap_or(false))
-        };
-        if !held(mailbox) && !held(&self.resolve_mailbox_id(mailbox)?) {
-            return Err(message_not_found(format!(
-                "Message `{id}` not found in `{mailbox}`"
-            )));
+        let email = email_found(output, id)?;
+        if !holds(&email, mailbox) && !holds(&email, &self.resolve_mailbox_id(mailbox)?) {
+            return Err(not_held(id, mailbox));
         }
         let blob_id = email
             .blob_id
@@ -511,12 +475,8 @@ impl JmapClient {
                 "Create JMAP mailbox `{name}` error{}",
                 format_set_error(err)
             );
-            let err = set_error(message, err);
-
-            return Err(match self.holds_sibling(name, parent) {
-                true => existing_mailbox(name, err),
-                false => err,
-            });
+            let sibling = self.holds_sibling(name, parent);
+            return Err(create_refusal(name, set_error(message, err), sibling));
         }
 
         output
@@ -537,11 +497,7 @@ impl JmapClient {
             },
         );
 
-        listed.is_ok_and(|output| {
-            output.mailboxes.iter().any(|mailbox| {
-                mailbox.name.as_deref() == Some(name) && mailbox.parent_id.as_deref() == parent
-            })
-        })
+        listed.is_ok_and(|output| holds_named(&output.mailboxes, name, parent))
     }
 
     /// Renames `mailbox` to `name`, its parent kept (`Mailbox/set`
@@ -654,12 +610,11 @@ impl JmapClient {
         Ok(())
     }
 
-    /// Queues a message for delivery: upload, import as a draft, then
-    /// `EmailSubmission/set` under the sending identity.
+    /// Queues a message for delivery: upload, then [`jmap_email_send`]
+    /// under the sending identity.
     ///
-    /// `onSuccessUpdateEmail` (RFC 8621 section 7.5) files it as sent, not a
-    /// draft; a refused submission destroys the import. A session lacking
-    /// the submission capability is `capability-missing` before upload.
+    /// A session lacking the submission capability is
+    /// `capability-missing` before upload.
     pub fn send_message(&mut self, raw: Vec<u8>) -> Result<()> {
         let submits = self.state.session.as_ref().is_some_and(|session| {
             session
@@ -678,110 +633,15 @@ impl JmapClient {
         let (drafts_id, sent_id) = self.resolve_send_mailbox_ids()?;
 
         let blob_id = self.upload(raw)?;
-
-        let mut mailbox_ids = BTreeMap::new();
-        mailbox_ids.insert(drafts_id.clone(), true);
-        let mut keywords = BTreeMap::new();
-        keywords.insert("$draft".to_string(), true);
-
-        let mut imports = BTreeMap::new();
-        imports.insert(
-            "outgoing".to_string(),
-            JmapEmailImportArgs {
-                blob_id,
-                mailbox_ids,
-                keywords: Some(keywords),
-                received_at: None,
-            },
-        );
-        let (email_id, created) = match imported(
-            self.app.jmap_email_import(&mut self.state, imports)?,
-            "outgoing",
-        )? {
-            Imported::Created(Some(id)) => (id, true),
-            Imported::Existing(id) => (id, false),
-            Imported::Created(None) => bail!("Email/import response did not include an email id"),
+        let params = JmapEmailSendParams {
+            blob_id,
+            identity_id,
+            drafts_id,
+            sent_id,
         };
 
-        let mut submissions = BTreeMap::new();
-        submissions.insert(
-            "outgoing".to_string(),
-            JmapEmailSubmissionCreate {
-                identity_id,
-                email_id: email_id.clone(),
-                envelope: None,
-            },
-        );
-
-        let mut sent = JmapEmailPatch::default()
-            .unset_keyword("$draft")
-            .set_keyword("$seen");
-        if let Some(sent_id) = sent_id {
-            sent = sent.remove_from_mailbox(drafts_id).add_to_mailbox(sent_id);
-        }
-
-        let submission = self.app.jmap_email_submission_set(
-            &mut self.state,
-            JmapEmailSubmissionSetArgs {
-                create: submissions,
-                on_success_update_email: Some(BTreeMap::from([("#outgoing".to_string(), sent)])),
-                on_success_destroy_email: None,
-            },
-        );
-
-        let draft = sanitize::text(&email_id).into_owned();
-
-        let output = match submission {
-            Ok(output) => output,
-            Err(err) if created => {
-                warn!("send failed and may have gone out, the draft {draft} is kept");
-                return Err(err.into());
-            }
-            Err(err) => return Err(err.into()),
-        };
-
-        if let Some(err) = output.not_created.values().next() {
-            if created {
-                let destroy = JmapEmailSetArgs {
-                    destroy: Some(vec![email_id.clone()]),
-                    ..Default::default()
-                };
-
-                match self.app.jmap_email_set(&mut self.state, destroy) {
-                    Ok(set) => {
-                        if let Some(err) = set.not_destroyed.get(&email_id) {
-                            let err = format_set_error(err);
-                            warn!("send refused, but the draft {draft} stays{err}");
-                        }
-                    }
-                    Err(err) => {
-                        let err = sanitize::text(&err.to_string()).into_owned();
-                        warn!("send refused, but the draft {draft} stays: {err}");
-                    }
-                }
-            }
-
-            return Err(submission_error(err));
-        }
-
-        match output.email_set {
-            Some(Err(err)) => {
-                let err = err.to_string();
-                warn!(
-                    "message sent, but it stays a draft: {}",
-                    sanitize::text(&err)
-                );
-            }
-            Some(Ok(set)) => {
-                for err in set.not_updated.values() {
-                    let err = format_set_error(err);
-                    warn!("message sent, but it stays a draft{err}");
-                }
-            }
-            None => {}
-        }
-
-        Ok(())
+        let state = &mut self.state;
+        self.app.run(|io| jmap_email_send(io, state, params))
     }
 
     /// The configured `identity_id`, else the first `Identity/get` reports,
@@ -858,9 +718,88 @@ impl JmapClient {
     }
 }
 
+/// The properties a message read asks of its email: the blob to
+/// download, the mailboxes holding it and its keywords.
+fn message_properties() -> Vec<JmapEmailProperty> {
+    vec![
+        JmapEmailProperty::BlobId,
+        JmapEmailProperty::MailboxIds,
+        JmapEmailProperty::Keywords,
+    ]
+}
+
+/// The one email an `Email/get` of `id` answered: unreadable when its
+/// object does not deserialize, `message-not-found` when it found none.
+fn email_found(output: JmapEmailGetOutput, id: &str) -> Result<JmapEmail> {
+    if let Some(email) = output.emails.into_iter().next() {
+        return Ok(email);
+    }
+
+    if !output.unparsed.is_empty() {
+        let message =
+            format!("Cannot read message `{id}`: its Email/get object does not deserialize");
+        return Err(CodedError::new(ErrorCode::MessageUnreadable, message).into());
+    }
+
+    Err(message_not_found(format!("Message `{id}` not found")))
+}
+
+/// Whether `mailbox`, an id, is among the mailboxes holding `email`.
+fn holds(email: &JmapEmail, mailbox: &str) -> bool {
+    let mailboxes = email.mailbox_ids.as_ref();
+    mailboxes.is_some_and(|ids| ids.get(mailbox).copied().unwrap_or(false))
+}
+
+/// The failure of a read of `id`, an email `mailbox` does not hold
+/// though JMAP ids are account-wide: `message-not-found` naming both.
+fn not_held(id: &str, mailbox: &str) -> anyhow::Error {
+    message_not_found(format!("Message `{id}` not found in `{mailbox}`"))
+}
+
+/// Whether a mailbox among `mailboxes` is named `name` under `parent`,
+/// at the top when `None`.
+fn holds_named(mailboxes: &[JmapMailbox], name: &str, parent: Option<&str>) -> bool {
+    mailboxes.iter().any(|mailbox| {
+        mailbox.name.as_deref() == Some(name) && mailbox.parent_id.as_deref() == parent
+    })
+}
+
+/// The failure of a create of `name` refused with `err`:
+/// `mailbox-duplicate` when a `sibling` holds the name, `err` otherwise.
+fn create_refusal(name: &str, err: anyhow::Error, sibling: bool) -> anyhow::Error {
+    match sibling {
+        true => existing_mailbox(name, err),
+        false => err,
+    }
+}
+
+/// The `Email/query` of a listing of `mailbox`: the newest first, the
+/// window of `page`, its total and the envelope properties.
+fn envelope_query(
+    mailbox: &str,
+    page: Option<u32>,
+    page_size: Option<u32>,
+) -> JmapEmailQueryOptions {
+    let (position, limit) = compute_position_limit(page, page_size);
+    let filter = JmapEmailFilter {
+        in_mailbox: Some(mailbox.to_string()),
+        ..Default::default()
+    };
+
+    JmapEmailQueryOptions {
+        filter: Some(JmapFilter::from(filter)),
+        sort: Some(vec![sent_at_desc()]),
+        position,
+        limit,
+        calculate_total: true,
+        properties: Some(envelope_properties()),
+        ..Default::default()
+    }
+}
+
 /// What an `Email/import` of one message gave.
 #[derive(Debug, PartialEq)]
-enum Imported {
+pub(crate) enum Imported {
     /// The email it created, with its id when the server named it.
     Created(Option<String>),
     /// The email holding the same bytes already, which a server forbidding
@@ -870,7 +809,7 @@ enum Imported {
 
 /// Reads the outcome of the import keyed `key`, failing on any refusal
 /// but `alreadyExists`.
-fn imported(mut output: JmapEmailImportOutput, key: &str) -> Result<Imported> {
+pub(crate) fn imported(mut output: JmapEmailImportOutput, key: &str) -> Result<Imported> {
     match output.not_created.remove(key) {
         None => output
             .created
@@ -889,7 +828,7 @@ fn imported(mut output: JmapEmailImportOutput, key: &str) -> Result<Imported> {
 
 /// The failure of a refused submission, coded `recipient-refused` naming
 /// the addresses the server listed when it refused recipients.
-fn submission_error(err: &JmapEmailSubmissionSetItemError) -> anyhow::Error {
+pub(crate) fn submission_error(err: &JmapEmailSubmissionSetItemError) -> anyhow::Error {
     let JmapEmailSubmissionSetItemError::InvalidRecipients {
         invalid_recipients, ..
     } = err
@@ -1452,12 +1391,21 @@ const CREATED: &str = "new";
 #[cfg(test)]
 mod tests {
     use chrono::DateTime;
-    use io_jmap::rfc8620::filter::JmapFilterOperatorKind;
+    use clap::ValueEnum;
+    use io_jmap::{
+        rfc8620::filter::JmapFilterOperatorKind, rfc8621::mailbox::set::JmapMailboxSetItemError,
+    };
+    use io_pimdir::search::query::PimdirQuery;
+    use jiff::tz::TimeZone;
+    use serde_json::json;
 
     use crate::{
         error::ErrorCode,
         jmap::backend::*,
-        unified::email::{envelope::Envelope, search::query::SearchEmailsQuery},
+        unified::email::{
+            envelope::Envelope,
+            search::query::{SearchEmailsOrder, SearchEmailsQuery},
+        },
     };
 
     fn sent_on(date: &str) -> Envelope {
@@ -1475,8 +1423,28 @@ mod tests {
         }
     }
 
+    /// Reads a query: pimdir SEARCH section 8, then an optional
+    /// ` sort:<order>`, at 2026-11-21T12:00:00Z in UTC.
+    fn search_query(text: &str) -> SearchEmailsQuery {
+        let (text, order) = match text
+            .rsplit_once(" sort:")
+            .or(text.strip_prefix("sort:").map(|o| ("", o)))
+        {
+            Some((text, order)) => (
+                text,
+                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
+            ),
+            None => (text, None),
+        };
+        let query = match text.trim().is_empty() {
+            true => None,
+            false => Some(PimdirQuery::parse(text).unwrap()),
+        };
+        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
+    }
+
     fn rechecked(query: &str, envelope: &Envelope) -> bool {
-        let query: SearchEmailsQuery = query.parse().unwrap();
+        let query = search_query(query);
         let converted = build(Some(&query), String::from("inbox"));
         post_match(envelope, &converted.post_filters)
     }
@@ -1486,7 +1454,7 @@ mod tests {
     #[test]
     fn a_prefix_is_its_stem_and_a_phrase_one_string() {
         let subject = |query: &str| {
-            let query: SearchEmailsQuery = query.parse().unwrap();
+            let query = search_query(query);
             match convert_filter(query.filter.as_ref().unwrap(), None) {
                 JmapFilter::Condition(condition) => condition.subject,
                 other => panic!("{other:?}"),
@@ -1547,14 +1515,12 @@ mod tests {
         assert!(rechecked("date:..2026-11-14T09:59:59+01:00", &before));
         assert!(!rechecked("date:..2026-11-14T09:59:59+01:00", &after));
 
-        let parsed: SearchEmailsQuery = "date:2026-11-14T10:00:01+01:00..".parse().unwrap();
+        let parsed = search_query("date:2026-11-14T10:00:01+01:00..");
         let converted = build(Some(&parsed), String::from("inbox"));
         assert!(received_matches(&converted.filter, "2026-11-14T09:00:01Z"));
         assert!(!received_matches(&converted.filter, "2026-11-14T08:59:59Z"));
 
-        let parsed: SearchEmailsQuery = "date:..2026-11-14T09:59:59+01:00 or from:a"
-            .parse()
-            .unwrap();
+        let parsed = search_query("date:..2026-11-14T09:59:59+01:00 or from:a");
         let converted = build(Some(&parsed), String::from("inbox"));
         assert!(converted.post_filters.is_empty());
         assert!(received_matches(&converted.filter, "2026-11-14T08:59:59Z"));
@@ -1566,7 +1532,7 @@ mod tests {
         let received = "2026-05-14T15:31:00Z";
 
         for query in ["date:2026-05-15", "date:2026-05-15.."] {
-            let parsed: SearchEmailsQuery = query.parse().unwrap();
+            let parsed = search_query(query);
             let converted = build(Some(&parsed), String::from("inbox"));
             assert!(received_matches(&converted.filter, received), "{query}");
             assert!(post_match(&tokyo, &converted.post_filters), "{query}");
@@ -1574,7 +1540,7 @@ mod tests {
 
         let kiritimati = sent_on("2026-05-15T00:00:00+14:00");
         let received = "2026-05-14T10:00:00Z";
-        let parsed: SearchEmailsQuery = "date:2026-05-15".parse().unwrap();
+        let parsed = search_query("date:2026-05-15");
         let converted = build(Some(&parsed), String::from("inbox"));
         assert!(received_matches(&converted.filter, received));
         assert!(post_match(&kiritimati, &converted.post_filters));
@@ -1582,7 +1548,7 @@ mod tests {
 
     fn email(id: &str, mailboxes: &[&str]) -> JmapEmail {
         let mailbox_ids: BTreeMap<&str, bool> = mailboxes.iter().map(|m| (*m, true)).collect();
-        serde_json::from_value(serde_json::json!({ "id": id, "mailboxIds": mailbox_ids })).unwrap()
+        serde_json::from_value(json!({ "id": id, "mailboxIds": mailbox_ids })).unwrap()
     }
 
     /// A page follows below the query's total, else after a full page.
@@ -1630,7 +1596,7 @@ mod tests {
             not_updated: not_updated
                 .iter()
                 .map(|(id, kind)| {
-                    let err = serde_json::from_value(serde_json::json!({ "type": kind })).unwrap();
+                    let err = serde_json::from_value(json!({ "type": kind })).unwrap();
                     (id.to_string(), err)
                 })
                 .collect(),
@@ -1668,11 +1634,8 @@ mod tests {
 
         let args = serde_json::to_value(removal("T", found)).unwrap();
 
-        assert_eq!(args["destroy"], serde_json::json!(["E1"]));
-        assert_eq!(
-            args["update"],
-            serde_json::json!({ "E2": { "mailboxIds/T": null } })
-        );
+        assert_eq!(args["destroy"], json!(["E1"]));
+        assert_eq!(args["update"], json!({ "E2": { "mailboxIds/T": null } }));
     }
 
     /// Each id a set refused is an item error coded by its type, read by
@@ -1753,7 +1716,7 @@ mod tests {
     /// naming the addresses the server listed.
     #[test]
     fn refused_recipients_are_coded_and_named() {
-        let err: JmapEmailSubmissionSetItemError = serde_json::from_value(serde_json::json!({
+        let err: JmapEmailSubmissionSetItemError = serde_json::from_value(json!({
             "type": "invalidRecipients",
             "invalidRecipients": ["a@example.org", "b@example.org"],
         }))
@@ -1770,14 +1733,14 @@ mod tests {
         );
 
         let err: JmapEmailSubmissionSetItemError =
-            serde_json::from_value(serde_json::json!({ "type": "forbiddenToSend" })).unwrap();
+            serde_json::from_value(json!({ "type": "forbiddenToSend" })).unwrap();
         let err = submission_error(&err);
         assert_eq!(pimalaya_cli::error::code_of::<ErrorCode>(&err), None);
     }
 
     #[test]
     fn a_duplicate_import_names_the_existing_email() {
-        let output = import_output(serde_json::json!({
+        let output = import_output(json!({
             "type": "alreadyExists",
             "existingId": "E1",
         }));
@@ -1790,7 +1753,7 @@ mod tests {
 
     #[test]
     fn an_import_refusal_names_its_type() {
-        let output = import_output(serde_json::json!({
+        let output = import_output(json!({
             "type": "overQuota",
             "description": "Mailbox full.",
         }));
@@ -1808,637 +1771,121 @@ mod tests {
         assert_eq!(flag.iana(), Some(IanaFlag::Flagged));
     }
 
-    /// `message send` against a scripted JMAP server.
-    mod send {
-        use std::{
-            io::{BufRead, BufReader, Read, Write},
-            net::TcpListener,
-            thread::{self, JoinHandle},
+    /// The JMAP mailboxes of `value`, a JSON list.
+    fn mailboxes(value: serde_json::Value) -> Vec<JmapMailbox> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    /// An `Email/get` of an id the server does not find is `message-not-found`;
+    /// one whose object does not deserialize is unreadable.
+    #[test]
+    fn a_read_of_an_unknown_id_is_not_found() {
+        let output = JmapEmailGetOutput {
+            emails: Vec::new(),
+            unparsed: Vec::new(),
+            not_found: vec![String::from("E9")],
+            new_state: String::from("s"),
         };
+        let err = email_found(output, "E9").unwrap_err();
+        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+        assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
 
-        use clap::Parser;
-        use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-        use pimalaya_config::secret::{Secret, SecretResolver};
-        use secrecy::SecretString;
-        use serde_json::{Value, json};
-
-        use crate::{
-            account::context::Account,
-            config::jmap::{JmapAuthConfig, JmapConfig},
-            error::ErrorCode,
-            jmap::{cli::JmapCommand, client::JmapClient, email::cli::JmapEmailCommand},
+        let output = JmapEmailGetOutput {
+            emails: Vec::new(),
+            unparsed: vec![JmapUnparsed {
+                id: Some(String::from("E9")),
+                error: String::from("invalid type"),
+            }],
+            not_found: Vec::new(),
+            new_state: String::from("s"),
         };
-
-        /// A scripted method response, named `error` for a method error and
-        /// `problem` for a whole request refused 400, with its arguments.
-        type Answer = (&'static str, Value);
-
-        fn created() -> Answer {
-            let email = json!({ "id": "E1", "blobId": "B1", "threadId": "T1", "size": 4 });
-            ("Email/import", json!({ "created": { "outgoing": email } }))
-        }
-
-        fn refused() -> Answer {
-            let err = json!({
-                "type": "invalidRecipients",
-                "invalidRecipients": ["nobody@example.org"],
-            });
-            (
-                "EmailSubmission/set",
-                json!({ "notCreated": { "outgoing": err } }),
-            )
-        }
-
-        /// Serves one connection, answering the method calls in order from
-        /// `answers`, and returns the calls it was sent as `[name, args]`.
-        fn serve(answers: Vec<Answer>) -> (String, JoinHandle<Vec<Value>>) {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let session = json!({
-                "username": "user",
-                "accounts": {},
-                "primaryAccounts": { "urn:ietf:params:jmap:mail": "A" },
-                "capabilities": {
-                    "urn:ietf:params:jmap:core": {},
-                    "urn:ietf:params:jmap:mail": {},
-                    "urn:ietf:params:jmap:submission": {},
-                },
-                "apiUrl": format!("{url}/api"),
-                "downloadUrl": format!("{url}/download/{{accountId}}/{{blobId}}"),
-                "uploadUrl": format!("{url}/upload/{{accountId}}"),
-                "eventSourceUrl": format!("{url}/events"),
-                "state": "s",
-            });
-
-            let handle = thread::spawn(move || {
-                let (stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut out = stream;
-                let mut answers = answers.into_iter();
-                let mut calls = Vec::new();
-
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap() > 0 {
-                    let path = line.split(' ').nth(1).unwrap().to_string();
-                    let mut len = 0;
-                    loop {
-                        line.clear();
-                        reader.read_line(&mut line).unwrap();
-                        if line == "\r\n" {
-                            break;
-                        }
-                        let (name, value) = line.split_once(':').unwrap();
-                        if name.eq_ignore_ascii_case("content-length") {
-                            len = value.trim().parse().unwrap();
-                        }
-                    }
-                    let mut body = vec![0; len];
-                    reader.read_exact(&mut body).unwrap();
-                    line.clear();
-
-                    let mut status = "200 OK";
-                    let reply = if path == "/session" {
-                        session.clone()
-                    } else if path.starts_with("/download/") {
-                        json!({ "downloaded": path })
-                    } else if path.starts_with("/upload/") {
-                        json!({ "accountId": "A", "blobId": "B1", "type": "message/rfc822", "size": len })
-                    } else {
-                        let request: Value = serde_json::from_slice(&body).unwrap();
-                        let call = &request["methodCalls"][0];
-                        calls.push(json!([call[0], call[1]]));
-                        let (name, args) = answers.next().unwrap();
-                        if name == "problem" {
-                            status = "400 Bad Request";
-                            args
-                        } else {
-                            json!({ "methodResponses": [[name, args, call[2]]], "sessionState": "s" })
-                        }
-                    };
-
-                    let reply = reply.to_string();
-                    write!(
-                        out,
-                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                         Content-Length: {}\r\n\r\n{reply}",
-                        reply.len()
-                    )
-                    .unwrap();
-                }
-
-                calls
-            });
-
-            (url, handle)
-        }
-
-        /// Sends a message through the scripted server, returning the
-        /// send's result and the method calls the server was sent.
-        fn send(answers: Vec<Answer>) -> (anyhow::Result<()>, Vec<Value>) {
-            let (url, server) = serve(answers);
-            let config = JmapConfig {
-                server: format!("{url}/session"),
-                tls: Default::default(),
-                proxy: None,
-                alpn: Vec::new(),
-                auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
-                identity_id: Some(String::from("I1")),
-                drafts_mailbox_id: Some(String::from("D")),
-                sent_mailbox_id: Some(String::from("S")),
-            };
-
-            let mut client = JmapClient::new(config, &mut SecretResolver::new()).unwrap();
-            let result = client.send_message(b"To: nobody@example.org\r\n\r\nbody\r\n".to_vec());
-            drop(client);
-
-            (result, server.join().unwrap())
-        }
-
-        fn names(calls: &[Value]) -> Vec<&str> {
-            calls.iter().map(|call| call[0].as_str().unwrap()).collect()
-        }
-
-        fn recipient_refused(result: anyhow::Result<()>) {
-            let err = result.unwrap_err();
-            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(code, Some(ErrorCode::RecipientRefused), "{err}");
-        }
-
-        #[test]
-        fn a_refused_submission_destroys_the_email_it_created() {
-            let destroyed = ("Email/set", json!({ "destroyed": ["E1"] }));
-
-            let (result, calls) = send(vec![created(), refused(), destroyed]);
-
-            recipient_refused(result);
-            assert_eq!(
-                names(&calls),
-                ["Email/import", "EmailSubmission/set", "Email/set"]
-            );
-            assert_eq!(calls[2][1]["destroy"], json!(["E1"]));
-        }
-
-        #[test]
-        fn a_refused_submission_keeps_an_existing_email() {
-            let err = json!({ "type": "alreadyExists", "existingId": "E9" });
-            let existing = ("Email/import", json!({ "notCreated": { "outgoing": err } }));
-
-            let (result, calls) = send(vec![existing, refused()]);
-
-            recipient_refused(result);
-            assert_eq!(names(&calls), ["Email/import", "EmailSubmission/set"]);
-        }
-
-        /// A read of an id the server does not find is
-        /// `message-not-found`, over the same scripted server.
-        #[test]
-        fn a_read_of_an_unknown_id_is_not_found() {
-            let not_found = json!({ "list": [], "notFound": ["E9"], "state": "s" });
-            let (url, server) = serve(vec![("Email/get", not_found)]);
-            let config = JmapConfig {
-                server: format!("{url}/session"),
-                tls: Default::default(),
-                proxy: None,
-                alpn: Vec::new(),
-                auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
-                identity_id: None,
-                drafts_mailbox_id: None,
-                sent_mailbox_id: None,
-            };
-
-            let mut client = JmapClient::new(config, &mut SecretResolver::new()).unwrap();
-            let err = client.get_message("INBOX", "E9", false).unwrap_err();
-            drop(client);
-            server.join().unwrap();
-
-            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-        }
-
-        /// A create refused while a sibling holds the name is
-        /// `mailbox-duplicate`; a namesake elsewhere leaves it uncoded.
-        #[test]
-        fn a_create_of_an_existing_mailbox_is_a_duplicate() {
-            let refused = || {
-                let err = json!({ "type": "invalidProperties", "properties": ["name"] });
-                ("Mailbox/set", json!({ "notCreated": { "new": err } }))
-            };
-            let listed = || {
-                let mailboxes = json!([
-                    { "id": "I", "name": "Inbox", "role": "inbox" },
-                    { "id": "A", "name": "Archive", "parentId": "I" },
-                ]);
-                let list = json!({ "list": mailboxes, "notFound": [], "state": "s" });
-                ("Mailbox/get", list)
-            };
-
-            for (parent, code) in [(Some("I"), Some(ErrorCode::MailboxDuplicate)), (None, None)] {
-                let (url, server) = serve(vec![refused(), listed()]);
-                let mut client = client_at(&url);
-                let err = client.create_mailbox("Archive", parent).unwrap_err();
-                drop(client);
-                server.join().unwrap();
-
-                let found = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-                assert_eq!(found, code, "{err:#}");
-                assert!(format!("{err:#}").contains("invalidProperties"), "{err:#}");
-            }
-        }
-
-        /// A client of the scripted server at `url`.
-        fn client_at(url: &str) -> JmapClient {
-            let config = JmapConfig {
-                server: format!("{url}/session"),
-                tls: Default::default(),
-                proxy: None,
-                alpn: Vec::new(),
-                auth: JmapAuthConfig::Header(Secret::Raw(SecretString::from("token"))),
-                identity_id: None,
-                drafts_mailbox_id: None,
-                sent_mailbox_id: None,
-            };
-
-            JmapClient::new(config, &mut SecretResolver::new()).unwrap()
-        }
-
-        /// The `Email/get` answer of one email `E1` the inbox `I` holds.
-        fn inbox_email() -> Answer {
-            let email = json!({ "id": "E1", "blobId": "B1", "mailboxIds": { "I": true } });
-            (
-                "Email/get",
-                json!({ "list": [email], "notFound": [], "state": "s" }),
-            )
-        }
-
-        /// An email the read's mailbox does not hold is `message-not-found`
-        /// though JMAP ids are account-wide, as on IMAP.
-        #[test]
-        fn a_read_of_an_email_another_mailbox_holds_is_not_found() {
-            let mailboxes = json!({
-                "list": [
-                    { "id": "I", "name": "Inbox", "role": "inbox" },
-                    { "id": "S", "name": "Sent", "role": "sent" },
-                ],
-                "notFound": [],
-                "state": "s",
-            });
-            let (url, server) = serve(vec![inbox_email(), ("Mailbox/get", mailboxes)]);
-
-            let mut client = client_at(&url);
-            let err = client.get_message("sent", "E1", false).unwrap_err();
-            drop(client);
-            let calls = server.join().unwrap();
-
-            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-            assert!(err.to_string().contains("`sent`"), "{err}");
-            assert_eq!(
-                calls[0][1]["properties"],
-                json!(["blobId", "mailboxIds", "keywords"])
-            );
-
-            let (url, server) = serve(vec![inbox_email()]);
-            let mut client = client_at(&url);
-            let (raw, _) = client.get_message("I", "E1", false).unwrap();
-            drop(client);
-            server.join().unwrap();
-            assert!(String::from_utf8(raw).unwrap().contains("/download/A/B1"));
-        }
-
-        /// A blob id the server gives is one path segment of the download
-        /// URL, a `/`, `?` or `#` in it percent-encoded.
-        #[test]
-        fn a_blob_id_fills_the_download_url_encoded() {
-            let email = json!({ "id": "E1", "blobId": "B/1?x#y", "mailboxIds": { "I": true } });
-            let found = json!({ "list": [email], "notFound": [], "state": "s" });
-            let (url, server) = serve(vec![("Email/get", found)]);
-
-            let mut client = client_at(&url);
-            let (raw, _) = client.get_message("I", "E1", false).unwrap();
-            drop(client);
-            server.join().unwrap();
-
-            let raw = String::from_utf8(raw).unwrap();
-            assert!(raw.contains("/download/A/B%2F1%3Fx%23y"), "{raw}");
-        }
-
-        /// A listing asks for the newest emails first rather than leave the
-        /// order to the server, page 1 holding the most recent.
-        #[test]
-        fn a_listing_asks_for_the_newest_first() {
-            let query = json!({ "ids": [], "position": 0, "total": 0, "queryState": "s" });
-            let (url, server) = serve(vec![("Email/query", query)]);
-
-            let mut client = client_at(&url);
-            let _ = client.list_envelopes("I", Some(1), Some(10), false);
-            drop(client);
-            let calls = server.join().unwrap();
-
-            let sort = &calls[0][1]["sort"];
-            assert_eq!(sort[0]["property"], "sentAt", "{sort}");
-            assert_eq!(sort[0]["isAscending"], false, "{sort}");
-        }
-
-        /// `jmap email get` lists the emails found, then one `errors` entry
-        /// per id not found, as a partial outcome.
-        #[test]
-        fn an_email_get_reports_each_id_not_found() {
-            use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-
-            use crate::{account::context::Account, jmap::email::get::JmapEmailGetCommand};
-
-            let found = json!({ "list": [{ "id": "E1" }], "notFound": ["Mbogus"], "state": "s" });
-            let (url, server) = serve(vec![("Email/get", found)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let command = JmapEmailGetCommand {
-                ids: vec![String::from("E1"), String::from("Mbogus")],
-            };
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
-
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let output = printer.into_single().unwrap();
-            assert_eq!(output["emails"][0]["id"], "E1");
-            assert_eq!(output["errors"][0]["id"], "Mbogus");
-            assert_eq!(output["errors"][0]["code"], "message-not-found");
-        }
-
-        /// `jmap mailbox get` reports an id not found the same way, coded
-        /// `mailbox-not-found`.
-        #[test]
-        fn a_mailbox_get_reports_each_id_not_found() {
-            use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-
-            use crate::{account::context::Account, jmap::mailbox::get::JmapMailboxGetCommand};
-
-            let found = json!({ "list": [], "notFound": ["Pbogus"], "state": "s" });
-            let (url, server) = serve(vec![("Mailbox/get", found)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let command = JmapMailboxGetCommand {
-                ids: vec![String::from("Pbogus")],
-            };
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
-
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let output = printer.into_single().unwrap();
-            assert_eq!(output["mailboxes"], json!([]));
-            assert_eq!(output["errors"][0]["id"], "Pbogus");
-            assert_eq!(output["errors"][0]["code"], "mailbox-not-found");
-        }
-
-        /// `jmap thread get` lists the threads found, then a
-        /// `thread-not-found` entry per id not found, as a partial outcome.
-        #[test]
-        fn a_thread_get_reports_each_id_not_found() {
-            use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-
-            use crate::{account::context::Account, jmap::thread::get::JmapThreadGetCommand};
-
-            let thread = json!({ "id": "T1", "emailIds": ["E1"] });
-            let found = json!({ "list": [thread], "notFound": ["Tbogus"], "state": "s" });
-            let (url, server) = serve(vec![("Thread/get", found)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let command = JmapThreadGetCommand {
-                ids: vec![String::from("T1"), String::from("Tbogus")],
-            };
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
-
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let output = printer.into_single().unwrap();
-            assert_eq!(output["threads"][0]["id"], "T1");
-            assert_eq!(output["errors"][0]["id"], "Tbogus");
-            assert_eq!(output["errors"][0]["code"], "thread-not-found");
-        }
-
-        /// `jmap identity get` given ids reports one not found the same
-        /// way, coded `identity-not-found`.
-        #[test]
-        fn an_identity_get_reports_each_id_not_found() {
-            use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-
-            use crate::{account::context::Account, jmap::identity::get::JmapIdentityGetCommand};
-
-            let identity = json!({ "id": "I1", "name": "Me", "email": "me@example.org" });
-            let found = json!({ "list": [identity], "notFound": ["Ibogus"], "state": "s" });
-            let (url, server) = serve(vec![("Identity/get", found)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let command = JmapIdentityGetCommand {
-                ids: Some(vec![String::from("I1"), String::from("Ibogus")]),
-            };
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
-
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let output = printer.into_single().unwrap();
-            assert_eq!(output["identities"][0]["id"], "I1");
-            assert_eq!(output["errors"][0]["id"], "Ibogus");
-            assert_eq!(output["errors"][0]["code"], "identity-not-found");
-        }
-
-        /// `jmap submission get` reports an id not found the same way,
-        /// coded `submission-not-found`.
-        #[test]
-        fn a_submission_get_reports_each_id_not_found() {
-            use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-
-            use crate::{
-                account::context::Account, jmap::submission::get::JmapSubmissionGetCommand,
-            };
-
-            let found = json!({ "list": [], "notFound": ["Sbogus"], "state": "s" });
-            let (url, server) = serve(vec![("EmailSubmission/get", found)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let command = JmapSubmissionGetCommand {
-                ids: vec![String::from("Sbogus")],
-            };
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
-
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let output = printer.into_single().unwrap();
-            assert_eq!(output["submissions"], json!([]));
-            assert_eq!(output["errors"][0]["id"], "Sbogus");
-            assert_eq!(output["errors"][0]["code"], "submission-not-found");
-        }
-
-        #[test]
-        fn a_failed_destroy_keeps_the_refusal() {
-            let not_destroyed = json!({ "notDestroyed": { "E1": { "type": "forbidden" } } });
-            let failures = [
-                ("Email/set", not_destroyed),
-                ("error", json!({ "type": "serverFail" })),
-            ];
-
-            for failure in failures {
-                let (result, calls) = send(vec![created(), refused(), failure]);
-
-                recipient_refused(result);
-                assert_eq!(calls[2][1]["destroy"], json!(["E1"]));
-            }
-        }
-
-        /// A destroy the server applies in part prints what it destroyed
-        /// beside the item error of what it refused, and exits 3.
-        #[test]
-        fn a_destroy_applied_in_part_names_both_halves() {
-            let set = json!({
-                "destroyed": ["E1", "E2"],
-                "notDestroyed": { "Egone": { "type": "notFound" } },
-            });
-            let (url, server) = serve(vec![("Email/set", set)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let command = crate::jmap::email::delete::JmapEmailDestroyCommand {
-                ids: vec!["E1".into(), "E2".into(), "Egone".into()],
-            };
-            let result = command.execute(&mut printer, &mut client);
-            drop(client);
-            server.join().unwrap();
-
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let output = printer.into_single().unwrap();
-            assert_eq!(output["ids"], json!(["E1", "E2"]));
-            assert_eq!(output["errors"][0]["id"], "Egone");
-            assert_eq!(output["errors"][0]["code"], "message-not-found");
-        }
-
-        /// A method error the server answers a `jmap` command with is the
-        /// command's result, under `refusal`, and exits 3.
-        #[test]
-        fn a_method_error_is_the_result() {
-            let error = json!({ "type": "invalidArguments", "description": "Bad id" });
-            let (url, server) = serve(vec![("error", error)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let command = JmapCommand::Email(JmapEmailCommand::Delete(
-                crate::jmap::email::delete::JmapEmailDestroyCommand {
-                    ids: vec!["E1".into()],
-                },
-            ));
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
-
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let refusal = json!({
-                "refusal": {
-                    "status": null,
-                    "reason": "invalidArguments",
-                    "message": "Bad id",
-                    "code": null,
-                    "retryAfter": null,
-                }
-            });
-            assert_eq!(printer.into_single().unwrap(), refusal);
-        }
-
-        /// A create the server refuses is the command's result, under
-        /// `refusal`, coded by its type, and exits 3.
-        #[test]
-        fn a_refused_create_is_the_result() {
-            let refused = json!({ "notCreated": { "Archive": { "type": "forbidden" } } });
-            let (url, server) = serve(vec![("Mailbox/set", refused)]);
-
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let cli = crate::cli::Cli::try_parse_from([
-                "himalaya", "jmap", "mailbox", "create", "Archive",
-            ])
+        let err = email_found(output, "E9").unwrap_err();
+        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+        assert_eq!(code, Some(ErrorCode::MessageUnreadable), "{err}");
+    }
+
+    /// A create refused while a sibling holds the name is `mailbox-duplicate`,
+    /// the server's words kept; a namesake elsewhere leaves it uncoded.
+    #[test]
+    fn a_create_of_an_existing_mailbox_is_a_duplicate() {
+        let listed = mailboxes(json!([
+            { "id": "I", "name": "Inbox", "role": "inbox" },
+            { "id": "A", "name": "Archive", "parentId": "I" },
+        ]));
+        assert!(holds_named(&listed, "Archive", Some("I")));
+        assert!(!holds_named(&listed, "Archive", None));
+
+        let refusal = || {
+            let err: JmapMailboxSetItemError = serde_json::from_value(json!({
+                "type": "invalidProperties",
+                "properties": ["name"],
+            }))
             .unwrap();
-            let Some(crate::cli::Command::Jmap(command)) = cli.cmd else {
-                unreachable!()
-            };
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
+            let message = format!(
+                "Create JMAP mailbox `Archive` error{}",
+                format_set_error(&err)
+            );
+            set_error(message, &err)
+        };
 
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let output = printer.into_single().unwrap();
-            assert_eq!(output["refusal"]["reason"], "forbidden", "{output}");
-            assert_eq!(output["refusal"]["code"], "permission-denied", "{output}");
+        for (sibling, code) in [(true, Some(ErrorCode::MailboxDuplicate)), (false, None)] {
+            let err = create_refusal("Archive", refusal(), sibling);
+            let found = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+            assert_eq!(found, code, "{err:#}");
+            assert!(format!("{err:#}").contains("invalidProperties"), "{err:#}");
         }
-        /// A request the server refuses whole (RFC 8620 section 3.6.1) is
-        /// the result of `jmap request`, under `refusal`, and exits 3.
-        #[test]
-        fn a_request_refused_whole_is_the_result() {
-            let problem = json!({
-                "type": "urn:ietf:params:jmap:error:unknownCapability",
-                "status": 400,
-                "detail": "Invalid or unknown capabilities: urn:bogus",
-            });
-            let (url, server) = serve(vec![("problem", problem)]);
+    }
 
-            let mut client = client_at(&url);
-            let mut printer = CapturePrinter::default();
-            let body = r#"{"using":["urn:bogus"],"methodCalls":[["Mailbox/get",{},"0"]]}"#;
-            let cli = crate::cli::Cli::try_parse_from(["himalaya", "jmap", "request", "--", body])
-                .unwrap();
-            let Some(crate::cli::Command::Jmap(command)) = cli.cmd else {
-                unreachable!()
-            };
-            let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-            drop(client);
-            server.join().unwrap();
+    /// A read asks the blob, mailboxes and keywords; an email its mailbox does
+    /// not hold is `message-not-found` (ids are account-wide), as on IMAP.
+    #[test]
+    fn a_read_of_an_email_another_mailbox_holds_is_not_found() {
+        let properties = serde_json::to_value(message_properties()).unwrap();
+        assert_eq!(properties, json!(["blobId", "mailboxIds", "keywords"]));
 
-            let err = result.unwrap_err();
-            assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-            let refusal = json!({
-                "refusal": {
-                    "status": 400,
-                    "reason": "unknownCapability",
-                    "message": "Invalid or unknown capabilities: urn:bogus",
-                    "code": null,
-                    "retryAfter": null,
-                }
-            });
-            assert_eq!(printer.into_single().unwrap(), refusal);
-        }
+        let email: JmapEmail = serde_json::from_value(json!({
+            "id": "E1",
+            "blobId": "B1",
+            "mailboxIds": { "I": true },
+        }))
+        .unwrap();
+        assert!(holds(&email, "I"));
+        assert!(!holds(&email, "S"));
 
-        /// A mailbox named by no id, name nor role is
-        /// `mailbox-not-found`.
-        #[test]
-        fn a_missing_mailbox_is_coded() {
-            let mailboxes = json!({
-                "list": [{ "id": "I", "name": "Inbox", "role": "inbox" }],
-                "notFound": [],
-                "state": "s",
-            });
-            let (url, server) = serve(vec![("Mailbox/get", mailboxes)]);
+        let err = not_held("E1", "sent");
+        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+        assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
+        assert!(err.to_string().contains("`sent`"), "{err}");
+    }
 
-            let mut client = client_at(&url);
-            let err = client.resolve_mailbox_id("Nope").unwrap_err();
-            drop(client);
-            server.join().unwrap();
+    /// A listing asks for the newest emails first rather than leave the
+    /// order to the server, page 1 holding the most recent.
+    #[test]
+    fn a_listing_asks_for_the_newest_first() {
+        let query = envelope_query("I", Some(1), Some(10));
 
-            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(code, Some(ErrorCode::MailboxNotFound), "{err}");
+        let sort = serde_json::to_value(query.sort).unwrap();
+        assert_eq!(sort[0]["property"], "sentAt", "{sort}");
+        assert_eq!(sort[0]["isAscending"], false, "{sort}");
+        assert_eq!((query.position, query.limit), (Some(0), Some(10)));
+    }
+
+    /// Each `get` command reports an id the server did not find as an item
+    /// error under its own code.
+    #[test]
+    fn a_get_reports_each_id_not_found_under_its_code() {
+        let codes = [
+            ErrorCode::MessageNotFound,
+            ErrorCode::MailboxNotFound,
+            ErrorCode::ThreadNotFound,
+            ErrorCode::IdentityNotFound,
+            ErrorCode::SubmissionNotFound,
+        ];
+
+        for code in codes {
+            let errors = not_found_errors(vec![String::from("bogus")], code);
+            let found: Vec<_> = errors.iter().map(|e| (e.id.as_deref(), e.code)).collect();
+            assert_eq!(found, [(Some("bogus"), Some(code))]);
         }
     }
 }

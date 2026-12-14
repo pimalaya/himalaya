@@ -28,6 +28,7 @@ use pimalaya_config::secret::SecretResolver;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
+use url::Url;
 
 use crate::{
     account::context::Account,
@@ -111,16 +112,7 @@ impl GmailClient {
     /// A value naming no label is refused, Gmail taking no label by any
     /// other name.
     pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
-        let index = self.label_index()?;
-        let id = index.resolve(mailbox)?;
-
-        if !index.0.iter().any(|label| label.id == id) {
-            return Err(mailbox_not_found(format!(
-                "Gmail has no label `{mailbox}`, by id, name or role"
-            )));
-        }
-
-        Ok(id)
+        resolve_label(self.label_index()?, mailbox)
     }
 
     /// The id of the label carrying `role`, `None` when none does.
@@ -171,22 +163,8 @@ impl GmailClient {
         collection: &str,
         pairs: Vec<(String, String)>,
     ) -> Result<GmailRawPage> {
-        let mut rest = self.raw_get_with(path, pairs)?;
-
-        let next_page = match rest.remove("nextPageToken") {
-            Some(Value::String(token)) => Some(token),
-            _ => None,
-        };
-        let items = match rest.remove(collection) {
-            Some(Value::Array(items)) => items,
-            _ => Vec::new(),
-        };
-
-        Ok(GmailRawPage {
-            items,
-            rest,
-            next_page,
-        })
+        let page = self.raw_get_with(path, pairs)?;
+        Ok(raw_page(page, collection))
     }
 
     /// The resource at `users/<user>/<path>`, as Gmail sent it.
@@ -201,15 +179,12 @@ impl GmailClient {
         path: &[&str],
         pairs: Vec<(String, String)>,
     ) -> Result<Map<String, Value>> {
-        let user = self.session.user_id.clone();
-        let mut segments = vec!["users", user.as_str()];
-        segments.extend_from_slice(path);
+        let url = raw_url(&self.session.user_id, path, pairs)?;
+        self.raw_get_at(url)
+    }
 
-        let mut url = gmail_api_url(&segments)?;
-        if !pairs.is_empty() {
-            url.query_pairs_mut().extend_pairs(pairs);
-        }
-
+    /// The resource at `url`, as Gmail sent it.
+    pub fn raw_get_at(&mut self, url: Url) -> Result<Map<String, Value>> {
         let request = gmail_request(&self.session.http_auth, "GET", url)?;
         Ok(self.send(request)?)
     }
@@ -224,38 +199,54 @@ impl GmailClient {
     }
 }
 
-#[cfg(test)]
-impl GmailClient {
-    /// A client over `script`, its idle connections reused unchecked so
-    /// that each read takes the next canned response.
-    ///
-    /// It sends the token `token` for the mailbox `me`.
-    pub(crate) fn over(script: crate::http_script::Script) -> Self {
-        let view = io_net_std::view::NetView::default();
-        let mut app = App::open(view);
-        app.modules.net = crate::http_script::NetModule::Script(script);
+/// The URL of `users/<user>/<path>`, queried by `pairs`.
+pub(crate) fn raw_url(
+    user: &str,
+    path: &[&str],
+    pairs: Vec<(String, String)>,
+) -> Result<Url, GmailSendError> {
+    let mut segments = vec!["users", user];
+    segments.extend_from_slice(path);
 
-        let mut session = GmailSession::new(SecretString::from("Bearer token"));
-        session.layer.probe = false;
-
-        Self {
-            app,
-            session,
-            label_index: None,
-        }
+    let mut url = gmail_api_url(&segments)?;
+    if !pairs.is_empty() {
+        url.query_pairs_mut().extend_pairs(pairs);
     }
 
-    /// A client whose requests are answered by the JSON `bodies`, in
-    /// order, beside the requests it sends.
-    pub(crate) fn scripted(
-        bodies: &[Value],
-    ) -> (Self, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        let bodies = bodies
-            .iter()
-            .map(|body| crate::http_script::ok("application/json", &body.to_string()));
-        let (script, requests) = crate::http_script::Script::new(bodies.collect());
-        (Self::over(script), requests)
+    Ok(url)
+}
+
+/// The page Gmail sent as `page`, its items under `collection` (`[]` when
+/// Gmail leaves the key out) and its `nextPageToken` lifted out.
+pub(crate) fn raw_page(mut page: Map<String, Value>, collection: &str) -> GmailRawPage {
+    let next_page = match page.remove("nextPageToken") {
+        Some(Value::String(token)) => Some(token),
+        _ => None,
+    };
+    let items = match page.remove(collection) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+
+    GmailRawPage {
+        items,
+        rest: page,
+        next_page,
     }
+}
+
+/// The id of the label `mailbox` names in `index` by id, name or role; a
+/// value naming no label is refused.
+fn resolve_label(index: &MailboxIndex, mailbox: &str) -> Result<String> {
+    let id = index.resolve(mailbox)?;
+
+    if !index.0.iter().any(|label| label.id == id) {
+        return Err(mailbox_not_found(format!(
+            "Gmail has no label `{mailbox}`, by id, name or role"
+        )));
+    }
+
+    Ok(id)
 }
 
 /// Opens the Gmail client of an already-resolved account, returning it
@@ -409,17 +400,75 @@ mod tests {
         assert_eq!(refusal.reason.as_deref(), Some("rateLimitExceeded"));
     }
 
-    /// A label named by no id, name nor role is `mailbox-not-found`.
+    /// A label named by no id, name nor role is `mailbox-not-found`; one
+    /// named by its name resolves to its id.
     #[test]
     fn a_missing_label_is_coded() {
-        use crate::{gmail::client::GmailClient, unified::email::mailbox::MailboxIndex};
+        use crate::{
+            gmail::client::resolve_label,
+            unified::email::mailbox::{Mailbox, MailboxIndex},
+        };
 
-        let (mut client, requests) = GmailClient::scripted(&[]);
-        client.label_index = Some(MailboxIndex(Vec::new()));
+        let work = Mailbox {
+            id: String::from("Label_1"),
+            name: String::from("Work"),
+            role: None,
+            total: None,
+            unread: None,
+        };
+        let index = MailboxIndex(vec![work]);
 
-        let err = client.resolve_mailbox_id("Nope").unwrap_err();
+        assert_eq!(resolve_label(&index, "Work").unwrap(), "Label_1");
+
+        let err = resolve_label(&index, "Nope").unwrap_err();
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_eq!(code, Some(ErrorCode::MailboxNotFound), "{err}");
-        assert!(requests.lock().unwrap().is_empty());
+    }
+
+    /// A resource path joins `gmail/v1/users/<user>/`, each segment
+    /// encoded, its query pairs after it.
+    #[test]
+    fn a_resource_url_joins_the_user_and_its_query() {
+        use crate::gmail::client::raw_url;
+
+        let url = raw_url("me", &["settings", "sendAs", "a b@x.org"], Vec::new()).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs/a%20b@x.org"
+        );
+
+        let pairs = vec![(String::from("format"), String::from("minimal"))];
+        let url = raw_url("me", &["threads", "t1"], pairs).unwrap();
+        assert_eq!(url.path(), "/gmail/v1/users/me/threads/t1");
+        assert_eq!(url.query(), Some("format=minimal"));
+    }
+
+    /// A page keeps its items under their key, `[]` when Gmail leaves the
+    /// key out, its `nextPageToken` lifted out and the rest kept.
+    #[test]
+    fn a_page_lifts_its_token_and_keeps_the_rest() {
+        use serde_json::json;
+
+        use crate::gmail::client::raw_page;
+
+        let message = json!({"id": "m1", "x-vendor": 1});
+        let sent = json!({"messages": [message], "nextPageToken": "p2", "resultSizeEstimate": 3});
+        let page = raw_page(sent.as_object().unwrap().clone(), "messages");
+        assert_eq!(page.items, [message]);
+        assert_eq!(page.next_page.as_deref(), Some("p2"));
+        assert_eq!(
+            page.rest,
+            *json!({"resultSizeEstimate": 3}).as_object().unwrap()
+        );
+
+        let page = raw_page(
+            json!({"resultSizeEstimate": 0})
+                .as_object()
+                .unwrap()
+                .clone(),
+            "messages",
+        );
+        assert!(page.items.is_empty());
+        assert_eq!(page.next_page, None);
     }
 }

@@ -108,7 +108,26 @@ mod tests {
         secret::SecretResolver,
     };
 
-    use crate::net::{NetBackend, view};
+    use crate::net::{NET_TIMEOUT, NetBackend, view};
+
+    /// Every socket operation of a client waits [`NET_TIMEOUT`] at most:
+    /// its connect, its TLS handshake and each read and write.
+    #[test]
+    fn a_view_bounds_each_socket_operation_by_the_timeout() {
+        let tls = TlsConfig::default();
+        let backend = NetBackend {
+            profile: NetProfile::default(),
+            tls: &tls,
+            proxy: None,
+        };
+
+        let view = view([backend], &SecretResolver::new()).unwrap();
+
+        assert_eq!(view.connect_timeout, Some(NET_TIMEOUT));
+        assert_eq!(view.read_timeout, Some(NET_TIMEOUT));
+        assert_eq!(view.write_timeout, Some(NET_TIMEOUT));
+        assert!(view.profiles.contains_key(&NetProfile::default()));
+    }
 
     /// A refused proxy URL is the error itself, as Himalaya always showed
     /// it, rather than a generic message with the URL's error as source.

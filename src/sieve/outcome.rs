@@ -106,7 +106,10 @@ mod tests {
     use anyhow::{Error, anyhow};
     use io_managesieve::{
         client::error::ManagesieveClientError,
-        rfc5804::response::{ManagesieveCompletion, ManagesieveStatus},
+        rfc5804::{
+            getscript::ManagesieveScriptGetError,
+            response::{ManagesieveCompletion, ManagesieveStatus},
+        },
         send::{ManagesieveCommandError, ManagesieveCommandFailure},
     };
     use pimalaya_cli::printer::CapturePrinter;
@@ -138,5 +141,41 @@ mod tests {
         let mut printer = CapturePrinter::default();
         let err = print(&mut printer, Err(anyhow!("boom"))).unwrap_err();
         assert_eq!(err.to_string(), "boom");
+    }
+
+    /// A `BYE` the server answered a command with is a refusal as a `NO`
+    /// is, under its own status, its text kept.
+    #[test]
+    fn a_command_answered_bye_prints_its_completion() {
+        let completion = ManagesieveCompletion {
+            status: ManagesieveStatus::Bye,
+            code: None,
+            text: Some("going down".into()),
+        };
+        let err = ManagesieveCommandError {
+            command: "DELETESCRIPT",
+            failure: ManagesieveCommandFailure::Rejected(completion),
+        };
+        let err = Error::from(ManagesieveClientError::Command(err));
+        let mut printer = CapturePrinter::default();
+
+        let err = print(&mut printer, Err(err)).unwrap_err();
+        assert!(pimalaya_cli::error::partial_outcome_of(&err).is_some());
+        let refusal = json!({"status": "BYE", "code": null, "text": "going down"});
+        assert_eq!(printer.into_single().unwrap(), refusal);
+    }
+
+    /// A `GETSCRIPT` answered `OK` without a script is no refusal: it stays
+    /// the failure, and nothing is printed.
+    #[test]
+    fn a_getscript_answered_without_a_script_stays_the_failure() {
+        let err = ManagesieveClientError::ScriptGet(ManagesieveScriptGetError::MissingScript);
+        let mut printer = CapturePrinter::default();
+
+        let err = print(&mut printer, Err(Error::from(err))).unwrap_err();
+        assert!(pimalaya_cli::error::partial_outcome_of(&err).is_none());
+        let shown = "ManageSieve GETSCRIPT failed: server returned no script";
+        assert_eq!(err.to_string(), shown);
+        assert!(printer.into_single().is_err());
     }
 }

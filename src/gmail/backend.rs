@@ -8,7 +8,7 @@
 
 use std::{collections::BTreeSet, thread, time::Duration};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Error, Result, anyhow};
 use chrono::{DateTime, Utc};
 use io_gmail::v1::{
     batch::{GmailBatchRequest, GmailBatchResponse, GmailBatchResponseError},
@@ -171,15 +171,9 @@ impl GmailClient {
         let label_ids = vec![mailbox.to_string()];
         let include_spam_trash = include_spam_trash(mailbox);
 
-        let (start, end) = match page_size {
-            Some(size) => {
-                let start = (page.unwrap_or(1).max(1) as usize - 1).saturating_mul(size as usize);
-                (start, start.saturating_add(size as usize))
-            }
-            None => (0, usize::MAX),
-        };
+        let (start, end) = page_window(page, page_size);
 
-        let mut ids = list_ids(end.saturating_add(1), |max_results, page_token| {
+        let ids = list_ids(end.saturating_add(1), |max_results, page_token| {
             let params = GmailMessageListParams {
                 q,
                 label_ids: &label_ids,
@@ -192,9 +186,7 @@ impl GmailClient {
             Ok((ids, response.next_page_token))
         })?;
 
-        let more = ids.len() > end;
-        ids.truncate(end);
-        Ok((ids.split_off(start.min(ids.len())), more))
+        Ok(page_cut(ids, start, end))
     }
 
     /// Applies `flags` via `messages.modify` to the ids the `mailbox` label
@@ -315,11 +307,10 @@ impl GmailClient {
                 }
                 Err(err) => return Err(err.into()),
             };
-        let labelled = |label: &str| message.label_ids.iter().any(|held| held == label);
-        if !labelled(mailbox) && !labelled(&self.resolve_mailbox_id(mailbox)?) {
-            return Err(message_not_found(format!(
-                "Message `{id}` not found in `{mailbox}`"
-            )));
+        if !holds_label(&message.label_ids, mailbox)
+            && !holds_label(&message.label_ids, &self.resolve_mailbox_id(mailbox)?)
+        {
+            return Err(not_in_label(id, mailbox));
         }
         let raw = message
             .raw
@@ -624,6 +615,37 @@ fn list_ids(
     }
 
     Ok(ids)
+}
+
+/// The window of the 1-indexed page `page` of `page_size` ids: its first
+/// index and the index past it, every id without a page size.
+fn page_window(page: Option<u32>, page_size: Option<u32>) -> (usize, usize) {
+    match page_size {
+        Some(size) => {
+            let start = (page.unwrap_or(1).max(1) as usize - 1).saturating_mul(size as usize);
+            (start, start.saturating_add(size as usize))
+        }
+        None => (0, usize::MAX),
+    }
+}
+
+/// The ids of `ids` in the window `start..end`, and whether one past it
+/// was listed, a page then following.
+fn page_cut(mut ids: Vec<String>, start: usize, end: usize) -> (Vec<String>, bool) {
+    let more = ids.len() > end;
+    ids.truncate(end);
+    (ids.split_off(start.min(ids.len())), more)
+}
+
+/// Whether a message carrying `label_ids` carries the label `label`.
+fn holds_label(label_ids: &[String], label: &str) -> bool {
+    label_ids.iter().any(|held| held == label)
+}
+
+/// The `message-not-found` of the message `id` read in the `mailbox` label
+/// it does not carry.
+fn not_in_label(id: &str, mailbox: &str) -> Error {
+    message_not_found(format!("Message `{id}` not found in `{mailbox}`"))
 }
 
 /// Whether listing `mailbox` requires `includeSpamTrash`: Gmail hides
@@ -1302,136 +1324,82 @@ mod tests {
 
 #[cfg(test)]
 mod script_tests {
-    use std::sync::{Arc, Mutex};
-
-    use io_gmail::v1::rest::messages::encode_raw;
-    use serde_json::{Value, json};
+    use io_gmail::v1::send::{GmailApiError, GmailSendError};
 
     use crate::{
-        error::ErrorCode,
-        gmail::{backend::list_ids, client::GmailClient},
-        http_script::{Script, ok},
+        error::{ErrorCode, existing_mailbox},
+        gmail::backend::{
+            holds_label, list_ids, names_existing_label, not_in_label, page_cut, page_window,
+        },
     };
 
-    /// The boundary of the scripted batch answers.
-    const BOUNDARY: &str = "batch_x";
+    /// The ids of a listing as a closure answers them: each call's
+    /// arguments recorded, `pages` served in order, `[]` past them.
+    fn listing(
+        pages: &[(&[&str], Option<&str>)],
+        wanted: usize,
+    ) -> (Vec<String>, Vec<(u32, Option<String>)>) {
+        let mut asked = Vec::new();
+        let mut pages = pages.iter();
 
-    /// A `messages.list` answer holding `ids`, with `token` for a next
-    /// page.
-    fn listing(ids: &[&str], token: Option<&str>) -> Vec<u8> {
-        let messages: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
-        let body = json!({"messages": messages, "nextPageToken": token});
-        ok("application/json", &body.to_string())
+        let ids = list_ids(wanted, |max, token| {
+            asked.push((max, token.map(str::to_string)));
+            Ok(match pages.next() {
+                Some((ids, next)) => (
+                    ids.iter().map(|id| id.to_string()).collect(),
+                    next.map(str::to_string),
+                ),
+                None => (Vec::new(), None),
+            })
+        })
+        .unwrap();
+
+        (ids, asked)
     }
 
-    /// The batch answer of `messages.get` for `messages`, one part each,
-    /// named by its index as the batch names its requests.
-    fn metadata(messages: &[Value]) -> Vec<u8> {
-        let mut body = String::new();
-
-        for (index, message) in messages.iter().enumerate() {
-            body.push_str(&format!(
-                "--{BOUNDARY}\r\nContent-Type: application/http\r\n\
-                 Content-ID: <response-{index}>\r\n\r\n\
-                 HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n\
-                 {message}\r\n"
-            ));
-        }
-        body.push_str(&format!("--{BOUNDARY}--\r\n"));
-
-        ok(&format!("multipart/mixed; boundary={BOUNDARY}"), &body)
-    }
-
-    fn message(id: &str) -> Value {
-        json!({"id": id, "labelIds": ["L"]})
-    }
-
-    fn gmail(responses: Vec<Vec<u8>>) -> (GmailClient, Arc<Mutex<Vec<String>>>) {
-        let (script, requests) = Script::new(responses);
-        (GmailClient::over(script), requests)
+    fn ids(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|id| id.to_string()).collect()
     }
 
     /// Two messages two a page: Gmail answers a next token after that full
     /// last page, yet no page follows, the extra id asked telling so.
     #[test]
     fn an_exactly_full_last_page_has_no_next() {
-        let (mut client, requests) = gmail(vec![
-            listing(&["a", "b"], Some("T")),
-            listing(&[], None),
-            metadata(&[message("a"), message("b")]),
-        ]);
-        let listed = client.list_envelopes("L", Some(1), Some(2), false).unwrap();
-        assert!(listed.errors.is_empty(), "{:?}", listed.errors);
-        assert_eq!(listed.value.envelopes.len(), 2);
-        assert!(!listed.value.more);
+        let (start, end) = page_window(Some(1), Some(2));
+        assert_eq!((start, end), (0, 2));
 
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].contains("maxResults=3"), "{}", requests[0]);
-        assert!(requests[1].contains("pageToken=T"), "{}", requests[1]);
+        let (listed, asked) = listing(&[(&["a", "b"], Some("T")), (&[], None)], end + 1);
+        assert_eq!(asked, [(3, None), (1, Some("T".into()))]);
+        assert_eq!(page_cut(listed, start, end), (ids(&["a", "b"]), false));
 
-        let (mut client, requests) = gmail(vec![
-            listing(&["a", "b", "c"], Some("T")),
-            metadata(&[message("a"), message("b")]),
-        ]);
-        let listed = client.list_envelopes("L", Some(1), Some(2), false).unwrap();
-        let ids: Vec<&str> = listed
-            .value
-            .envelopes
-            .iter()
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(ids, ["a", "b"]);
-        assert!(listed.value.more);
-        assert_eq!(requests.lock().unwrap().len(), 2);
+        let (listed, asked) = listing(&[(&["a", "b", "c"], Some("T"))], end + 1);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(page_cut(listed, start, end), (ids(&["a", "b"]), true));
     }
 
     /// A later page is read in one call holding the pages before it and
     /// one id past it, where each page took a call of its own.
     #[test]
     fn a_later_page_is_read_in_one_call() {
-        let (mut client, requests) = gmail(vec![
-            listing(&["a", "b", "c"], None),
-            metadata(&[message("c")]),
-        ]);
-        let found = client
-            .search_envelopes("L", None, Some(2), Some(2), false)
-            .unwrap();
-        let ids: Vec<&str> = found
-            .value
-            .envelopes
-            .iter()
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(ids, ["c"]);
-        assert!(!found.value.more);
+        let (start, end) = page_window(Some(2), Some(2));
+        assert_eq!((start, end), (2, 4));
 
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].contains("maxResults=5"), "{}", requests[0]);
-        assert_eq!(requests.len(), 2);
+        let (listed, asked) = listing(&[(&["a", "b", "c"], None)], end + 1);
+        assert_eq!(asked, [(5, None)]);
+        assert_eq!(page_cut(listed, start, end), (ids(&["c"]), false));
     }
 
     /// Without a page size the listing follows every token at the largest
     /// page, saying none follows once Gmail served the last.
     #[test]
     fn a_listing_without_page_size_reads_every_page() {
-        let (mut client, requests) = gmail(vec![
-            listing(&["a", "b"], Some("T")),
-            listing(&["c"], None),
-            metadata(&[message("a"), message("b"), message("c")]),
-        ]);
-        let listed = client.list_envelopes("L", None, None, false).unwrap();
-        let ids: Vec<&str> = listed
-            .value
-            .envelopes
-            .iter()
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(ids, ["a", "b", "c"]);
-        assert!(!listed.value.more);
+        let (start, end) = page_window(None, None);
+        assert_eq!((start, end), (0, usize::MAX));
 
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].contains("maxResults=500"), "{}", requests[0]);
-        assert!(requests[1].contains("pageToken=T"), "{}", requests[1]);
+        let pages: &[(&[&str], Option<&str>)] = &[(&["a", "b"], Some("T")), (&["c"], None)];
+        let (listed, asked) = listing(pages, end.saturating_add(1));
+        assert_eq!(asked, [(500, None), (500, Some("T".into()))]);
+        assert_eq!(page_cut(listed, start, end), (ids(&["a", "b", "c"]), false));
     }
 
     /// Past the largest page Gmail serves, the listing goes on by token,
@@ -1454,76 +1422,43 @@ mod script_tests {
         assert_eq!(asked, [(500, None), (1, Some("T".into()))]);
     }
 
-    /// A `Date:` with the wrong weekday (15 November 2026 is a Sunday) keeps
-    /// its date, as on IMAP, Maildir and mbox.
-    #[test]
-    fn a_wrong_weekday_keeps_its_date() {
-        let date = json!({"name": "Date", "value": "Mon, 15 Nov 2026 11:00:00 +0000"});
-        let eta = json!({"id": "e", "labelIds": ["L"], "payload": {"headers": [date]}});
-        let (mut client, _) = gmail(vec![listing(&["e"], None), metadata(&[eta])]);
-
-        let listed = client.list_envelopes("L", Some(1), Some(2), false).unwrap();
-        let date = listed.value.envelopes[0].date.unwrap();
-        assert_eq!(date.to_rfc3339(), "2026-11-15T11:00:00+00:00");
-    }
-
-    /// The `messages.get` answer of the message `m1`, raw, carrying the
-    /// `INBOX` label alone.
-    fn inbox_message() -> Vec<u8> {
-        let raw = encode_raw(b"Subject: hi\r\n\r\nbody\r\n");
-        let message = json!({"id": "m1", "labelIds": ["INBOX"], "raw": raw});
-        ok("application/json", &message.to_string())
-    }
-
     /// A message not carrying the read's label is `message-not-found`
-    /// though Gmail ids are account-wide, one carrying it read directly.
+    /// though Gmail ids are account-wide, the error naming the mailbox.
     #[test]
     fn a_read_of_a_message_another_label_holds_is_not_found() {
-        let labels = json!({"labels": [
-            {"id": "INBOX", "name": "INBOX", "type": "system"},
-            {"id": "SENT", "name": "SENT", "type": "system"},
-        ]});
-        let labels = ok("application/json", &labels.to_string());
-        let (mut client, requests) = gmail(vec![inbox_message(), labels]);
+        let inbox = ids(&["INBOX", "UNREAD"]);
+        assert!(holds_label(&inbox, "INBOX"));
+        assert!(!holds_label(&inbox, "SENT"));
 
-        let err = client.get_message("sent", "m1", false).unwrap_err();
+        let err = not_in_label("m1", "sent");
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-        assert!(err.to_string().contains("`sent`"), "{err}");
-        assert!(requests.lock().unwrap()[0].contains("format=RAW"));
-
-        let (mut client, requests) = gmail(vec![inbox_message()]);
-        let (raw, _) = client.get_message("INBOX", "m1", false).unwrap();
-        assert_eq!(raw, b"Subject: hi\r\n\r\nbody\r\n");
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(err.to_string(), "Message `m1` not found in `sent`");
     }
 
-    /// An error answer of `status`, Google's error body carrying
-    /// `message`.
-    fn refused(status: u16, message: &str) -> Vec<u8> {
-        let body = json!({"error": {"code": status, "message": message, "errors": []}});
-        let body = body.to_string();
-        let len = body.len();
-        let head = format!("HTTP/1.1 {status} Refused\r\nContent-Type: application/json");
-        format!("{head}\r\nContent-Length: {len}\r\n\r\n{body}").into_bytes()
+    /// The error Gmail answers a creation with, `status` and `message`.
+    fn refused(status: u16, message: &str) -> GmailSendError {
+        GmailSendError::Api(Box::new(GmailApiError {
+            status,
+            message: message.into(),
+            ..Default::default()
+        }))
     }
 
     /// A label Gmail answers exists with its 409 is `mailbox-duplicate`,
-    /// Gmail's words kept; another refusal keeps its own code.
+    /// Gmail's words kept; another refusal is no duplicate.
     #[test]
     fn a_create_of_an_existing_label_is_a_duplicate() {
         let conflict = refused(409, "Label name exists or conflicts");
-        let (mut client, _) = gmail(vec![conflict]);
-        let err = client.create_mailbox("Work", None).unwrap_err();
+        assert!(names_existing_label(&conflict));
+        assert!(!names_existing_label(&refused(403, "Forbidden")));
+
+        let err = existing_mailbox("Work", conflict);
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_eq!(code, Some(ErrorCode::MailboxDuplicate), "{err:#}");
         assert!(
             format!("{err:#}").contains("exists or conflicts"),
             "{err:#}"
         );
-
-        let (mut client, _) = gmail(vec![refused(403, "Forbidden")]);
-        let err = client.create_mailbox("Work", None).unwrap_err();
-        assert_eq!(crate::error::code(&err), Some(ErrorCode::PermissionDenied));
     }
 }

@@ -11,6 +11,8 @@ use std::{
 };
 
 use serde_json::Value;
+#[cfg(feature = "maildir")]
+use serde_json::json;
 use tempfile::TempDir;
 
 /// Runs the binary with `args` in `home`, its stdin closed.
@@ -112,7 +114,7 @@ fn a_write_with_an_unknown_id_prints_its_errors_and_exits_3() {
 
     let output = run(home.path(), &["--json", "-c", config, "envelope", "list"]);
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["errors"], serde_json::json!([]), "{json}");
+    assert_eq!(json["errors"], json!([]), "{json}");
     let id = json["envelopes"][0]["id"].as_str().unwrap().to_owned();
 
     let args = [

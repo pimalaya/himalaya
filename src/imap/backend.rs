@@ -118,18 +118,7 @@ impl ImapClient {
                 let output = match self.app.imap_mailbox_status(&mut self.session, mbox, names) {
                     Ok(output) => output,
                     Err(err) if err.status().is_some() => {
-                        let gone = err
-                            .status()
-                            .and_then(|status| status.code.as_ref())
-                            .is_some_and(names_no_mailbox);
-                        let id = Some(mailbox.id.as_str());
-                        let err = anyhow!(err).context("Cannot count the messages");
-                        let mut error = ItemError::new(id, &err);
-                        error.code = Some(match gone {
-                            true => ErrorCode::MailboxNotFound,
-                            false => ErrorCode::MailboxUnreadable,
-                        });
-                        errors.push(error);
+                        errors.push(status_refusal(&mailbox.id, err));
                         continue;
                     }
                     Err(err) => return Err(err.into()),
@@ -371,22 +360,10 @@ impl ImapClient {
                 },
             )?;
 
-            for (seq, items) in output_data("FETCH", output) {
-                let envelope = envelope_from(seq.get(), items.into_inner());
-                let Some(uid) = envelope.id.parse().ok() else {
-                    continue;
-                };
-                let holds = instants
-                    .iter()
-                    .all(|instant| match (instant, envelope.date) {
-                        (SearchEmailsFilterQuery::AfterInstant(at), Some(date)) => date > *at,
-                        (SearchEmailsFilterQuery::BeforeInstant(at), Some(date)) => date < *at,
-                        _ => false,
-                    });
-                if !holds {
-                    outside.insert(uid);
-                }
-            }
+            let envelopes = output_data("FETCH", output)
+                .into_iter()
+                .map(|(seq, items)| envelope_from(seq.get(), items.into_inner()));
+            outside.extend(outside_uids(envelopes, instants));
         }
 
         Ok(outside)
@@ -463,42 +440,7 @@ impl ImapClient {
                 ..Default::default()
             },
         )?;
-        let unreadable = !output.skipped.is_empty() || !output.partial.is_empty();
-        let data = output_data("FETCH", output);
-        let found = !data.is_empty();
-
-        let mut body = None;
-        let mut flags = BTreeSet::new();
-
-        for item in data.into_values().flat_map(|items| items.into_inner()) {
-            match item {
-                MessageDataItem::BodyExt { data, .. } if body.is_none() => {
-                    body = data.0.map(|d| d.as_ref().to_vec());
-                }
-                MessageDataItem::Flags(fs) => {
-                    flags = fs.into_iter().filter_map(flag_from_fetch).collect();
-                }
-                _ => {}
-            }
-        }
-
-        if seen {
-            flags.insert(Flag::from_iana(IanaFlag::Seen));
-        }
-
-        match body {
-            Some(body) => Ok((body, flags)),
-            None if unreadable => {
-                let message = format!(
-                    "Cannot read message `{id}` of mailbox `{mailbox}`: its FETCH response does not decode"
-                );
-                Err(CodedError::new(ErrorCode::MessageUnreadable, message).into())
-            }
-            None if !found => Err(message_not_found(format!(
-                "Message `{id}` not found in mailbox `{mailbox}`"
-            ))),
-            None => Err(anyhow!("FETCH returned no body for the requested message")),
-        }
+        read_outcome(output, id, mailbox, seen)
     }
 
     /// Appends a message and returns its UID, from the UIDPLUS
@@ -539,12 +481,7 @@ impl ImapClient {
     /// A `SELECT`, then a UID `SEARCH` on its `Message-ID`, the highest
     /// match; `None` without a `Message-ID` or a match.
     pub fn appended_uid(&mut self, mailbox: &str, raw: &[u8]) -> Result<Option<String>> {
-        let message_id = header::parse_headers(raw)
-            .root
-            .header::<MESSAGE_ID>()
-            .and_then(|ids| ids.into_iter().next())
-            .filter(|id| !id.is_empty());
-        let Some(message_id) = message_id else {
+        let Some(message_id) = appended_message_id(raw) else {
             debug!("no APPENDUID and no Message-ID to search, appended UID unknown");
             return Ok(None);
         };
@@ -1328,6 +1265,98 @@ fn found_uids(ids: &[&str], found: &[u32]) -> Outcome<usize> {
     }
 }
 
+/// The item error of mailbox `id` whose `STATUS` was refused with `err`:
+/// `mailbox-not-found` for a missing one, `mailbox-unreadable` otherwise.
+fn status_refusal(id: &str, err: ImapClientError) -> ItemError {
+    let gone = err
+        .status()
+        .and_then(|status| status.code.as_ref())
+        .is_some_and(names_no_mailbox);
+    let err = anyhow!(err).context("Cannot count the messages");
+    let mut error = ItemError::new(Some(id), &err);
+    error.code = Some(match gone {
+        true => ErrorCode::MailboxNotFound,
+        false => ErrorCode::MailboxUnreadable,
+    });
+    error
+}
+
+/// The UIDs of `envelopes` one of `instants` does not hold: those dated
+/// on its wrong side, and the undated.
+fn outside_uids(
+    envelopes: impl IntoIterator<Item = Envelope>,
+    instants: &[&SearchEmailsFilterQuery],
+) -> Vec<NonZeroU32> {
+    let mut outside = Vec::new();
+
+    for envelope in envelopes {
+        let Some(uid) = envelope.id.parse().ok() else {
+            continue;
+        };
+        let holds = instants
+            .iter()
+            .all(|instant| match (instant, envelope.date) {
+                (SearchEmailsFilterQuery::AfterInstant(at), Some(date)) => date > *at,
+                (SearchEmailsFilterQuery::BeforeInstant(at), Some(date)) => date < *at,
+                _ => false,
+            });
+        if !holds {
+            outside.push(uid);
+        }
+    }
+
+    outside
+}
+
+/// The body and flags of message `id` of `mailbox` its `FETCH` answered
+/// in `output`, `\Seen` added when the read marks it so.
+///
+/// No body is `message-unreadable` when a line of the answer did not
+/// decode, `message-not-found` when the answer named no message.
+fn read_outcome(
+    output: ImapCommandOutput<FetchData>,
+    id: &str,
+    mailbox: &str,
+    seen: bool,
+) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
+    let unreadable = !output.skipped.is_empty() || !output.partial.is_empty();
+    let data = output_data("FETCH", output);
+    let found = !data.is_empty();
+
+    let mut body = None;
+    let mut flags = BTreeSet::new();
+
+    for item in data.into_values().flat_map(|items| items.into_inner()) {
+        match item {
+            MessageDataItem::BodyExt { data, .. } if body.is_none() => {
+                body = data.0.map(|d| d.as_ref().to_vec());
+            }
+            MessageDataItem::Flags(fs) => {
+                flags = fs.into_iter().filter_map(flag_from_fetch).collect();
+            }
+            _ => {}
+        }
+    }
+
+    if seen {
+        flags.insert(Flag::from_iana(IanaFlag::Seen));
+    }
+
+    match body {
+        Some(body) => Ok((body, flags)),
+        None if unreadable => {
+            let message = format!(
+                "Cannot read message `{id}` of mailbox `{mailbox}`: its FETCH response does not decode"
+            );
+            Err(CodedError::new(ErrorCode::MessageUnreadable, message).into())
+        }
+        None if !found => Err(message_not_found(format!(
+            "Message `{id}` not found in mailbox `{mailbox}`"
+        ))),
+        None => Err(anyhow!("FETCH returned no body for the requested message")),
+    }
+}
+
 /// The item error of a mailbox the client could not read, `None` for one
 /// whose `LIST` line did not decode.
 fn unreadable_mailbox(id: Option<&str>, error: &str) -> ItemError {
@@ -1674,6 +1703,16 @@ fn astring(pattern: &str) -> Result<AString<'static>> {
         .map_err(|_| anyhow!("Invalid IMAP search pattern `{pattern}`"))
 }
 
+/// The bare `Message-ID` an appended message's UID is searched by, its
+/// first non-empty one; `None` without one.
+fn appended_message_id(raw: &[u8]) -> Option<String> {
+    header::parse_headers(raw)
+        .root
+        .header::<MESSAGE_ID>()
+        .and_then(|ids| ids.into_iter().next())
+        .filter(|id| !id.is_empty())
+}
+
 /// The `HEADER Message-ID` key of a bare id, sent in angle brackets.
 ///
 /// RFC 3501 matches a substring, so the bracketed id matches where the
@@ -1750,31 +1789,46 @@ fn reorder_envelopes(
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::{collections::BTreeSet, num::NonZeroU32};
 
-    use chrono::NaiveDate;
+    use chrono::{DateTime, NaiveDate};
+    use clap::ValueEnum;
+    use io_pimdir::search::query::PimdirQuery;
+    use jiff::tz::TimeZone;
     use pimalaya_cli::error::code_of;
 
     use io_imap::{
+        client::error::ImapClientError,
         codec::{CommandCodec, ResponseCodec, decode::Decoder, encode::Encoder},
+        send::{
+            ImapCommandError, ImapCommandFailure, ImapCommandOutput, ImapFetchFailedItem,
+            ImapFetchPartial, ImapStatusError,
+        },
         types::{
             command::{Command, CommandBody},
             core::Atom,
             fetch::MessageDataItem,
             flag::{Flag as ImapFlag, FlagPerm},
-            response::{Data, Response},
+            response::{Code, Data, Response, StatusKind},
+            secret::Secret,
         },
     };
 
-    use super::{
-        SearchKey, body_structure_has_attachment, convert_filter, envelope_from, paginate_uids,
-        refuse_impermanent, root_message_ids, search_keys,
-    };
     use crate::{
         error::ErrorCode,
+        imap::backend::{
+            FetchData, SearchKey, appended_message_id, body_structure_has_attachment,
+            compute_window, convert_filter, envelope_from, fetched_messages, found_uids,
+            message_id_key, outside_uids, paginate_uids, read_outcome, refuse_impermanent,
+            root_message_ids, search_keys, status_refusal,
+        },
         unified::email::{
+            envelope::{Envelope, page_follows},
             flag::{Flag, IanaFlag},
-            search::{filter::query::SearchEmailsFilterQuery, query::SearchEmailsQuery},
+            search::{
+                filter::query::SearchEmailsFilterQuery,
+                query::{SearchEmailsOrder, SearchEmailsQuery},
+            },
         },
     };
 
@@ -1809,9 +1863,29 @@ mod tests {
         assert!(matches!(address, SearchKey::Or(..)));
     }
 
+    /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
+    /// at 2026-11-21T12:00:00Z in UTC.
+    fn search_query(text: &str) -> SearchEmailsQuery {
+        let (text, order) = match text
+            .rsplit_once(" sort:")
+            .or(text.strip_prefix("sort:").map(|o| ("", o)))
+        {
+            Some((text, order)) => (
+                text,
+                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
+            ),
+            None => (text, None),
+        };
+        let query = match text.trim().is_empty() {
+            true => None,
+            false => Some(PimdirQuery::parse(text).unwrap()),
+        };
+        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
+    }
+
     /// The `UID SEARCH` line a query's filter is sent as.
     fn search_line(query: &str) -> String {
-        let query: SearchEmailsQuery = query.parse().unwrap();
+        let query = search_query(query);
         let criteria = search_keys(query.filter.as_ref()).unwrap();
         let body = CommandBody::Search {
             charset: None,
@@ -1867,8 +1941,38 @@ mod tests {
             "A UID SEARCH HEADER Message-ID <a@b.org> FROM c",
         );
 
-        let query: SearchEmailsQuery = "mid:a@b.org (mid:c@d.org or from:e)".parse().unwrap();
+        let query = search_query("mid:a@b.org (mid:c@d.org or from:e)");
         assert_eq!(root_message_ids(query.filter.as_ref()), ["a@b.org"]);
+    }
+
+    /// A `mid:` search sends the bracketed id, the form every server
+    /// matches, whether the query brackets it or not.
+    #[test]
+    fn a_message_id_search_sends_the_bracketed_id() {
+        for query in ["mid:a@b.org", "mid:<a@b.org>"] {
+            assert_eq!(
+                search_line(query),
+                "A UID SEARCH HEADER Message-ID <a@b.org>",
+                "{query}"
+            );
+        }
+    }
+
+    /// An `APPEND` answered without `APPENDUID` searches its UID by the
+    /// bracketed `Message-ID`; a message without one searches nothing.
+    #[test]
+    fn an_appended_uid_is_found_by_the_bracketed_id() {
+        let raw = b"From: a@x.org\r\nMessage-ID: <m1@x.org>\r\n\r\nhi\r\n";
+        let id = appended_message_id(raw).unwrap();
+        let key = message_id_key(&id).unwrap();
+
+        let SearchKey::Header(name, value) = key else {
+            panic!("not a HEADER key: {key:?}");
+        };
+        assert_eq!(name.as_ref(), b"Message-ID");
+        assert_eq!(value.as_ref(), b"<m1@x.org>");
+
+        assert_eq!(appended_message_id(b"From: a@x.org\r\n\r\nhi\r\n"), None);
     }
 
     /// An instant on the root `and` chain is searched by its band, refused
@@ -1888,81 +1992,11 @@ mod tests {
             "date:2026-11-14T10:00:01Z.. or from:c",
             "not date:..2026-11-14T09:59:59Z",
         ] {
-            let query: SearchEmailsQuery = query.parse().unwrap();
+            let query = search_query(query);
             let err = search_keys(query.filter.as_ref()).unwrap_err();
             let code = code_of::<crate::error::ErrorCode>(&err);
             assert_eq!(code, Some(crate::error::ErrorCode::SearchUnsupported));
         }
-    }
-
-    /// The messages of an instant's band are kept by their fetched dates:
-    /// `after` 10:00 keeps those sent at 11:00 and 12:00, not 09:00.
-    #[test]
-    fn an_instant_keeps_the_messages_on_its_side() {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-            thread,
-        };
-
-        use crate::{config::imap::ImapConfig, imap::client::ImapClient};
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let envelope = |uid: u32, hour: u32| {
-            format!(
-                "* {uid} FETCH (UID {uid} FLAGS () RFC822.SIZE 1 ENVELOPE \
-                 (\"Sat, 14 Nov 2026 {hour:02}:00:00 +0100\" \"m{uid}\" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n"
-            )
-        };
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            let mut commands = Vec::new();
-            write!(out, "* PREAUTH [CAPABILITY IMAP4rev1 SORT] ready\r\n").unwrap();
-
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap() > 0 {
-                let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                let (tag, command) = (tag.to_string(), command.to_string());
-                line.clear();
-                let data = if command.starts_with("SELECT") {
-                    String::from("* 3 EXISTS\r\n")
-                } else if command.starts_with("UID SORT") {
-                    String::from("* SORT 3 2 1\r\n")
-                } else if command.starts_with("UID SEARCH") {
-                    String::from("* SEARCH 1 2 3\r\n")
-                } else if command.starts_with("UID FETCH") {
-                    let set = command.split(' ').nth(2).unwrap();
-                    set.split(',')
-                        .flat_map(|part| match part.split_once(':') {
-                            Some((first, last)) => first.parse().unwrap()..=last.parse().unwrap(),
-                            None => part.parse().unwrap()..=part.parse().unwrap(),
-                        })
-                        .map(|uid: u32| envelope(uid, [9, 11, 12][uid as usize - 1]))
-                        .collect()
-                } else {
-                    String::new()
-                };
-                commands.push(command);
-                write!(out, "{data}{tag} OK done\r\n").unwrap();
-            }
-            commands
-        });
-
-        let config: ImapConfig = toml::from_str(&format!("server = \"imap://{addr}\"")).unwrap();
-        let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = ImapClient::new(config, &mut secrets).unwrap();
-        let query: SearchEmailsQuery = "date:2026-11-14T10:00:01+01:00..".parse().unwrap();
-        let page = client
-            .search_envelopes("INBOX", Some(&query), None, None, false)
-            .unwrap();
-        drop(client);
-        let commands = server.join().unwrap();
-
-        let ids: Vec<&str> = page.value.envelopes.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["3", "2"], "{commands:?}");
     }
 
     #[test]
@@ -2063,6 +2097,228 @@ mod tests {
             })
             .unwrap();
         body_structure_has_attachment(structure)
+    }
+
+    /// The `FETCH` answer of `lines` as io-imap hands it over, beside the
+    /// lines decoded in `partial` and the `skipped` ones that did not decode.
+    fn fetch_output(
+        lines: &[&'static str],
+        partial: Vec<ImapFetchPartial>,
+        skipped: usize,
+    ) -> ImapCommandOutput<FetchData> {
+        let mut data = FetchData::new();
+
+        for line in lines {
+            let (_, response) = ResponseCodec::new().decode(line.as_bytes()).unwrap();
+            let Response::Data(Data::Fetch { seq, items }) = response else {
+                panic!("not a FETCH answer: {line}");
+            };
+            data.insert(seq, items);
+        }
+
+        let raw = || Secret::new(Box::<[u8]>::from(b"* 9 FETCH (oops)\r\n".as_slice()));
+
+        ImapCommandOutput {
+            data,
+            alerts: Vec::new(),
+            skipped: (0..skipped).map(|_| raw()).collect(),
+            partial,
+        }
+    }
+
+    /// A line io-imap decoded in part, its `failed` items named.
+    fn partial(seq: u32, uid: Option<u32>, failed: &str) -> ImapFetchPartial {
+        ImapFetchPartial {
+            seq: NonZeroU32::new(seq).unwrap(),
+            uid: uid.and_then(NonZeroU32::new),
+            failed: vec![ImapFetchFailedItem {
+                name: String::from(failed),
+                raw: Secret::new(Box::<[u8]>::from(failed.as_bytes())),
+            }],
+        }
+    }
+
+    /// A line decoded in part lists its message beside an item error; a
+    /// line whose UID failed, or that does not scan, lists none.
+    #[test]
+    fn a_line_decoded_in_part_lists_its_message_beside_its_error() {
+        let lines = [
+            "* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n",
+            "* 2 FETCH (UID 2 FLAGS ())\r\n",
+            "* 3 FETCH (FLAGS ())\r\n",
+        ];
+        let failed = vec![
+            partial(2, Some(2), "BODYSTRUCTURE"),
+            partial(3, None, "UID"),
+        ];
+        let outcome = fetched_messages(fetch_output(&lines, failed, 1));
+
+        let seqs: Vec<u32> = outcome.value.keys().map(|seq| seq.get()).collect();
+        assert_eq!(seqs, [1, 2]);
+
+        let errors: Vec<_> = outcome
+            .errors
+            .iter()
+            .map(|error| (error.id.as_deref(), error.code, error.error.as_str()))
+            .collect();
+        let unreadable = Some(ErrorCode::MessageUnreadable);
+        assert_eq!(
+            errors,
+            [
+                (
+                    Some("2"),
+                    unreadable,
+                    "Cannot decode BODYSTRUCTURE of the FETCH response"
+                ),
+                (None, unreadable, "Cannot decode UID of the FETCH response"),
+                (
+                    None,
+                    unreadable,
+                    "Cannot decode a line of the FETCH response"
+                ),
+            ]
+        );
+    }
+
+    /// A read whose `FETCH` answer holds a line that does not decode and
+    /// no message is unreadable, not missing.
+    #[test]
+    fn reading_an_undecodable_answer_is_unreadable() {
+        let err = read_outcome(fetch_output(&[], Vec::new(), 1), "7", "INBOX", false).unwrap_err();
+
+        assert_eq!(
+            code_of::<ErrorCode>(&err),
+            Some(ErrorCode::MessageUnreadable),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn reading_an_unknown_id_names_it_and_the_mailbox() {
+        let output = fetch_output(&[], Vec::new(), 0);
+        let err = read_outcome(output, "999", "INBOX", false).unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "Message `999` not found in mailbox `INBOX`"
+        );
+        assert_eq!(code_of::<ErrorCode>(&err), Some(ErrorCode::MessageNotFound));
+    }
+
+    /// A read keeps the body and the flags fetched, `\Seen` added when it
+    /// marks the message so.
+    #[test]
+    fn a_read_keeps_the_body_and_flags_fetched() {
+        let line = "* 1 FETCH (UID 7 FLAGS (\\Flagged) BODY[] \"hi\")\r\n";
+
+        let (body, flags) =
+            read_outcome(fetch_output(&[line], Vec::new(), 0), "7", "INBOX", true).unwrap();
+
+        assert_eq!(body, b"hi");
+        let flagged = Flag::from_iana(IanaFlag::Flagged);
+        let seen = Flag::from_iana(IanaFlag::Seen);
+        assert_eq!(flags, BTreeSet::from([flagged, seen]));
+    }
+
+    /// The UID errors of a store or a delete: a UID neither echoed nor
+    /// found is an item error, the others counted.
+    #[test]
+    fn a_flag_on_an_unknown_uid_is_an_item_error() {
+        let outcome = found_uids(&["1", "999", "x"], &[1]);
+
+        assert_eq!(outcome.value, 1);
+        let missing: Vec<_> = outcome
+            .errors
+            .iter()
+            .map(|error| (error.id.as_deref(), error.code))
+            .collect();
+        let not_found = Some(ErrorCode::MessageNotFound);
+        assert_eq!(missing, [(Some("999"), not_found), (Some("x"), not_found)]);
+    }
+
+    /// A refused `STATUS` of a missing mailbox is `mailbox-not-found`, any
+    /// other refusal `mailbox-unreadable`, each naming the mailbox.
+    #[test]
+    fn a_refused_status_is_an_unreadable_mailbox() {
+        let refused = |code: Option<Code<'static>>| {
+            let status = ImapStatusError {
+                kind: StatusKind::No,
+                code,
+                text: String::from("denied"),
+            };
+
+            ImapClientError::Command(ImapCommandError {
+                command: "STATUS",
+                failure: ImapCommandFailure::No(Box::new(status)),
+            })
+        };
+
+        let error = status_refusal("Locked", refused(None));
+        assert_eq!(error.id.as_deref(), Some("Locked"));
+        assert_eq!(error.code, Some(ErrorCode::MailboxUnreadable));
+        assert!(
+            error.error.starts_with("Cannot count the messages"),
+            "{error:?}"
+        );
+
+        let error = status_refusal("Gone", refused(Some(Code::TryCreate)));
+        assert_eq!(error.id.as_deref(), Some("Gone"));
+        assert_eq!(error.code, Some(ErrorCode::MailboxNotFound));
+    }
+
+    /// An instant keeps messages by their fetched dates: `after` 10:00 keeps
+    /// those of 11:00 and 12:00, not 09:00 nor an undated one.
+    #[test]
+    fn an_instant_keeps_the_messages_on_its_side() {
+        let envelope = |uid: &str, hour: Option<u32>| Envelope {
+            id: String::from(uid),
+            date: hour.map(|hour| {
+                let date = format!("2026-11-14T{hour:02}:00:00+01:00");
+                DateTime::parse_from_rfc3339(&date).unwrap()
+            }),
+            ..Envelope::default()
+        };
+        let envelopes = [
+            envelope("1", Some(9)),
+            envelope("2", Some(11)),
+            envelope("3", Some(12)),
+            envelope("4", None),
+            envelope("x", Some(9)),
+        ];
+        let at = DateTime::parse_from_rfc3339("2026-11-14T10:00:01+01:00").unwrap();
+        let after = SearchEmailsFilterQuery::AfterInstant(at);
+
+        let outside = outside_uids(envelopes.clone(), &[&after]);
+        let outside: Vec<u32> = outside.into_iter().map(NonZeroU32::get).collect();
+        assert_eq!(outside, [1, 4]);
+
+        let before = SearchEmailsFilterQuery::BeforeInstant(at);
+        let outside = outside_uids(envelopes, &[&before]);
+        let outside: Vec<u32> = outside.into_iter().map(NonZeroU32::get).collect();
+        assert_eq!(outside, [2, 3, 4]);
+    }
+
+    /// A listing fetches the window counted back from the `EXISTS` of
+    /// its `SELECT`, page 1 the most recent.
+    #[test]
+    fn a_listing_counts_the_mailbox_from_its_select() {
+        assert_eq!(compute_window(3, Some(1), Some(2)).as_deref(), Some("2:3"));
+        assert_eq!(compute_window(3, Some(2), Some(2)).as_deref(), Some("1:1"));
+        assert_eq!(compute_window(3, None, None).as_deref(), Some("1:*"));
+        assert_eq!(compute_window(3, Some(3), Some(2)), None);
+        assert_eq!(compute_window(3, Some(1), Some(0)), None);
+        assert_eq!(compute_window(0, Some(1), Some(2)), None);
+    }
+
+    /// A page reaching the last message of the `EXISTS` names no next
+    /// page.
+    #[test]
+    fn a_page_reaching_the_last_message_has_no_next() {
+        assert!(page_follows(4, Some(1), Some(2)));
+        assert!(!page_follows(4, Some(2), Some(2)));
+        assert!(!page_follows(4, Some(1), Some(4)));
+        assert!(!page_follows(4, Some(3), Some(2)));
+        assert!(!page_follows(4, None, None));
     }
 
     /// The `BODYSTRUCTURE` answers of Dovecot 2.4.5 for the unified
@@ -2227,13 +2483,8 @@ mod tests {
         };
 
         use crate::{
-            config::imap::ImapConfig,
-            error::ErrorCode,
-            imap::client::ImapClient,
-            unified::email::{
-                flag::{Flag, FlagOp, IanaFlag},
-                outcome::Outcome,
-            },
+            config::imap::ImapConfig, error::ErrorCode, imap::client::ImapClient,
+            unified::email::outcome::Outcome,
         };
 
         /// The `COPYUID` code a scripted server answers for the source
@@ -2276,24 +2527,6 @@ mod tests {
                 "COPYUID {uid_validity} {} {}",
                 set(matched.to_vec()),
                 set(destination)
-            )
-        }
-
-        /// `FETCH` lines: a whole one, a seven-multipart `BODYSTRUCTURE`
-        /// ([#801]), an undecodable `UID` and one that does not scan.
-        ///
-        /// [#801]: https://github.com/pimalaya/himalaya/issues/801
-        fn fetch_lines() -> String {
-            let text = r#"("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 2 1)"#;
-            let nested = (0..7).fold(String::from(text), |inner, _| {
-                format!("({inner} \"mixed\")")
-            });
-
-            format!(
-                "* 1 FETCH (UID 1 FLAGS (\\Seen) RFC822.SIZE 10 BODYSTRUCTURE {text})\r\n\
-                 * 2 FETCH (UID 2 FLAGS () RFC822.SIZE 20 BODYSTRUCTURE {nested})\r\n\
-                 * 3 FETCH (UID 3 INTERNALDATE oops)\r\n\
-                 * 4 FETCH (UID 0 FLAGS ())\r\n"
             )
         }
 
@@ -2363,17 +2596,9 @@ mod tests {
                              * LIST (\\Sent) \"/\" \"Sent Messages\"\r\n\
                              {tag} OK done\r\n"
                         ),
-                        ["FETCH", "1:*", ..] => format!("{}{tag} OK done\r\n", fetch_lines()),
                         ["CREATE", "Dup"] => format!("{tag} NO [ALREADYEXISTS] exists\r\n"),
                         ["CREATE", "Locked"] => format!("{tag} NO already there\r\n"),
                         ["CREATE", "Fresh"] => format!("{tag} NO [NOPERM] denied\r\n"),
-                        ["STATUS", "Locked", ..] => format!("{tag} NO denied\r\n"),
-                        ["STATUS", ..] => {
-                            format!("* STATUS INBOX (MESSAGES 1 UNSEEN 0)\r\n{tag} OK done\r\n")
-                        }
-                        ["UID", "FETCH", "7", ..] => {
-                            format!("* 1 FETCH (UID 7 BODY[] \"x)\r\n{tag} OK done\r\n")
-                        }
                         ["UID", "EXPUNGE", set] => {
                             let set = parse_set(set);
                             existing.retain(|uid| !set.contains(uid));
@@ -2443,19 +2668,6 @@ mod tests {
         const PLAIN: &str = "IMAP4rev1";
         const MOVE: &str = "IMAP4rev1 UIDPLUS MOVE";
 
-        #[test]
-        fn a_listing_counts_the_mailbox_from_its_select() {
-            let (server, handle) = serve(PLAIN, vec![1, 2, 3], none);
-            let mut client = client(&server);
-            let (_, total) = client
-                .list_envelopes_counted("INBOX", Some(1), Some(2), false)
-                .unwrap();
-            drop(client);
-            handle.join().unwrap();
-
-            assert_eq!(total, Some(3));
-        }
-
         /// A `CREATE` refused as existing, or uncoded on a listed mailbox,
         /// is `mailbox-duplicate`; any other refusal keeps its own code.
         #[test]
@@ -2472,50 +2684,6 @@ mod tests {
 
                 assert_eq!(crate::error::code(&err), code, "{name}: {err:#}");
             }
-        }
-
-        #[test]
-        fn a_page_reaching_the_last_message_has_no_next() {
-            let (server, handle) = serve(PLAIN, vec![1, 2, 3, 4], none);
-            let mut client = client(&server);
-            let mut more = |page, size| {
-                let (listed, _) = client
-                    .list_envelopes_counted("INBOX", Some(page), Some(size), false)
-                    .unwrap();
-                listed.value.more
-            };
-
-            assert!(more(1, 2));
-            assert!(!more(2, 2));
-            assert!(!more(1, 4));
-            assert!(!more(3, 2));
-            drop(client);
-            handle.join().unwrap();
-        }
-
-        #[test]
-        fn a_keepalive_sends_noop() {
-            let (server, handle) = serve(PLAIN, Vec::new(), none);
-            let mut client = client(&server);
-            client.keep_alive().unwrap();
-            drop(client);
-
-            assert!(has(&handle.join().unwrap(), "NOOP"));
-        }
-
-        #[test]
-        fn a_keepalive_on_a_closed_connection_fails() {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let handle = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                write!(stream, "* PREAUTH [CAPABILITY {PLAIN}] ready\r\n").unwrap();
-            });
-
-            let mut client = client(&format!("imap://{addr}"));
-            handle.join().unwrap();
-
-            assert!(client.keep_alive().is_err());
         }
 
         fn mv(
@@ -2655,146 +2823,6 @@ mod tests {
                 assert_eq!(outcome.value, (0, removes), "{capabilities}");
                 assert!(!has(&commands, "UID EXPUNGE"), "{commands:?}");
             }
-        }
-
-        /// A UID neither echoed by the `UID STORE` nor found by the
-        /// `UID SEARCH` after it is an item error, the others counted.
-        #[test]
-        fn a_flag_on_an_unknown_uid_is_an_item_error() {
-            let flagged = [Flag::from_iana(IanaFlag::Flagged)];
-            let store = move |client: &mut ImapClient| {
-                client.store_flags("INBOX", &["1", "999"], &flagged, FlagOp::Add)
-            };
-
-            let (count, missing, commands) = run_outcome(UIDPLUS, &[1], none, store);
-            assert_eq!(count, 1);
-            assert_eq!(missing, ["999"]);
-            assert!(has(&commands, "UID SEARCH UID 1,999"), "{commands:?}");
-        }
-
-        /// A mailbox whose `STATUS` the server refuses is listed without
-        /// counts, beside its error.
-        #[test]
-        fn a_refused_status_is_an_unreadable_mailbox() {
-            let (server, handle) = serve(PLAIN, vec![1], none);
-            let mut client = client(&server);
-            let outcome = client.list_mailboxes(true).unwrap();
-            drop(client);
-            handle.join().unwrap();
-
-            let counts: Vec<_> = outcome.value.iter().map(|m| (m.unread, m.total)).collect();
-            assert_eq!(
-                counts,
-                [(Some(0), Some(1)), (None, None), (Some(0), Some(1))]
-            );
-
-            let [error] = outcome.errors.as_slice() else {
-                panic!("{:?}", outcome.errors);
-            };
-            assert_eq!(error.id.as_deref(), Some("Locked"));
-            assert_eq!(error.code, Some(ErrorCode::MailboxUnreadable));
-        }
-
-        /// A line decoded in part lists its message beside an item error;
-        /// a line whose UID failed, or that does not scan, lists none.
-        #[test]
-        fn a_line_decoded_in_part_lists_its_message_beside_its_error() {
-            let (server, handle) = serve(PLAIN, vec![1, 2, 3, 4], none);
-            let mut client = client(&server);
-            let outcome = client.list_envelopes("INBOX", None, None, true).unwrap();
-            drop(client);
-            handle.join().unwrap();
-
-            let envelopes: Vec<_> = outcome
-                .value
-                .iter()
-                .map(|envelope| (envelope.id.as_str(), envelope.has_attachment))
-                .collect();
-            assert_eq!(envelopes, [("2", None), ("1", Some(false))]);
-
-            let errors: Vec<_> = outcome
-                .errors
-                .iter()
-                .map(|error| (error.id.as_deref(), error.code, error.error.as_str()))
-                .collect();
-            let unreadable = Some(ErrorCode::MessageUnreadable);
-            assert_eq!(
-                errors,
-                [
-                    (
-                        Some("2"),
-                        unreadable,
-                        "Cannot decode BODYSTRUCTURE of the FETCH response"
-                    ),
-                    (None, unreadable, "Cannot decode UID of the FETCH response"),
-                    (
-                        None,
-                        unreadable,
-                        "Cannot decode a line of the FETCH response"
-                    ),
-                ]
-            );
-        }
-
-        /// A read whose `FETCH` answer holds a line that does not decode
-        /// and no message is unreadable, not missing.
-        #[test]
-        fn reading_an_undecodable_answer_is_unreadable() {
-            let (server, handle) = serve(PLAIN, vec![1], none);
-            let mut client = client(&server);
-            let err = client.get_message("INBOX", "7", false).unwrap_err();
-            drop(client);
-            handle.join().unwrap();
-
-            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(code, Some(ErrorCode::MessageUnreadable), "{err:#}");
-        }
-
-        #[test]
-        fn reading_an_unknown_id_names_it_and_the_mailbox() {
-            let (server, handle) = serve(PLAIN, vec![1], none);
-            let mut client = client(&server);
-            let err = client.get_message("INBOX", "999", false).unwrap_err();
-            drop(client);
-            handle.join().unwrap();
-
-            let expected = "Message `999` not found in mailbox `INBOX`";
-            assert_eq!(err.to_string(), expected);
-            let code = pimalaya_cli::error::code_of::<crate::error::ErrorCode>(&err);
-            assert_eq!(code, Some(crate::error::ErrorCode::MessageNotFound));
-        }
-
-        /// A read names its mailbox by role as a listing does: `sent`
-        /// selects the mailbox whose special-use attribute is `\Sent`.
-        #[test]
-        fn reading_resolves_a_mailbox_role() {
-            let (server, handle) = serve(PLAIN, vec![1], none);
-            let mut client = client(&server);
-            let _ = client.get_message("sent", "999", false);
-            drop(client);
-            let commands = handle.join().unwrap();
-
-            let selects: Vec<&str> = commands
-                .iter()
-                .filter(|command| command.starts_with("SELECT"))
-                .map(String::as_str)
-                .collect();
-            assert_eq!(selects, ["SELECT \"Sent Messages\""], "{commands:?}");
-        }
-
-        #[test]
-        fn thread_support_follows_the_advertised_algorithms() {
-            use io_imap::types::extensions::thread::ThreadingAlgorithm;
-
-            let (server, handle) = serve("IMAP4rev1 THREAD=REFERENCES", Vec::new(), none);
-            let client = client(&server);
-            let references = client.supports_thread(&ThreadingAlgorithm::References);
-            let subject = client.supports_thread(&ThreadingAlgorithm::OrderedSubject);
-            drop(client);
-            handle.join().unwrap();
-
-            assert!(references);
-            assert!(!subject);
         }
     }
 

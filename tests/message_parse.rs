@@ -14,6 +14,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+use serde_json::json;
 use tempfile::TempDir;
 
 /// A message with a nested alternative, a Latin-1 body, a base64
@@ -166,7 +167,7 @@ fn a_part_comes_out_as_its_decoded_bytes() {
     let part = json(himalaya.run(&["--json", "message", "parse", "--part", "7", path]));
     assert_eq!(
         part,
-        serde_json::json!({
+        json!({
             "id": "7",
             "mime": "application/octet-stream",
             "filename": "r\u{e9}sum\u{e9}.bin",
@@ -317,7 +318,7 @@ fn the_view_and_parts_are_those_of_message_read() {
         let read_json = ok(himalaya.run(&["-c", config, "--json", "message", "read", id]));
         let mut read_view: serde_json::Value = serde_json::from_slice(&read_json).unwrap();
         let read_view = read_view.as_object_mut().unwrap();
-        assert_eq!(read_view.remove("id"), Some(serde_json::json!(id)));
+        assert_eq!(read_view.remove("id"), Some(json!(id)));
         assert_eq!(read_view.remove("etag"), Some(serde_json::Value::Null));
         for key in [
             "messageId",

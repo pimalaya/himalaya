@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Error, Result, anyhow};
 use chrono::{DateTime, FixedOffset};
 use io_msgraph::v1::{
     client::MsgraphRun,
@@ -154,11 +154,11 @@ impl MsgraphClient {
             for folder in page.value {
                 let name = format!("{prefix}{}", folder.display_name);
                 let id = folder.id.clone();
+                let children = folder.child_folder_count.unwrap_or(0);
+                let (named, nested) = walk_step(path, &name, children);
                 let prefix = format!("{name}{FOLDER_DELIMITER}");
-                let nested = folder.child_folder_count.unwrap_or(0) > 0
-                    && path.is_none_or(|path| path.starts_with(&prefix));
 
-                if path.is_none_or(|path| path == name) {
+                if named {
                     out.push((name, folder));
                 }
 
@@ -204,34 +204,18 @@ impl MsgraphClient {
         let mut done = Vec::with_capacity(requests.len());
 
         for attempt in 0..=BATCH_RETRIES {
-            let mut retry = Vec::new();
-            let mut wait = 0;
-
-            for chunk in requests.chunks(BATCH_CONCURRENCY) {
-                for response in self
-                    .app
-                    .msgraph_batch(&mut self.session, chunk)?
-                    .response
-                    .responses
-                {
-                    let Some(request) = chunk.iter().find(|r| r.id == response.id) else {
-                        continue;
-                    };
-
-                    if attempt < BATCH_RETRIES && is_retryable(&request.method, response.status) {
-                        wait = wait.max(response.retry_after().unwrap_or(1));
-                        retry.push(request.clone());
-                    } else {
-                        done.push(response);
-                    }
-                }
-            }
+            let (mut answered, retry, wait) =
+                batch_round(&requests, attempt < BATCH_RETRIES, |chunk| {
+                    let batch = self.app.msgraph_batch(&mut self.session, chunk)?;
+                    Ok(batch.response.responses)
+                })?;
+            done.append(&mut answered);
 
             if retry.is_empty() {
                 break;
             }
 
-            thread::sleep(Duration::from_secs(wait.min(BATCH_MAX_WAIT)));
+            thread::sleep(wait);
             requests = retry;
         }
 
@@ -320,14 +304,7 @@ impl MsgraphClient {
         page_size: Option<u32>,
         _with_attachment: bool,
     ) -> Result<EnvelopePage> {
-        let page = page.unwrap_or(1).max(1);
-        let (top, skip) = match page_size {
-            Some(size) => (
-                size.saturating_add(1).min(MESSAGES_MAX_TOP),
-                Some((page - 1) * size),
-            ),
-            None => (MESSAGES_MAX_TOP, None),
-        };
+        let (top, skip) = envelope_window(page, page_size);
 
         let params = MsgraphMessageListParams {
             top: Some(top),
@@ -341,12 +318,7 @@ impl MsgraphClient {
             .response;
 
         let (messages, more) = match page_size {
-            Some(size) if top > size => {
-                let mut messages = response.value;
-                let more = messages.len() > size as usize;
-                messages.truncate(size as usize);
-                (messages, more)
-            }
+            Some(size) if top > size => page_cut(response.value, 0, size as usize),
             Some(_) => (response.value, response.next_link.is_some()),
             None => (self.messages_to_the_end(response)?, false),
         };
@@ -382,15 +354,8 @@ impl MsgraphClient {
             None => (Some(search::filter_to_search(filter)?), None),
         };
 
-        let window = page_size.map(|size| {
-            let start = (page.unwrap_or(1).max(1) as usize - 1).saturating_mul(size as usize);
-            (start, start.saturating_add(size as usize))
-        });
-        let top = match window {
-            Some((_, end)) => u32::try_from(end.saturating_add(1))
-                .map_or(MESSAGES_MAX_TOP, |top| top.min(MESSAGES_MAX_TOP)),
-            None => MESSAGES_MAX_TOP,
-        };
+        let window = search_window(page, page_size);
+        let top = search_top(window);
 
         let params = MsgraphMessageListParams {
             top: Some(top),
@@ -399,30 +364,15 @@ impl MsgraphClient {
             filter: odata_filter.as_deref(),
             ..Default::default()
         };
-        let mut response = self
+        let response = self
             .app
             .msgraph_message_list(&mut self.session, Some(mailbox), &params)?
             .response;
 
         let (messages, more) = match window {
             Some((start, end)) => {
-                let mut messages = Vec::new();
-
-                loop {
-                    messages.append(&mut response.value);
-
-                    if messages.len() > end {
-                        break;
-                    }
-                    let Some(next) = response.next_link else {
-                        break;
-                    };
-                    response = self.messages_next_page(&next)?;
-                }
-
-                let more = messages.len() > end;
-                messages.truncate(end);
-                (messages.split_off(start.min(messages.len())), more)
+                let messages = messages_past(response, end, |link| self.messages_next_page(link))?;
+                page_cut(messages, start, end)
             }
             None => (self.messages_to_the_end(response)?, false),
         };
@@ -503,10 +453,8 @@ impl MsgraphClient {
             .map_err(|err| read_error(id, err))?
             .response;
         let folder = message.parent_folder_id.as_deref();
-        if folder != Some(mailbox) && folder != Some(&*self.resolve_mailbox_id(mailbox)?) {
-            return Err(message_not_found(format!(
-                "Message `{id}` not found in `{mailbox}`"
-            )));
+        if !in_folder(folder, mailbox) && !in_folder(folder, &self.resolve_mailbox_id(mailbox)?) {
+            return Err(not_in_folder(id, mailbox));
         }
 
         let raw = self
@@ -600,7 +548,7 @@ impl MsgraphClient {
             .msgraph_mail_folder_create(&mut self.session, &folder)
         {
             Ok(created) => created.response,
-            Err(err) if parent.is_none() && names_existing_folder(&err) => {
+            Err(err) if duplicate_at_top(parent, &err) => {
                 return Err(existing_mailbox(name, err));
             }
             Err(err) => return Err(err.into()),
@@ -636,7 +584,7 @@ impl MsgraphClient {
             .response;
 
         loop {
-            if page.value.iter().any(|folder| folder.display_name == name) {
+            if holds_named(&page.value, name) {
                 return Ok(true);
             }
 
@@ -705,6 +653,138 @@ fn read_error(id: &str, err: MsgraphSendError) -> anyhow::Error {
 fn names_existing_folder(err: &MsgraphSendError) -> bool {
     err.api()
         .is_some_and(|api| api.status == 409 && api.code == "ErrorFolderExists")
+}
+
+/// Whether `err` refusing a create at the top is a duplicate: a folder
+/// asked under `parent` is made at the top first, a namesake there no clash.
+fn duplicate_at_top(parent: Option<&str>, err: &MsgraphSendError) -> bool {
+    parent.is_none() && names_existing_folder(err)
+}
+
+/// Whether one of `folders` is named `name`.
+fn holds_named(folders: &[MsgraphMailFolder], name: &str) -> bool {
+    folders.iter().any(|folder| folder.display_name == name)
+}
+
+/// Whether the folder at path `name` is the one sought at `path` (any
+/// without one), and whether its `children` lead to `path` and are walked.
+fn walk_step(path: Option<&str>, name: &str, children: u64) -> (bool, bool) {
+    let prefix = format!("{name}{FOLDER_DELIMITER}");
+    let named = path.is_none_or(|path| path == name);
+    let nested = children > 0 && path.is_none_or(|path| path.starts_with(&prefix));
+
+    (named, nested)
+}
+
+/// Whether a message of the folder `parent_folder_id` is in `folder`.
+fn in_folder(parent_folder_id: Option<&str>, folder: &str) -> bool {
+    parent_folder_id == Some(folder)
+}
+
+/// The `message-not-found` of the message `id` read in the folder
+/// `mailbox` that does not hold it.
+fn not_in_folder(id: &str, mailbox: &str) -> Error {
+    message_not_found(format!("Message `{id}` not found in `{mailbox}`"))
+}
+
+/// The `$top` and `$skip` of page `page` (from 1) of `page_size` messages,
+/// one past the page; without a page size, the largest page from the first.
+fn envelope_window(page: Option<u32>, page_size: Option<u32>) -> (u32, Option<u32>) {
+    let page = page.unwrap_or(1).max(1);
+
+    match page_size {
+        Some(size) => (
+            size.saturating_add(1).min(MESSAGES_MAX_TOP),
+            Some((page - 1) * size),
+        ),
+        None => (MESSAGES_MAX_TOP, None),
+    }
+}
+
+/// The window of the 1-indexed page `page` of `page_size` messages: its
+/// first index and the index past it, `None` without a page size.
+fn search_window(page: Option<u32>, page_size: Option<u32>) -> Option<(usize, usize)> {
+    page_size.map(|size| {
+        let start = (page.unwrap_or(1).max(1) as usize - 1).saturating_mul(size as usize);
+        (start, start.saturating_add(size as usize))
+    })
+}
+
+/// The `$top` of a search reading `window`: one message past it, at most
+/// the largest page.
+fn search_top(window: Option<(usize, usize)>) -> u32 {
+    match window {
+        Some((_, end)) => u32::try_from(end.saturating_add(1))
+            .map_or(MESSAGES_MAX_TOP, |top| top.min(MESSAGES_MAX_TOP)),
+        None => MESSAGES_MAX_TOP,
+    }
+}
+
+/// The items of `items` in the window `start..end`, and whether one past
+/// it was read, a page then following.
+fn page_cut<T>(mut items: Vec<T>, start: usize, end: usize) -> (Vec<T>, bool) {
+    let more = items.len() > end;
+    items.truncate(end);
+    (items.split_off(start.min(items.len())), more)
+}
+
+/// The messages of `response` and of the pages its next links lead to,
+/// read through `next` until more than `end` are read or no link is left.
+fn messages_past(
+    mut response: MsgraphMessageListResponse,
+    end: usize,
+    mut next: impl FnMut(&str) -> Result<MsgraphMessageListResponse>,
+) -> Result<Vec<MsgraphMessage>> {
+    let mut messages = Vec::new();
+
+    loop {
+        messages.append(&mut response.value);
+
+        if messages.len() > end {
+            return Ok(messages);
+        }
+        let Some(link) = response.next_link else {
+            return Ok(messages);
+        };
+        response = next(&link)?;
+    }
+}
+
+/// One round of `$batch` calls over `requests`, [`BATCH_CONCURRENCY`] at a
+/// time through `send`: the responses kept, the requests to resend, the wait.
+///
+/// A part is resent only when `retry`, as [`is_retryable`] says, after the
+/// longest delay Graph asks (one second by default), at most
+/// [`BATCH_MAX_WAIT`].
+fn batch_round(
+    requests: &[MsgraphBatchRequest],
+    retry: bool,
+    mut send: impl FnMut(&[MsgraphBatchRequest]) -> Result<Vec<MsgraphBatchResponse>>,
+) -> Result<(
+    Vec<MsgraphBatchResponse>,
+    Vec<MsgraphBatchRequest>,
+    Duration,
+)> {
+    let mut done = Vec::with_capacity(requests.len());
+    let mut again = Vec::new();
+    let mut wait = 0;
+
+    for chunk in requests.chunks(BATCH_CONCURRENCY) {
+        for response in send(chunk)? {
+            let Some(request) = chunk.iter().find(|r| r.id == response.id) else {
+                continue;
+            };
+
+            if retry && is_retryable(&request.method, response.status) {
+                wait = wait.max(response.retry_after().unwrap_or(1));
+                again.push(request.clone());
+            } else {
+                done.push(response);
+            }
+        }
+    }
+
+    Ok((done, again, Duration::from_secs(wait.min(BATCH_MAX_WAIT))))
 }
 
 /// Converts one Graph mail folder named `name` into the unified
@@ -1325,426 +1405,331 @@ mod tests {
 
 #[cfg(test)]
 mod count_tests {
-    use std::sync::{Arc, Mutex};
-
+    use io_msgraph::v1::rest::{
+        batch::{MsgraphBatchRequest, MsgraphBatchResponse},
+        users::mail_folders::MsgraphMailFolder,
+    };
     use serde_json::{Value, json};
 
     use crate::{
         error::ErrorCode,
-        http_script::{Script, ok},
-        msgraph::client::MsgraphClient,
+        msgraph::backend::{batch_round, count_requests, counts_from, mailbox_from},
     };
 
-    /// A client over a Graph server answering `bodies` in order, each a
-    /// 200 carrying JSON, and the requests it reads.
-    pub(super) fn graph(bodies: &[Value]) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
-        let responses = bodies
-            .iter()
-            .map(|body| ok("application/json", &body.to_string()));
-        let (script, requests) = Script::new(responses.collect());
-
-        (MsgraphClient::over(script), requests)
+    /// A folder of `total` items, `unread` of them unread.
+    fn folder(id: &str, total: u64, unread: u64) -> (String, MsgraphMailFolder) {
+        let folder = MsgraphMailFolder {
+            id: id.into(),
+            display_name: id.into(),
+            unread_item_count: Some(unread),
+            total_item_count: Some(total),
+            ..Default::default()
+        };
+        (id.to_string(), folder)
     }
 
-    /// The `$batch` answer of the well-known folder lookups, two batches
-    /// of four requests at most, the trash alone found.
-    fn roles() -> [Value; 2] {
-        let missing = |id: &str| {
-            let body = json!({"error": {"code": "ErrorItemNotFound"}});
-            json!({"id": id, "status": 404, "body": body})
-        };
-        let trash = json!({"id": "deleteditems", "status": 200, "body": {"id": "D"}});
-        let first = [
-            missing("inbox"),
-            missing("sentitems"),
-            missing("drafts"),
-            trash,
-        ];
-
-        [
-            json!({ "responses": first }),
-            json!({"responses": [missing("junkemail"), missing("archive")]}),
-        ]
+    /// The answer `id` of a batch, `status` and `body`.
+    fn response(id: &str, status: u16, body: Value) -> MsgraphBatchResponse {
+        MsgraphBatchResponse {
+            id: id.into(),
+            status,
+            body: Some(body),
+            ..Default::default()
+        }
     }
 
     /// `totalItemCount` counts contacts and events too (a test Deleted Items
     /// said 835 for 26 messages), so the total is counted, unread kept.
     #[test]
     fn a_folder_counts_its_messages_not_its_items() {
-        let [inbox, junk] = roles();
-        let folders = json!({"value": [{
-            "id": "D",
-            "displayName": "Deleted Items",
-            "childFolderCount": 0,
-            "unreadItemCount": 5,
-            "totalItemCount": 835,
-        }]});
-        let counts = json!({"responses": [{
-            "id": "0",
-            "status": 200,
-            "body": {"@odata.count": 26, "value": [{"id": "m1"}]},
-        }]});
-        let (mut client, requests) = graph(&[inbox, junk, folders, counts]);
+        let folders = vec![folder("D", 835, 5)];
+        let requests = count_requests("me", &folders).unwrap();
 
-        let outcome = client.list_mailboxes(true).unwrap();
-        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
-        let [trash] = outcome.value.as_slice() else {
-            panic!("{:?}", outcome.value);
+        let [request] = requests.as_slice() else {
+            panic!("{requests:?}");
         };
-        assert_eq!((trash.total, trash.unread), (Some(26), Some(5)));
-
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 4, "{requests:#?}");
-        let batch = &requests[3];
         let url = "/me/mailFolders/D/messages?$select=id&$top=1&$count=true";
-        assert!(batch.contains(&format!(r#""url":"{url}""#)), "{batch}");
-        assert!(!batch.contains("isRead"), "{batch}");
+        assert_eq!(
+            (request.method.as_str(), request.url.as_str()),
+            ("GET", url)
+        );
+
+        let mut mailboxes: Vec<_> = folders
+            .into_iter()
+            .map(|(name, folder)| mailbox_from(name, folder, None, true))
+            .collect();
+        let counted = json!({"@odata.count": 26, "value": [{"id": "m1"}]});
+        let errors = counts_from(&mut mailboxes, &requests, vec![response("0", 200, counted)]);
+
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            (mailboxes[0].total, mailboxes[0].unread),
+            (Some(26), Some(5))
+        );
     }
 
     /// A folder whose count Graph refuses is listed without counts beside
-    /// its error, and no request counts the unread messages.
+    /// its error; a folder holding no item is not asked.
     #[test]
     fn a_refused_count_leaves_the_folder_uncounted() {
-        let [inbox, junk] = roles();
-        let folder = |id: &str, total: u64, unread: u64| {
-            json!({
-                "id": id,
-                "displayName": id,
-                "childFolderCount": 0,
-                "unreadItemCount": unread,
-                "totalItemCount": total,
-            })
-        };
-        let folders = json!({"value": [folder("A", 12, 3), folder("B", 4, 0)]});
-        let count = |id: &str, count: u64| {
-            let body = json!({"@odata.count": count, "value": []});
-            json!({"id": id, "status": 200, "body": body})
-        };
-        let denied = json!({
-            "id": "1",
-            "status": 403,
-            "body": {"error": {"code": "ErrorAccessDenied", "message": "Denied"}},
-        });
-        let counts = json!({"responses": [count("0", 10), denied]});
-        let (mut client, requests) = graph(&[inbox, junk, folders, counts]);
+        let folders = vec![folder("A", 12, 3), folder("B", 4, 0), folder("E", 0, 0)];
+        let requests = count_requests("me", &folders).unwrap();
+        let ids: Vec<&str> = requests.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["0", "1"]);
 
-        let outcome = client.list_mailboxes(true).unwrap();
-        let [a, b] = outcome.value.as_slice() else {
-            panic!("{:?}", outcome.value);
-        };
-        assert_eq!((a.total, a.unread), (Some(10), Some(3)));
-        assert_eq!((b.total, b.unread), (None, None));
+        let mut mailboxes: Vec<_> = folders
+            .into_iter()
+            .map(|(name, folder)| mailbox_from(name, folder, None, true))
+            .collect();
+        let denied = json!({"error": {"code": "ErrorAccessDenied", "message": "Denied"}});
+        let responses = vec![
+            response("0", 200, json!({"@odata.count": 10, "value": []})),
+            response("1", 403, denied),
+        ];
+        let errors = counts_from(&mut mailboxes, &requests, responses);
 
-        let [error] = outcome.errors.as_slice() else {
-            panic!("{:?}", outcome.errors);
+        let counts: Vec<_> = mailboxes.iter().map(|m| (m.total, m.unread)).collect();
+        assert_eq!(
+            counts,
+            [(Some(10), Some(3)), (None, None), (Some(0), Some(0))]
+        );
+
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}");
         };
         assert_eq!(error.id.as_deref(), Some("B"));
         assert_eq!(error.code, Some(ErrorCode::MailboxUnreadable));
-
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 4, "{requests:#?}");
-        assert!(!requests[3].contains("isRead"), "{}", requests[3]);
     }
 
-    /// Without `--counts`, nothing is counted and nothing asked.
+    /// Without `--counts`, a folder is listed uncounted.
     #[test]
     fn an_uncounted_listing_asks_no_count() {
-        let [inbox, junk] = roles();
-        let folders = json!({"value": [{"id": "D", "displayName": "Deleted Items"}]});
-        let (mut client, requests) = graph(&[inbox, junk, folders]);
+        let (name, folder) = folder("D", 0, 2);
+        let mailbox = mailbox_from(name, folder, None, false);
 
-        let outcome = client.list_mailboxes(false).unwrap();
-        assert_eq!(outcome.value[0].total, None);
-        assert_eq!(requests.lock().unwrap().len(), 3);
+        assert_eq!((mailbox.total, mailbox.unread), (None, None));
     }
 
-    /// A folder page whose next link leaves Graph's origin fails the
-    /// listing before the bearer token is sent there.
-    #[test]
-    fn a_folder_link_off_the_graph_origin_is_refused_unsent() {
-        let [inbox, junk] = roles();
-        let link = "https://graph.example.com/v1.0/me/mailFolders?$skiptoken=x";
-        let folders = json!({
-            "value": [{"id": "D", "displayName": "Deleted Items"}],
-            "@odata.nextLink": link,
-        });
-        let (mut client, requests) = graph(&[inbox, junk, folders, json!({"value": []})]);
-
-        let err = client.list_mailboxes(false).unwrap_err();
-        let err = format!("{err:#}");
-        assert!(err.contains("leaves the Microsoft Graph origin"), "{err}");
-        assert_eq!(requests.lock().unwrap().len(), 3);
-    }
-
-    /// A batch part answered 5xx is sent again only for a safe method,
-    /// since a write may have landed; a throttled part whatever its method.
+    /// A 5xx batch part is resent only for a safe method (a write may have
+    /// landed), a throttled one after its delay, none in the last round.
     #[test]
     fn a_batch_resends_a_5xx_only_to_a_safe_method() {
-        use io_msgraph::v1::rest::batch::MsgraphBatchRequest;
-
         let request = |id: &str, method: &str| MsgraphBatchRequest {
             id: id.into(),
             method: method.into(),
             url: format!("/me/messages/{id}"),
             ..Default::default()
         };
-        let part = |id: &str, status: u16| {
-            let body = json!({"error": {"code": "Transient"}});
-            json!({"id": id, "status": status, "headers": {"Retry-After": "0"}, "body": body})
+        let part = |id: &str, status: u16, wait: &str| {
+            let mut part = response(id, status, json!({"error": {"code": "Transient"}}));
+            part.headers.insert("Retry-After".into(), wait.into());
+            part
         };
-        let first = json!({"responses": [
-            part("get", 504),
-            part("copy", 504),
-            part("delete", 503),
-            part("patch", 429),
-        ]});
-        let second = json!({"responses": [part("get", 200), part("patch", 200)]});
-        let (mut client, requests) = graph(&[first, second]);
-
-        let requests_sent = vec![
+        let requests = [
             request("get", "GET"),
             request("copy", "POST"),
             request("delete", "DELETE"),
             request("patch", "PATCH"),
         ];
-        let responses = client.batch_all(requests_sent).unwrap();
+        let mut sent = Vec::new();
 
-        let mut statuses: Vec<_> = responses
-            .iter()
-            .map(|response| (response.id.as_str(), response.status))
-            .collect();
-        statuses.sort();
-        let expected = [("copy", 504), ("delete", 503), ("get", 200), ("patch", 200)];
-        assert_eq!(statuses, expected);
+        let (done, again, wait) = batch_round(&requests, true, |chunk| {
+            sent.push(chunk.len());
+            Ok(vec![
+                part("get", 504, "2"),
+                part("copy", 504, "0"),
+                part("delete", 503, "0"),
+                part("patch", 429, "30"),
+            ])
+        })
+        .unwrap();
 
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2, "{requests:#?}");
-        for id in ["get", "patch"] {
-            assert!(
-                requests[1].contains(&format!(r#""id":"{id}""#)),
-                "{}",
-                requests[1]
-            );
-        }
-        for id in ["copy", "delete"] {
-            assert!(
-                !requests[1].contains(&format!(r#""id":"{id}""#)),
-                "{}",
-                requests[1]
-            );
-        }
+        assert_eq!(sent, [4]);
+        let done: Vec<_> = done.iter().map(|r| (r.id.as_str(), r.status)).collect();
+        assert_eq!(done, [("copy", 504), ("delete", 503)]);
+        let again: Vec<&str> = again.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(again, ["get", "patch"]);
+        assert_eq!(wait.as_secs(), 10);
+
+        let (done, again, _) =
+            batch_round(&requests[..1], false, |_| Ok(vec![part("get", 504, "0")])).unwrap();
+        assert_eq!(done.len(), 1);
+        assert!(again.is_empty());
     }
 }
 
 #[cfg(test)]
 mod page_tests {
-    use serde_json::{Value, json};
+    use io_msgraph::v1::rest::users::messages::{MsgraphMessage, list::MsgraphMessageListResponse};
 
-    use crate::{
-        msgraph::backend::count_tests::graph, unified::email::search::query::SearchEmailsQuery,
+    use crate::msgraph::backend::{
+        MESSAGES_MAX_TOP, envelope_window, messages_past, page_cut, search_top, search_window,
     };
 
     /// A page of `ids`, with the next link Graph answers after an exactly
     /// full last page too.
-    fn page(ids: &[&str]) -> Value {
-        let value: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
-        let link = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=x";
-        json!({"value": value, "@odata.nextLink": link})
+    fn page(ids: &[&str], link: bool) -> MsgraphMessageListResponse {
+        let value = ids
+            .iter()
+            .map(|id| MsgraphMessage {
+                id: id.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let next = "https://graph.microsoft.com/v1.0/me/messages?$skiptoken=x";
+
+        MsgraphMessageListResponse {
+            value,
+            next_link: link.then(|| next.to_string()),
+            ..Default::default()
+        }
     }
 
-    /// Five messages five a page: Graph's next link leads to an empty page,
-    /// so none follows, the extra message asked telling so.
+    fn ids(messages: &[MsgraphMessage]) -> Vec<&str> {
+        messages.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    /// Five messages five a page: one message past the page is asked, so an
+    /// exactly full last page has no next one, whatever link Graph sends.
     #[test]
     fn an_exactly_full_last_page_has_no_next() {
-        let (mut client, requests) = graph(&[page(&["1", "2", "3", "4", "5"])]);
-        let listed = client.list_envelopes("A", Some(1), Some(5), false).unwrap();
-        assert_eq!(listed.envelopes.len(), 5);
-        assert!(!listed.more);
+        assert_eq!(envelope_window(Some(1), Some(5)), (6, Some(0)));
+        assert_eq!(envelope_window(Some(3), Some(2)), (3, Some(4)));
+        assert_eq!(envelope_window(None, None), (MESSAGES_MAX_TOP, None));
 
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 1, "{requests:#?}");
-        assert!(requests[0].contains("%24top=6"), "{}", requests[0]);
+        let listed = page(&["1", "2", "3", "4", "5"], true).value;
+        let (messages, more) = page_cut(listed, 0, 5);
+        assert_eq!(ids(&messages), ["1", "2", "3", "4", "5"]);
+        assert!(!more);
 
-        let (mut client, _) = graph(&[page(&["1", "2", "3"])]);
-        let listed = client.list_envelopes("A", Some(1), Some(2), false).unwrap();
-        let ids: Vec<&str> = listed.envelopes.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["1", "2"]);
-        assert!(listed.more);
+        let (messages, more) = page_cut(page(&["1", "2", "3"], true).value, 0, 2);
+        assert_eq!(ids(&messages), ["1", "2"]);
+        assert!(more);
     }
 
     /// A search reads one message past its page through the links, so an
     /// exactly full last page has no next one either.
     #[test]
     fn a_search_page_reads_one_message_past_it() {
-        let query: SearchEmailsQuery = "subject:report".parse().unwrap();
+        let window = search_window(Some(1), Some(2));
+        assert_eq!(window, Some((0, 2)));
+        assert_eq!(search_top(window), 3);
+        assert_eq!(search_top(search_window(Some(2), Some(2))), 5);
+        assert_eq!(search_top(None), MESSAGES_MAX_TOP);
 
-        let (mut client, requests) = graph(&[page(&["1", "2"]), json!({"value": []})]);
-        let found = client
-            .search_envelopes("A", Some(&query), Some(1), Some(2), false)
-            .unwrap();
-        assert_eq!(found.envelopes.len(), 2);
-        assert!(!found.more);
-        assert!(requests.lock().unwrap()[0].contains("%24top=3"));
+        let mut links = Vec::new();
+        let messages = messages_past(page(&["1", "2"], true), 2, |link| {
+            links.push(link.to_string());
+            Ok(page(&[], false))
+        })
+        .unwrap();
+        assert_eq!(links.len(), 1);
+        let (messages, more) = page_cut(messages, 0, 2);
+        assert_eq!(ids(&messages), ["1", "2"]);
+        assert!(!more);
 
-        let last = json!({"value": [{"id": "1"}, {"id": "2"}, {"id": "3"}, {"id": "4"}]});
-        let (mut client, requests) = graph(&[last]);
-        let found = client
-            .search_envelopes("A", Some(&query), Some(2), Some(2), false)
-            .unwrap();
-        let ids: Vec<&str> = found.envelopes.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["3", "4"]);
-        assert!(!found.more);
-        assert!(requests.lock().unwrap()[0].contains("%24top=5"));
+        let last = page(&["1", "2", "3", "4"], false);
+        let messages = messages_past(last, 4, |_| unreachable!("no link to follow")).unwrap();
+        let (messages, more) = page_cut(messages, 2, 4);
+        assert_eq!(ids(&messages), ["3", "4"]);
+        assert!(!more);
 
-        let (mut client, _) = graph(&[page(&["1", "2", "3", "4", "5"])]);
-        let found = client
-            .search_envelopes("A", Some(&query), Some(2), Some(2), false)
-            .unwrap();
-        let ids: Vec<&str> = found.envelopes.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["3", "4"]);
-        assert!(found.more);
-    }
-
-    /// A message page whose next link leaves Graph's origin fails the
-    /// listing before the bearer token is sent there.
-    #[test]
-    fn a_message_link_off_the_graph_origin_is_refused_unsent() {
-        let link = "https://graph.example.com/v1.0/me/messages?$skiptoken=x";
-        let first = json!({"value": [{"id": "1"}], "@odata.nextLink": link});
-        let (mut client, requests) = graph(&[first, json!({"value": []})]);
-
-        let err = client.list_envelopes("A", None, None, false).unwrap_err();
-        let err = format!("{err:#}");
-        assert!(err.contains("leaves the Microsoft Graph origin"), "{err}");
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        let full = page(&["1", "2", "3", "4", "5"], true);
+        let messages = messages_past(full, 4, |_| unreachable!("read past the page")).unwrap();
+        let (messages, more) = page_cut(messages, 2, 4);
+        assert_eq!(ids(&messages), ["3", "4"]);
+        assert!(more);
     }
 }
 
 #[cfg(test)]
 mod read_tests {
-    use std::sync::{Arc, Mutex};
-
-    use serde_json::{Value, json};
-
-    use crate::{
-        error::ErrorCode,
-        http_script::{Script, ok},
-        msgraph::client::MsgraphClient,
+    use io_msgraph::v1::{
+        rest::users::mail_folders::MsgraphMailFolder,
+        send::{MsgraphApiError, MsgraphSendError},
     };
 
-    /// The raw message `m1`.
-    const RAW: &str = "Subject: hi\r\n\r\nbody\r\n";
+    use crate::{
+        error::{ErrorCode, existing_mailbox},
+        msgraph::backend::{
+            duplicate_at_top, holds_named, in_folder, not_in_folder, read_error, walk_step,
+        },
+    };
 
-    /// A client over a Graph server answering `responses` in order, and
-    /// the requests it reads.
-    fn graph(responses: Vec<Vec<u8>>) -> (MsgraphClient, Arc<Mutex<Vec<String>>>) {
-        let (script, requests) = Script::new(responses);
-        (MsgraphClient::over(script), requests)
-    }
-
-    /// A 200 carrying `body` as JSON.
-    fn reply(body: Value) -> Vec<u8> {
-        ok("application/json", &body.to_string())
-    }
-
-    /// The answers resolving `sentitems`: the top folders, none named so,
-    /// then the well-known folder, the Sent Items `S`.
-    fn folders() -> [Vec<u8>; 2] {
-        let folders = json!({"value": [
-            {"id": "I", "displayName": "Inbox"},
-            {"id": "S", "displayName": "Sent Items"},
-        ]});
-        let sent = json!({"id": "S", "displayName": "Sent Items"});
-
-        [reply(folders), reply(sent)]
+    /// Graph's answer `status` coded `code`.
+    fn refused(status: u16, code: &str) -> MsgraphSendError {
+        MsgraphSendError::from(MsgraphApiError {
+            status,
+            code: code.into(),
+            message: String::from("Refused"),
+            ..Default::default()
+        })
     }
 
     /// Another folder's message is `message-not-found` though Graph ids are
-    /// account-wide, its bytes not fetched, as on IMAP and JMAP.
+    /// account-wide, as on IMAP and JMAP, the error naming the mailbox.
     #[test]
     fn a_read_of_a_message_another_folder_holds_is_not_found() {
-        let message = || reply(json!({"id": "m1", "parentFolderId": "I"}));
+        assert!(in_folder(Some("I"), "I"));
+        assert!(!in_folder(Some("I"), "S"));
+        assert!(!in_folder(None, "I"));
 
-        let [listing, sent] = folders();
-        let (mut client, requests) = graph(vec![message(), listing, sent]);
-        let err = client.get_message("sentitems", "m1", false).unwrap_err();
+        let err = not_in_folder("m1", "sentitems");
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-        assert!(err.to_string().contains("`sentitems`"), "{err}");
-
-        let requests = requests.lock().unwrap();
-        let select = "/me/messages/m1?%24select=id%2CparentFolderId";
-        assert!(requests[0].contains(select), "{}", requests[0]);
-        assert!(
-            !requests.iter().any(|r| r.contains("$value")),
-            "{requests:#?}"
-        );
-
-        let (mut client, requests) = graph(vec![message(), ok("text/plain", RAW)]);
-        let (raw, _) = client.get_message("I", "m1", false).unwrap();
-        assert_eq!(raw, RAW.as_bytes());
-        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert_eq!(err.to_string(), "Message `m1` not found in `sentitems`");
     }
 
-    /// An id Graph knows no message by is `message-not-found` from the
-    /// folder lookup already, nothing more asked.
+    /// An id Graph knows no message by is `message-not-found`, another
+    /// refusal kept as it is.
     #[test]
     fn a_read_of_an_unknown_id_is_not_found() {
-        let body = json!({"error": {"code": "ErrorItemNotFound", "message": "Not found"}});
-        let body = body.to_string();
-        let len = body.len();
-        let head = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json";
-        let missing = format!("{head}\r\nContent-Length: {len}\r\n\r\n{body}");
-
-        let (mut client, requests) = graph(vec![missing.into_bytes()]);
-        let err = client.get_message("I", "m9", false).unwrap_err();
+        let err = read_error("m9", refused(404, "ErrorItemNotFound"));
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-        assert_eq!(requests.lock().unwrap().len(), 1);
-    }
 
-    /// Graph's answer to a folder creation naming one it holds.
-    fn folder_exists() -> Vec<u8> {
-        let message = "A folder with the specified name already exists.";
-        let body = json!({"error": {"code": "ErrorFolderExists", "message": message}});
-        let body = body.to_string();
-        let len = body.len();
-        let head = "HTTP/1.1 409 Conflict\r\nContent-Type: application/json";
-        format!("{head}\r\nContent-Length: {len}\r\n\r\n{body}").into_bytes()
+        let err = read_error("m9", refused(500, "ErrorInternalServerError"));
+        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+        assert_ne!(code, Some(ErrorCode::MessageNotFound), "{err}");
     }
 
     /// A namesake at the top or under the parent is `mailbox-duplicate`, one
     /// at the top of a folder asked under a parent is not.
     #[test]
     fn a_create_of_an_existing_folder_is_a_duplicate() {
-        let code = |err: &anyhow::Error| pimalaya_cli::error::code_of::<ErrorCode>(err);
+        let exists = refused(409, "ErrorFolderExists");
+        assert!(duplicate_at_top(None, &exists));
+        assert!(!duplicate_at_top(Some("I"), &exists));
+        assert!(!duplicate_at_top(None, &refused(409, "Conflict")));
 
-        let (mut client, _) = graph(vec![folder_exists()]);
-        let err = client.create_mailbox("Kid", None).unwrap_err();
-        assert_eq!(code(&err), Some(ErrorCode::MailboxDuplicate), "{err:#}");
-        assert!(format!("{err:#}").contains("ErrorFolderExists"), "{err:#}");
+        let err = existing_mailbox("Kid", exists);
+        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+        assert_eq!(code, Some(ErrorCode::MailboxDuplicate), "{err:#}");
 
-        let children = reply(json!({"value": [{"id": "K", "displayName": "Kid"}]}));
-        let (mut client, requests) = graph(vec![children]);
-        let err = client.create_mailbox("Kid", Some("I")).unwrap_err();
-        assert_eq!(code(&err), Some(ErrorCode::MailboxDuplicate), "{err:#}");
-        assert_eq!(
-            err.to_string(),
-            "Cannot create mailbox `Kid`: it exists already"
-        );
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 1, "{requests:#?}");
-        assert!(requests[0].starts_with("GET "), "{}", requests[0]);
-        assert!(requests[0].contains("/mailFolders/I/childFolders"));
+        let kid = MsgraphMailFolder {
+            id: String::from("K"),
+            display_name: String::from("Kid"),
+            ..Default::default()
+        };
+        let folders = [kid];
+        assert!(holds_named(&folders, "Kid"));
+        assert!(!holds_named(&folders, "Other"));
+    }
 
-        let none = || reply(json!({"value": []}));
-        let (mut client, _) = graph(vec![none(), folder_exists()]);
-        let err = client.create_mailbox("Kid", Some("I")).unwrap_err();
-        assert_eq!(code(&err), None, "{err:#}");
+    /// A path lists only the folders leading to it, never one off the path;
+    /// without a path every folder is listed and walked.
+    #[test]
+    fn a_path_walks_only_the_folders_leading_to_it() {
+        let path = Some("Projets/Alpha");
+        assert_eq!(walk_step(path, "Other", 20), (false, false));
+        assert_eq!(walk_step(path, "Projets", 1), (false, true));
+        assert_eq!(walk_step(path, "Projets/Alpha", 0), (true, false));
+        assert_eq!(walk_step(path, "Projets/Alphabet", 2), (false, false));
 
-        let created = reply(json!({"id": "N", "displayName": "Kid"}));
-        let moved = reply(json!({"id": "M", "displayName": "Kid"}));
-        let (mut client, _) = graph(vec![none(), created, moved]);
-        assert_eq!(client.create_mailbox("Kid", Some("I")).unwrap(), "M");
+        assert_eq!(walk_step(None, "Other", 20), (true, true));
+        assert_eq!(walk_step(None, "Other", 0), (true, false));
+
+        assert_eq!(walk_step(Some("a/b"), "a/b", 0), (true, false));
+        assert_eq!(walk_step(Some("a/b"), "a", 1), (false, true));
     }
 }

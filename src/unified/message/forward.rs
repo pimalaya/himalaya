@@ -22,6 +22,7 @@ use crate::{
         },
     },
 };
+use log::warn;
 
 /// Build a forward of a message from flags, then print, save or send it.
 ///
@@ -189,15 +190,11 @@ impl MessageForwardCommand {
             match stored {
                 Ok(outcome) => {
                     for error in outcome.errors {
-                        log::warn!(
-                            "message sent, but flagging the source as forwarded failed: {error}"
-                        );
+                        warn!("message sent, but flagging the source as forwarded failed: {error}");
                     }
                 }
                 Err(err) => {
-                    log::warn!(
-                        "message sent, but flagging the source as forwarded failed: {err:#}"
-                    );
+                    warn!("message sent, but flagging the source as forwarded failed: {err:#}");
                 }
             }
         }

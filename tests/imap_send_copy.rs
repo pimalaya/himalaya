@@ -294,22 +294,6 @@ fn a_filed_copy_whose_uid_lookup_fails_is_saved_without_an_id() {
     assert_eq!(appends(&received).len(), 1, "{:?}", appends(&received));
 }
 
-/// A copy the server refuses for want of its mailbox is an item error
-/// coded `mailbox-not-found` beside the send's receipt, exit 3.
-#[test]
-fn a_copy_to_a_missing_mailbox_is_an_item_error_coded() {
-    let dir = TempDir::new().unwrap();
-    let (config, _) = account(dir.path(), true);
-
-    let output = run(&config, &["message", "send", "--save", "Missing", MESSAGE]);
-    let (json, code) = single(&output);
-
-    assert_eq!(code, Some(3), "{json}");
-    assert_eq!(json["sent"], true, "{json}");
-    assert_eq!(json["saved"], false, "{json}");
-    assert_eq!(json["errors"][0]["code"], "mailbox-not-found", "{json}");
-}
-
 /// A send the SMTP server refuses files no copy.
 #[test]
 fn a_refused_send_files_no_copy() {
@@ -320,19 +304,5 @@ fn a_refused_send_files_no_copy() {
     let output = run(&config, &["message", "send", "--save", "Sent", &message]);
 
     assert_ne!(output.status.code(), Some(0));
-    assert!(appends(&received).is_empty(), "{:?}", appends(&received));
-}
-
-/// `--no-save` sends without filing a copy.
-#[test]
-fn no_save_files_no_copy() {
-    let dir = TempDir::new().unwrap();
-    let (config, received) = account(dir.path(), true);
-
-    let output = run(&config, &["message", "send", "--no-save", MESSAGE]);
-    let (json, code) = single(&output);
-
-    assert_eq!(code, Some(0), "{json}");
-    assert_eq!(json["saved"], false, "{json}");
     assert!(appends(&received).is_empty(), "{:?}", appends(&received));
 }

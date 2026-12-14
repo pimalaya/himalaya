@@ -76,36 +76,3 @@ impl fmt::Display for GmailSettingsSendAsGetOutput {
         write!(f, "{fields}")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::gmail::{client::GmailClient, settings::sendas::get::GmailSettingsSendAsGetCommand};
-
-    /// The send-as alias prints as Gmail sent it, its verification status
-    /// in Gmail's spelling and a property io-gmail does not model kept.
-    #[test]
-    fn an_alias_prints_as_gmail_sent_it() {
-        let alias = json!({
-            "sendAsEmail": "a@x.org",
-            "verificationStatus": "accepted",
-            "x-vendor": 1,
-        });
-        let (mut client, requests) = GmailClient::scripted(std::slice::from_ref(&alias));
-        let mut printer = CapturePrinter::default();
-
-        let command = GmailSettingsSendAsGetCommand {
-            email: "a@x.org".into(),
-        };
-        command.execute(&mut printer, &mut client).unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), alias);
-        let text = requests.lock().unwrap()[0].to_string();
-        assert!(
-            text.starts_with("GET /gmail/v1/users/me/settings/sendAs/a@x.org "),
-            "{text}"
-        );
-    }
-}

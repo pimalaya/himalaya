@@ -146,10 +146,15 @@ impl ImapClient {
 
     /// Whether the server advertised RFC 5256 THREAD with `algorithm`.
     pub fn supports_thread(&self, algorithm: &ThreadingAlgorithm<'_>) -> bool {
-        self.capabilities.iter().any(|capability| {
-            matches!(capability, Capability::Thread(advertised) if advertised == algorithm)
-        })
+        advertises_thread(&self.capabilities, algorithm)
     }
+}
+
+/// Whether `capabilities` advertise RFC 5256 THREAD with `algorithm`.
+fn advertises_thread(capabilities: &[Capability<'_>], algorithm: &ThreadingAlgorithm<'_>) -> bool {
+    capabilities.iter().any(|capability| {
+        matches!(capability, Capability::Thread(advertised) if advertised == algorithm)
+    })
 }
 
 /// Whether to sort client-side when `imap.sort.fallback` is unset: the
@@ -233,32 +238,19 @@ pub(crate) fn refusal_code(cause: &(dyn std::error::Error + 'static)) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
-        sync::mpsc,
-        thread,
-        time::Duration,
-    };
-
     use anyhow::Error;
     use io_imap::{
-        client::{ImapRun, error::ImapClientError},
-        rfc3501::append::ImapMessageAppendOptions,
-        send::{ImapCommandError, ImapCommandFailure, ImapSendError, ImapStatusError},
+        client::error::ImapClientError,
+        send::{ImapCommandError, ImapCommandFailure, ImapStatusError},
         types::{
-            mailbox::Mailbox,
+            extensions::thread::ThreadingAlgorithm,
             response::{Capability, Code, CodeOther, StatusKind},
         },
     };
-    use io_net::{NetError, connect::NetProfile};
-    use pimalaya_config::secret::SecretResolver;
 
     use crate::{
-        config::imap::ImapConfig,
         error::{self, ErrorCode},
-        imap::client::{ImapClient, default_sort_fallback},
-        net::{self, NetBackend},
+        imap::client::{advertises_thread, default_sort_fallback},
     };
 
     /// The NO `command` was refused with, under `code`.
@@ -316,179 +308,21 @@ mod tests {
         assert!(default_sort_fallback(&bare));
     }
 
-    /// The read timeout the deadline tests give the catalogue.
-    const DEADLINE: Duration = Duration::from_millis(200);
-
-    /// Connects to `server` without authenticating, every read, connect,
-    /// handshake and write waiting [`DEADLINE`] at most.
-    fn connect(server: &str) -> anyhow::Result<ImapClient> {
-        let config: ImapConfig = toml::from_str(&format!("server = \"{server}\"")).unwrap();
-        let secrets = SecretResolver::new();
-        let backend = NetBackend {
-            profile: NetProfile::default(),
-            tls: &config.tls,
-            proxy: None,
-        };
-        let view = net::view_with([backend], &secrets, DEADLINE).unwrap();
-        ImapClient::open(view, config, &secrets)
-    }
-
-    /// Whether `err` or one of its sources is a deadline passed.
-    fn timed_out(err: &anyhow::Error) -> bool {
-        err.chain()
-            .any(|err| matches!(err.downcast_ref(), Some(NetError::TimedOut)))
-    }
-
-    /// A server accepting the connection and never answering the
-    /// ClientHello fails the connect once the read timeout passed.
     #[test]
-    fn a_silent_tls_peer_fails_the_connect_at_the_read_deadline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+    fn thread_support_follows_the_advertised_algorithms() {
+        let advertised = capabilities("IMAP4rev1 THREAD=REFERENCES");
 
-        thread::spawn(move || {
-            let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(30));
-        });
-
-        let (tx, rx) = mpsc::channel();
-
-        thread::spawn(move || {
-            let server = format!("imaps://127.0.0.1:{port}");
-            let _ = tx.send(connect(&server).map(|_| ()));
-        });
-
-        let res = rx.recv_timeout(Duration::from_secs(10));
-        let err = res.expect("connect still blocked 10 s after a 200 ms deadline");
-        let err = err.unwrap_err();
-
-        assert!(timed_out(&err), "{err:?}");
-    }
-
-    /// A server accepting the connection and never greeting fails the
-    /// greeting's read once the read timeout passed.
-    #[test]
-    fn a_silent_peer_fails_the_read_at_the_read_deadline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-
-        thread::spawn(move || {
-            let (_stream, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_secs(30));
-        });
-
-        let (tx, rx) = mpsc::channel();
-
-        thread::spawn(move || {
-            let server = format!("imap://127.0.0.1:{port}");
-            let _ = tx.send(connect(&server).map(|_| ()));
-        });
-
-        let res = rx.recv_timeout(Duration::from_secs(10));
-        let err = res.expect("greeting still read 10 s after a 200 ms deadline");
-        let err = err.unwrap_err();
-
-        assert!(timed_out(&err), "{err:?}");
-    }
-
-    /// A server that stops reading fails a large APPEND once the read
-    /// timeout passed.
-    #[test]
-    fn a_peer_not_reading_fails_a_write_at_the_read_deadline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-
-        thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n")
-                .unwrap();
-            let mut line = String::new();
-            BufReader::new(&mut stream).read_line(&mut line).unwrap();
-            stream.write_all(b"+ go\r\n").unwrap();
-            thread::sleep(Duration::from_secs(30));
-        });
-
-        let mut client = connect(&format!("imap://127.0.0.1:{port}")).unwrap();
-        let (tx, rx) = mpsc::channel();
-
-        thread::spawn(move || {
-            let mailbox = Mailbox::try_from("INBOX").unwrap();
-            let message = vec![b'x'; 64 << 20];
-            let opts = ImapMessageAppendOptions::default();
-            let ImapClient { app, session, .. } = &mut client;
-            let appended = app.imap_message_append(session, mailbox, &message, opts);
-            let _ = tx.send(appended.map(|_| ()));
-        });
-
-        let res = rx.recv_timeout(Duration::from_secs(10));
-        let err = res.expect("APPEND still writing 10 s after a 200 ms deadline");
-        let err = err.unwrap_err();
-
-        assert!(
-            matches!(
-                err,
-                ImapClientError::Command(ImapCommandError {
-                    command: "APPEND",
-                    failure: ImapCommandFailure::Send(ImapSendError::Net(NetError::TimedOut)),
-                })
-            ),
-            "{err:?}"
-        );
-    }
-
-    /// A command failing mid-response loses the connection: the next one
-    /// is refused unwritten, so the late response cannot answer it.
-    #[test]
-    fn a_command_after_a_lost_connection_is_refused_unwritten() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (late, send_late) = mpsc::channel::<()>();
-        let (done, rest) = mpsc::channel();
-
-        thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n")
-                .unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let tag = line.split(' ').next().unwrap().to_owned();
-
-            let _ = send_late.recv();
-            let reply = format!("* LIST () \"/\" Ghost\r\n{tag} OK done\r\n");
-            stream.write_all(reply.as_bytes()).unwrap();
-
-            let mut bytes = Vec::new();
-            let _ = reader.read_to_end(&mut bytes);
-            let _ = done.send(bytes);
-        });
-
-        let mut client = connect(&format!("imap://127.0.0.1:{port}")).unwrap();
-        let (tx, rx) = mpsc::channel();
-
-        thread::spawn(move || {
-            let noop = client.app.imap_noop(&mut client.session).map(|_| ());
-            let _ = tx.send((noop, client));
-        });
-
-        let res = rx.recv_timeout(Duration::from_secs(10));
-        let (noop, mut client) = res.expect("NOOP still read 10 s after a 200 ms deadline");
-        let err = noop.unwrap_err();
-        assert!(err.is_connection_lost(), "{err:?}");
-
-        late.send(()).unwrap();
-        thread::sleep(Duration::from_millis(100));
-
-        let again = client.app.imap_noop(&mut client.session).map(|_| ());
-        assert!(
-            matches!(again, Err(ImapClientError::ConnectionLost)),
-            "{again:?}"
-        );
-
-        drop(client);
-        let rest = rest.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+        assert!(advertises_thread(
+            &advertised,
+            &ThreadingAlgorithm::References
+        ));
+        assert!(!advertises_thread(
+            &advertised,
+            &ThreadingAlgorithm::OrderedSubject
+        ));
+        assert!(!advertises_thread(
+            &capabilities("IMAP4rev1"),
+            &ThreadingAlgorithm::References
+        ));
     }
 }

@@ -185,6 +185,8 @@ pub(super) fn mime_string(part: &MimeEntity) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::unified::{
         attachment::list::{Attachment, AttachmentListOutput, attachments},
         backend::Backend,
@@ -262,7 +264,7 @@ mod tests {
                 .find(|part| part["id"] == attachment.id.as_str())
                 .expect("listed id in the view");
             assert_eq!(part["size"], attachment.size);
-            assert_eq!(part["contentId"], serde_json::json!(attachment.content_id));
+            assert_eq!(part["contentId"], json!(attachment.content_id));
             assert_ne!(part["role"], "body");
         }
 

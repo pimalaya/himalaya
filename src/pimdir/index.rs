@@ -707,6 +707,7 @@ mod tests {
         },
         summary::{PimdirSummary, mail::PimdirMailSummary},
     };
+    use serde_json::json;
 
     use crate::{
         config::pimdir::PimdirConfig,
@@ -1473,7 +1474,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&coverage).unwrap(),
-            serde_json::json!({
+            json!({
                 "complete": false,
                 "bodiless": 2,
                 "missing": 4,

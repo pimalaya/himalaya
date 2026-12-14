@@ -962,6 +962,32 @@ mod tests {
     use super::*;
     use crate::config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig};
 
+    /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
+    /// at 2026-11-21T12:00:00Z in UTC.
+    fn search_query(text: &str) -> SearchEmailsQuery {
+        use clap::ValueEnum;
+        use io_pimdir::search::query::PimdirQuery;
+        use jiff::tz::TimeZone;
+
+        use crate::unified::email::search::query::SearchEmailsOrder;
+
+        let (text, order) = match text
+            .rsplit_once(" sort:")
+            .or(text.strip_prefix("sort:").map(|o| ("", o)))
+        {
+            Some((text, order)) => (
+                text,
+                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
+            ),
+            None => (text, None),
+        };
+        let query = match text.trim().is_empty() {
+            true => None,
+            false => Some(PimdirQuery::parse(text).unwrap()),
+        };
+        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
+    }
+
     const MESSAGE: &[u8] = b"From: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
 
     /// A client over a fresh root, with no cache and no dotlock.
@@ -1240,7 +1266,7 @@ mod tests {
         index.entries[0].len -= 1;
         cache.save(client.cache_dir.as_deref(), &path);
 
-        let query = "body:body".parse::<SearchEmailsQuery>().unwrap();
+        let query = search_query("body:body");
         let hits = client.search_envelopes("A", Some(&query), None, None, false);
         assert_eq!(hits.unwrap().value.envelopes.len(), 2);
     }
