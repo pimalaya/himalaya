@@ -13,14 +13,11 @@ use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        backend::Backend,
-        client::EmailClient,
-        mailbox::arg::MailboxArg,
-        message::part::{self, PartRole},
-    },
+use crate::unified::{
+    backend::Backend,
+    capability::Resolution,
+    mailbox::arg::MailboxArg,
+    message::part::{self, PartRole},
 };
 
 /// List the attachments of one message.
@@ -43,23 +40,20 @@ pub struct AttachmentListCommand {
 }
 
 impl AttachmentListCommand {
-    /// Fetches the message and prints its attachment parts.
-    pub fn execute(
+    /// Prints the attachment parts of the message read from `mailbox`
+    /// ([`crate::pim::attachment`]).
+    pub fn print(
         self,
         printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
+        resolution: &Resolution,
+        mailbox: String,
+        raw: &[u8],
     ) -> Result<()> {
-        let mailbox = self.mailbox.resolve(account);
-        let raw = client.get_message(&mailbox, &self.message_id, false)?.0;
-
-        let message = part::parse(&raw)?;
+        let message = part::parse(raw)?;
 
         let attachments = attachments(&message)
             .filter(|attachment| self.inline || attachment.role != PartRole::Inline)
             .collect();
-
-        let resolution = client.resolution();
 
         printer.out(AttachmentListOutput {
             account: resolution.account.clone(),

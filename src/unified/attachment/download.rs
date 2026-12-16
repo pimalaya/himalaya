@@ -30,7 +30,7 @@ use crate::{
     mcp,
     unified::{
         attachment::list::{self, AttachmentListOutput},
-        client::EmailClient,
+        capability::Resolution,
         mailbox::arg::MailboxArg,
         message::part::{self, PartRole},
     },
@@ -93,19 +93,18 @@ impl AttachmentDownloadCommand {
         Ok(self.attachment_ids.first().filter(|_| self.stdout).cloned())
     }
 
-    /// Fetches the message, writes the wanted parts and lists what
-    /// landed where.
-    pub fn execute(
+    /// Writes the wanted parts of the message read from `mailbox`
+    /// ([`crate::pim::attachment`]) and lists what landed where.
+    pub fn print(
         self,
         printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
+        account: &Account,
+        resolution: &Resolution,
+        mailbox: String,
+        raw: &[u8],
     ) -> Result<()> {
         let part_id = self.stdout_part_id()?;
-
-        let mailbox = self.mailbox.resolve(account);
-        let raw = client.get_message(&mailbox, &self.message_id, false)?.0;
-        let message = part::parse(&raw)?;
+        let message = part::parse(raw)?;
 
         if let Some(id) = part_id {
             let Some(part) = PartBytes::bounded(&message, &id, mcp::max_attachment_size())? else {
@@ -157,8 +156,6 @@ impl AttachmentDownloadCommand {
             attachment.path = Some(path.display().to_string());
             written.push(attachment);
         }
-
-        let resolution = client.resolution();
 
         let attachments = AttachmentListOutput {
             account: resolution.account.clone(),

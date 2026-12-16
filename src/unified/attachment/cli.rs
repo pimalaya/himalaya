@@ -1,18 +1,14 @@
 //! # Attachment command
 //!
-//! The `attachment` command, dispatching onto its subcommands.
+//! The `attachment` command and its subcommands; it runs over the PIM
+//! contract ([`crate::pim::attachment`]).
 
 use anyhow::Result;
 use clap::Subcommand;
-use pimalaya_cli::printer::Printer;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        attachment::{download::AttachmentDownloadCommand, list::AttachmentListCommand},
-        capability,
-        client::EmailClient,
-    },
+use crate::unified::{
+    attachment::{download::AttachmentDownloadCommand, list::AttachmentListCommand},
+    capability,
 };
 
 /// Manage attachments using the unified API.
@@ -33,19 +29,6 @@ impl AttachmentCommand {
         match self {
             Self::List(_) => Ok(()),
             Self::Download(cmd) => cmd.check(),
-        }
-    }
-
-    /// Runs the subcommand against the active account's client.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Download(cmd) => cmd.execute(printer, account, client),
         }
     }
 }

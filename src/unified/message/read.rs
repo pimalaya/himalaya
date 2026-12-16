@@ -2,13 +2,15 @@
 //!
 //! The `message read` command, rendering a fetched message as a header
 //! block and a walk of its MIME parts, or under `--json` as a designed
-//! view of its headers, bodies and parts.
+//! view of its headers, bodies and parts; it runs over the PIM contract
+//! ([`crate::pim::message_read`]).
 
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
 use humansize::{BINARY, format_size};
+use io_pim::mail::message::PimMessage;
 use mime::{
     header::marker::{DATE, IN_REPLY_TO, MESSAGE_ID, REFERENCES},
     tree::{cst::MimeCst, entity::MimeEntity, field::address::parse_mailboxes},
@@ -18,19 +20,17 @@ use pimalaya_cli::{fields::Fields, output::Bytes, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        client::EmailClient,
-        email::{
-            address::Address,
-            envelope::{self, Envelope},
-        },
-        mailbox::arg::MailboxArg,
-        message::{
-            header,
-            part::{self, PartRole},
-        },
+use crate::unified::{
+    capability::Capability,
+    email::{
+        address::Address,
+        envelope::{self, Envelope},
+        flag::Flag,
+    },
+    mailbox::arg::MailboxArg,
+    message::{
+        header,
+        part::{self, PartRole},
     },
 };
 
@@ -79,15 +79,21 @@ pub struct MessageReadCommand {
 }
 
 impl MessageReadCommand {
-    /// Fetches the message and prints it, raw or rendered.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let mailbox = self.mailbox.resolve(account);
-        let (raw, flags) = client.get_message(&mailbox, &self.id, self.seen)?;
+    /// The capabilities the command reaches: the read, then the seen flag
+    /// with `--seen`.
+    pub fn capabilities(&self) -> Vec<Capability> {
+        match self.seen {
+            true => vec![Capability::MessageRead, Capability::FlagsSeen],
+            false => vec![Capability::MessageRead],
+        }
+    }
+
+    /// Prints the message read ([`crate::pim::message_read`]), raw or
+    /// rendered.
+    pub fn print(self, printer: &mut impl Printer, message: PimMessage) -> Result<()> {
+        let PimMessage { raw, flags } = message;
+        let flags = flags.into_iter().map(|flag| Flag::from_raw(flag.raw));
+        let flags = flags.collect();
 
         if self.raw {
             return printer.out_bytes(Bytes {

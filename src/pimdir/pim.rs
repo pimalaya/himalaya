@@ -1,11 +1,11 @@
 //! # pimdir PIM
 //!
 //! pimdir beside io-pim's contract: [`PimdirPimBackend`] lists the mail
-//! collections and the envelopes of one, queues the creation, renaming and
-//! deletion of a collection and a message to send for the store's owner,
-//! and stages a message to add, the flags of messages and their copy, move
-//! and deletion, through the client. Its methods mirror the contract's and
-//! keep Himalaya's errors.
+//! collections and the envelopes of one, reads a message, queues the
+//! creation, renaming and deletion of a collection and a message to send
+//! for the store's owner, and stages a message to add, the flags of
+//! messages and their copy, move and deletion, through the client. Its
+//! methods mirror the contract's and keep Himalaya's errors.
 
 use std::mem;
 
@@ -17,7 +17,7 @@ use io_pim::{
         envelope::{PimAddress, PimEnvelope, PimEnvelopes},
         flag::{PimFlag, PimFlagOp, PimFlagged, pim_flags},
         mailbox::{PimMailbox, PimMailboxRole, PimMailboxes},
-        message::{PimDeletion, PimMessagesDeleted, PimMessagesDone},
+        message::{PimDeletion, PimMessage, PimMessagesDeleted, PimMessagesDone},
     },
 };
 
@@ -143,6 +143,20 @@ impl PimdirPimBackend {
             total,
             errors: Vec::new(),
         })
+    }
+
+    /// Reads the message of a collection, staging its seen flag when asked.
+    pub async fn message_get<V>(
+        &mut self,
+        _io: Io<V>,
+        mailbox: &str,
+        id: &str,
+        seen: bool,
+    ) -> Result<PimMessage> {
+        let (raw, flags) = self.client.get_message(mailbox, id, seen)?;
+        let flags = flags.iter().map(|flag| PimFlag::from_raw(flag.raw()));
+        let flags = flags.collect();
+        Ok(PimMessage { raw, flags })
     }
 
     /// Queues the message under [`Self::outbox`] for the owner to send,

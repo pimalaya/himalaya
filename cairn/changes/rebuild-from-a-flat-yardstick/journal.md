@@ -184,3 +184,11 @@ The bindings stay strictly faithful to v3's behaviour; no v3 behaviour is traded
 message add, copy, move and delete run on the contract over the seven backends (io-pim: PimMessageCopy, PimMessageMove, PimMessageDelete served by PimMessageTrash with v3's trash flow, PimMessagesDone, PimMessagesDeleted; PimMessageAdd reused). Libraries +853, Himalaya -428 production lines. Old code kept for compose, reply, forward, read, search and the raw commands: add_message per backend, resolve_mailbox_id, the store_flags helpers.
 
 Divergences from v3 to settle in the parity phase (strict ruling): Maildir failure texts now come from io-maildir's errors (slice 3a) and Maildir write failures print `null` (slice 2); IMAP and Maildir mailbox resolution texts come from the bindings (slice 2); the JSON schema titles of flag, copy and delete outputs. Request counts only, same output: JMAP, Gmail and Graph keep no mailbox cache (a JMAP delete may send five Mailbox/get where v3 sent one), the mbox binding keeps no envelope cache. For the owner, v3 behaviours the IMAP binding does not reproduce since slice 0: v3 trusted `APPENDUID 0` (printing "Message 0 successfully saved"), and v3 failed an add whose id lookup failed after a successful APPEND, so a retry stored a duplicate; the binding falls back to a search, then answers success with no id.
+
+## 2026-12-16, owner ruling: v3 is the reference, bugs included
+
+The migration does not fix or hunt bugs in v3: v3's behaviour is reproduced as is, and a suspected bug goes to v3-bugs.md for a later change. So the IMAP binding returns to v3 on `APPENDUID 0` and on a failed id lookup after APPEND, and every divergence listed in the slice entries goes back to v3 in a conformance pass after slice 3b.
+
+## 2026-12-16, slice 3b
+
+message read, attachment list and attachment download run on the contract (io-pim: PimMessageGet returning PimMessage { raw, flags }, marking seen per backend as v3 does). Libraries +381, Himalaya +30: every per-backend get_message and store_flags stays for reply and forward until slice 4. Rendering stays in Himalaya; the output types and schemas are unchanged.

@@ -83,8 +83,7 @@ impl MessageCommand {
             Self::Forward(cmd) => composed(true, cmd.save.is_some(), cmd.send),
             Self::Move(_) => vec![Capability::MessageMove],
             Self::Parse(_) => Vec::new(),
-            Self::Read(cmd) if cmd.seen => vec![Capability::MessageRead, Capability::FlagsSeen],
-            Self::Read(_) => vec![Capability::MessageRead],
+            Self::Read(cmd) => cmd.capabilities(),
             Self::Reply(cmd) => composed(true, cmd.save.is_some(), cmd.send),
             Self::Send(cmd) => composed(false, cmd.save.is_some(), true),
         }
@@ -113,10 +112,16 @@ impl MessageCommand {
             Self::Compose(cmd) => cmd.execute(printer, account, client),
             Self::Forward(cmd) => cmd.execute(printer, account, client),
             Self::Parse(cmd) => cmd.execute(printer),
-            Self::Read(cmd) => cmd.execute(printer, account, client),
             Self::Reply(cmd) => cmd.execute(printer, account, client),
-            Self::Add(_) | Self::Copy(_) | Self::Delete(_) | Self::Move(_) | Self::Send(_) => {
-                unreachable!("message add, copy, move, delete and send run over the PIM contract")
+            Self::Add(_)
+            | Self::Copy(_)
+            | Self::Delete(_)
+            | Self::Move(_)
+            | Self::Read(_)
+            | Self::Send(_) => {
+                unreachable!(
+                    "message add, copy, move, delete, read and send run over the PIM contract"
+                )
             }
         }
     }

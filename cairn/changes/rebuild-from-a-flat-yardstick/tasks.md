@@ -61,7 +61,7 @@ change: rebuild-from-a-flat-yardstick
 - [x] 1: mailbox create, delete, rename
 - [x] 2: flag add, remove, set
 - [x] 3a: message add, copy, move, delete
-- [ ] 3b: message read; attachment list, download
+- [x] 3b: message read; attachment list, download
 - [ ] 4: message write, reply, forward
 - [ ] 5: envelope search
 - [ ] 6: vacation get, set

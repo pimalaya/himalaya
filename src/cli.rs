@@ -350,6 +350,8 @@ impl Command {
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Parse(cmd)) => cmd.execute(printer),
             #[cfg(any(backend, feature = "smtp"))]
+            Self::Message(MessageCommand::Read(cmd)) => pim::message_read(printer, account, cmd),
+            #[cfg(any(backend, feature = "smtp"))]
             Self::Message(cmd) => run_shared(
                 printer,
                 session,
@@ -358,15 +360,7 @@ impl Command {
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Attachment(cmd) => cmd.check().and_then(|()| {
-                run_shared(
-                    printer,
-                    session,
-                    vec![Capability::AttachmentList],
-                    false,
-                    |printer, account, client| cmd.execute(printer, account, client),
-                )
-            }),
+            Self::Attachment(cmd) => pim::attachment(printer, account, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Vacation(cmd) => run_vacation(printer, session, cmd),
 

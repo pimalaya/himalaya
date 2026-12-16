@@ -1,14 +1,14 @@
 //! # PIM
 //!
 //! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
-//! `envelope list`, `flag add`, `flag remove`, `flag set`, `message send`,
-//! `message add`, `message copy`, `message move` and `message delete` over
-//! io-pim's contract: the
-//! account's storage opened as one of the backends the libraries bind
-//! (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in Himalaya)
-//! before the command, its secrets resolved ahead, the configuration
-//! converted by hand, and the contract's answers converted into
-//! Himalaya's output.
+//! `envelope list`, `flag add`, `flag remove`, `flag set`, `message read`,
+//! `message send`, `message add`, `message copy`, `message move`,
+//! `message delete`, `attachment list` and `attachment download` over
+//! io-pim's contract: the account's storage opened as one of the backends
+//! the libraries bind (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and
+//! pimdir in Himalaya) before the command, its secrets resolved ahead, the
+//! configuration converted by hand, and the contract's answers converted
+//! into Himalaya's output.
 //!
 //! The storage a command reaches is the one [`Resolution`] picks, so
 //! `--backend` and the refusals stay the unified commands'.
@@ -53,8 +53,8 @@ use io_pim::{
             PimMailboxRole, PimMailboxes,
         },
         message::{
-            PimDeletion, PimMessageAdd, PimMessageCopy, PimMessageDelete, PimMessageMove,
-            PimMessagesDeleted, PimMessagesDone, PimSubmit,
+            PimDeletion, PimMessage, PimMessageAdd, PimMessageCopy, PimMessageDelete,
+            PimMessageGet, PimMessageMove, PimMessagesDeleted, PimMessagesDone, PimSubmit,
         },
     },
 };
@@ -96,6 +96,7 @@ use crate::{
     listing::counts,
     session::SessionAccount,
     unified::{
+        attachment::cli::AttachmentCommand,
         backend::Backend,
         capability::{self, Capability, Resolution},
         email::{mailbox::validate_name, outcome::Outcome},
@@ -109,6 +110,7 @@ use crate::{
             add::MessageAddCommand,
             delete::MessageDeleteCommand,
             handler::{MessageRouteOutput, Outcome as MessageOutcome},
+            read::MessageReadCommand,
             send::MessageSendCommand,
         },
     },
@@ -256,6 +258,7 @@ dispatch! {
     mailbox_rename(mailbox: &str, name: &str) -> (Option<String>, String);
     mailbox_delete(mailbox: &str) -> String;
     envelope_list(mailbox: &str, page: u32, size: Option<u32>, attachment: bool) -> PimEnvelopes;
+    message_get(mailbox: &str, id: &str, seen: bool) -> PimMessage;
     message_add(mailbox: &str, message: &[u8], flags: &[PimFlag]) -> Option<String>;
     message_copy(from: &str, to: &str, ids: &[&str]) -> PimMessagesDone;
     message_move(from: &str, to: &str, ids: &[&str]) -> PimMessagesDone;
@@ -1180,6 +1183,52 @@ pub fn message_delete(
     };
     printer.out(&output)?;
     partial_when(&output.errors)
+}
+
+/// Reads a message of a mailbox, its alias resolved, marked seen with
+/// `--seen`, and prints it.
+pub fn message_read(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MessageReadCommand,
+) -> Result<()> {
+    let mut opened = open(session, &cmd.capabilities(), false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let mailbox = cmd.mailbox.resolve(account);
+    let message = app.run(|io| storage.message_get(io, &mailbox, &cmd.id, cmd.seen))?;
+    cmd.print(printer, message)
+}
+
+/// Reads a message of a mailbox, its alias resolved, and lists its
+/// attachments or writes them.
+pub fn attachment(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: AttachmentCommand,
+) -> Result<()> {
+    cmd.check()?;
+    let mut opened = open(session, &[Capability::AttachmentList], false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let (mailbox, id) = match &cmd {
+        AttachmentCommand::List(cmd) => (&cmd.mailbox, &cmd.message_id),
+        AttachmentCommand::Download(cmd) => (&cmd.mailbox, &cmd.message_id),
+    };
+    let mailbox = mailbox.resolve(account);
+    let raw = app
+        .run(|io| storage.message_get(io, &mailbox, id, false))?
+        .raw;
+
+    let resolution = &opened.resolution;
+    match cmd {
+        AttachmentCommand::List(cmd) => cmd.print(printer, resolution, mailbox, &raw),
+        AttachmentCommand::Download(cmd) => cmd.print(printer, account, resolution, mailbox, &raw),
+    }
 }
 
 /// Sends `message` through the sender, then files its copy in `mailbox`

@@ -1,0 +1,18 @@
+---
+cairn: change
+id: rebuild-from-a-flat-yardstick
+part: v3-bugs
+---
+
+# Potential v3 bugs
+
+Himalaya v3 is the reference of the migration: these are reproduced as v3 does them, and kept here for a later change. None is fixed by the migration.
+
+- JMAP `mailbox list` follows the server's order, which Stalwart changes on each restart; RFC 8621 sorts by (sortOrder, name). Found 2026-12-15.
+- JMAP `message send` with `save-copy` files two copies in Sent: the submission's onSuccessUpdateEmail moves the sent email there, then Himalaya imports a second one. Found 2026-12-15.
+- Gmail's label patch maps `\Draft` to `DRAFT` on add and remove although its doc says Draft is dropped; unreachable, the capability table refuses `flags.draft` for Gmail. Found 2026-12-16.
+- IMAP `message add` trusts `APPENDUID 0` and prints "Message 0 successfully saved". Found 2026-12-16.
+- IMAP `message add` fails when the id lookup fails after a successful APPEND, although the message is stored, so a retry duplicates it. Found 2026-12-16.
+- `message read --seen` on JMAP ignores an `Email/set` refusal of `$seen` yet prints `\Seen` among the flags; Maildir and mbox do the same with an item error of their seen write. Found 2026-12-16.
+- The mbox not-found text "not found in mbox {path}" leaves the path unquoted, unlike every other backend. Found 2026-12-16.
+- `attachment download` refusals "No part with id ..." and "No attachment with id ..." carry no code and print `null`. Found 2026-12-16.
