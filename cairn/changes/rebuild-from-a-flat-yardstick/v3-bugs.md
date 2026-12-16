@@ -11,7 +11,7 @@ Himalaya v3 is the reference of the migration: these are reproduced as v3 does t
 - JMAP `mailbox list` follows the server's order, which Stalwart changes on each restart; RFC 8621 sorts by (sortOrder, name). Found 2026-12-15.
 - JMAP `message send` with `save-copy` files two copies in Sent: the submission's onSuccessUpdateEmail moves the sent email there, then Himalaya imports a second one. Found 2026-12-15.
 - Gmail's label patch maps `\Draft` to `DRAFT` on add and remove although its doc says Draft is dropped; unreachable, the capability table refuses `flags.draft` for Gmail. Found 2026-12-16.
-- IMAP `message add` trusts `APPENDUID 0` and prints "Message 0 successfully saved". Found 2026-12-16.
+- Withdrawn 2026-12-16: IMAP `message add` does not trust `APPENDUID 0`. imap-codec reads no UID 0 (NonZeroU32), in v3 as in the binding, so both fall back to a Message-ID search; io-imap's `an_appenduid_naming_uid_0_is_not_read_and_the_uid_is_searched` pins it.
 - IMAP `message add` fails when the id lookup fails after a successful APPEND, although the message is stored, so a retry duplicates it. Found 2026-12-16.
 - `message read --seen` on JMAP ignores an `Email/set` refusal of `$seen` yet prints `\Seen` among the flags; Maildir and mbox do the same with an item error of their seen write. Found 2026-12-16.
 - The mbox not-found text "not found in mbox {path}" leaves the path unquoted, unlike every other backend. Found 2026-12-16.
@@ -25,3 +25,5 @@ Himalaya v3 is the reference of the migration: these are reproduced as v3 does t
 - A malformed encoded word in a display name (`=?utf-8?Q?B=C3=A9a b?=`) is decoded on Maildir and mbox but printed raw on pimdir (io-pimdir's summary). Found 2026-12-16.
 - Maildir, mbox and pimdir write failures (permission denied) and the Maildir "it holds `Work/Sub`" refusal print `code: null` in JSON. Found 2026-12-16.
 - JMAP `message copy` onto the mailbox the message is in prints "1 message(s) successfully copied" although nothing is copied (the mailbox id is already set; INBOX keeps 12 messages), where IMAP passes the server's refusal and `message move` treats its own mailbox as a no-op. Found 2026-12-16 on Stalwart.
+- IMAP flag writes send a flag's raw spelling in STORE while SEARCH sends its canonical IANA spelling. Found 2026-12-16 by the binding unit tests.
+- Graph's per-item text "Graph refused the message with status N" looks unreachable: the batch parser always fills a message ("unknown Microsoft Graph API error", or "null" without a body). Found 2026-12-16 by the binding unit tests.
