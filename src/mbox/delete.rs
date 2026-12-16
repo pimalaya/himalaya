@@ -4,10 +4,13 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_free::run::Run;
+use io_pim::mail::mailbox::PimMailboxDelete;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     mbox::{arg::RequiredMboxPathFlag, client::MboxClient},
+    pim::report,
     receipt::IdReceipt,
 };
 
@@ -26,7 +29,11 @@ pub struct MboxMailboxDeleteCommand {
 impl MboxMailboxDeleteCommand {
     /// Deletes the mbox and every message in it.
     pub fn execute(self, printer: &mut impl Printer, client: &mut MboxClient) -> Result<()> {
-        client.delete_mailbox(&self.mbox_path.inner)?;
+        let mut mbox = client.pim();
+        let deleted = client
+            .app
+            .run(|io| mbox.mailbox_delete(io, &self.mbox_path.inner));
+        deleted.map_err(report)?;
         printer.out(IdReceipt {
             id: self.mbox_path.inner,
             done: "Mbox successfully deleted",

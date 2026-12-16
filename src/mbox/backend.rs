@@ -10,11 +10,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
-    path::Path,
+    fs,
 };
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use io_mbox::{
     client::{MboxRun, error::MboxClientError},
     entry::{
@@ -28,15 +27,14 @@ use io_mbox::{
     flag::{MboxFlag, MboxFlags, MboxKeyword},
     index::MboxIndex,
     path::MboxFsPath,
-    store::{INBOX, SBD},
+    store::INBOX,
 };
-use log::warn;
 
 use crate::{
     error::{ItemError, headerless_message, message_not_found, missing_message},
     mbox::{
         cache::MboxCache,
-        client::{MboxClient, mbox_error, now, validate_mbox_name},
+        client::{MboxClient, mbox_error, now},
     },
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
@@ -376,68 +374,6 @@ impl MboxClient {
         })
     }
 
-    /// Deletes the mbox `name` and its messages, under lock so no delivery
-    /// lands meanwhile.
-    ///
-    /// Thunderbird refuses one holding others, naming them, and drops its
-    /// emptied `.sbd`. The spool and a directory are refused.
-    pub fn delete_mailbox(&mut self, name: &str) -> Result<()> {
-        validate_mbox_name(name, self.session.store.thunderbird)?;
-        let path = self.resolve_mbox(name)?;
-        self.refuse_spool(&path, "delete", name)?;
-        refuse_dir(&path, "delete", name)?;
-
-        if self.session.store.thunderbird {
-            let prefix = format!("{name}/");
-            let children: Vec<String> = self
-                .app
-                .mbox_list_readable(&self.session)?
-                .into_iter()
-                .map(|mbox| mbox.name.to_string())
-                .filter(|child| child.starts_with(&prefix))
-                .collect();
-
-            if !children.is_empty() {
-                let children = children.join("`, `");
-                bail!("Cannot delete mbox `{name}`: it holds `{children}`; delete them first");
-            }
-        }
-
-        let deleted = self.app.mbox_delete(&path, &self.session.lock, now());
-        deleted.map_err(mbox_error)?;
-
-        let sbd = path.with_suffix(SBD);
-        if self.session.store.thunderbird
-            && let Err(err) = fs::remove_dir(sbd.as_str())
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            warn!("cannot remove {sbd}, left in place: {err}");
-        }
-
-        Ok(())
-    }
-
-    /// Fails on the `mbox.inbox` spool: the mail system delivers to it, and
-    /// IMAP refuses to delete or rename `INBOX` alike.
-    fn refuse_spool(&self, path: &MboxFsPath, verb: &str, name: &str) -> Result<()> {
-        let Some(spool) = &self.session.store.inbox else {
-            return Ok(());
-        };
-
-        let same = spool == path
-            || matches!(
-                (fs::canonicalize(spool.as_str()), fs::canonicalize(path.as_str())),
-                (Ok(spool), Ok(path)) if spool == path
-            );
-        if same {
-            bail!(
-                "Cannot {verb} `{name}`: it is the spool `mbox.inbox` names, which the mail system delivers to"
-            );
-        }
-
-        Ok(())
-    }
-
     /// The mailbox marked with `role`: the spool is the inbox, when one is
     /// configured.
     pub fn role_mailbox_id(&self, role: &MailboxRole) -> Option<String> {
@@ -601,13 +537,6 @@ fn same_mbox(a: &MboxFsPath, b: &MboxFsPath) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
-}
-
-fn refuse_dir(path: &MboxFsPath, verb: &str, name: &str) -> Result<()> {
-    if Path::new(path.as_str()).is_dir() {
-        bail!("Cannot {verb} `{name}`: it is a directory holding mailboxes, not an mbox");
-    }
-    Ok(())
 }
 
 /// Whether a read or an update failed on an entry another client moved.
@@ -839,15 +768,6 @@ mod tests {
         created.unwrap();
     }
 
-    /// The names of the mailboxes of `client`.
-    fn names(client: &mut MboxClient) -> Vec<String> {
-        let mailboxes = client.app.mbox_list_readable(&client.session).unwrap();
-        mailboxes
-            .into_iter()
-            .map(|mbox| mbox.name.to_string())
-            .collect()
-    }
-
     /// Every envelope of `mailbox`.
     fn listed(client: &mut MboxClient, mailbox: &str) -> Vec<Envelope> {
         let listed = client.search_envelopes(mailbox, None, None, None, false);
@@ -919,22 +839,6 @@ mod tests {
     }
 
     #[test]
-    fn a_thunderbird_delete_refuses_a_parent() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
-        create(&mut client, "P", None);
-        create(&mut client, "Kid", Some("P"));
-
-        let err = client.delete_mailbox("P").unwrap_err().to_string();
-        assert!(err.contains("it holds `P/Kid`"), "{err}");
-        assert_eq!(names(&mut client), ["P", "P/Kid"]);
-
-        client.delete_mailbox("P/Kid").unwrap();
-        client.delete_mailbox("P").unwrap();
-        assert!(names(&mut client).is_empty());
-        assert!(!root.path().join("P.sbd").exists());
-    }
-
-    #[test]
     fn mbox_flags_round_trip_through_the_shared_flag() {
         let flags = [
             MboxFlag::Seen,
@@ -998,26 +902,6 @@ mod tests {
         assert_eq!(envelope.message_id.as_deref(), Some("1@x"));
         assert_eq!(envelope.in_reply_to, ["0@x"]);
         assert_eq!(envelope.has_attachment, Some(false));
-    }
-
-    #[test]
-    fn the_spool_is_not_deleted() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        let spool = root.path().join("spool.mbox");
-        fs::write(&spool, b"").unwrap();
-        client.session.store.inbox = Some(MboxFsPath::from(spool.as_path()));
-        client.add_message("INBOX", &[], MESSAGE.to_vec()).unwrap();
-        create(&mut client, "A", None);
-
-        for name in ["INBOX", "inbox"] {
-            let err = client.delete_mailbox(name).unwrap_err().to_string();
-            assert!(err.contains("`mbox.inbox`"), "{err}");
-        }
-        assert!(client.delete_mailbox(spool.to_str().unwrap()).is_err());
-
-        let inbox = listed(&mut client, "INBOX");
-        assert_eq!(inbox.len(), 1);
-        assert_eq!(names(&mut client), ["A", "INBOX"]);
     }
 
     #[test]
@@ -1095,15 +979,6 @@ mod tests {
             .unwrap()
             .value;
         assert_eq!(ids, [format!("{id}-3")]);
-    }
-
-    #[test]
-    fn a_directory_is_not_deleted() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        create(&mut client, "Leaf", Some("dir"));
-        let err = client.delete_mailbox("dir").unwrap_err().to_string();
-        assert!(err.contains("directory"), "{err}");
-        assert!(root.path().join("dir/Leaf").is_file());
     }
 
     #[test]

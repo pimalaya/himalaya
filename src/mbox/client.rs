@@ -12,7 +12,7 @@ use std::{
     env,
     fs::{self, File},
     io::{self, Read},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -25,7 +25,7 @@ use io_mbox::{
     lock::MboxLockOptions,
     path::{MboxFsPath, MboxPath},
     pim::MboxPimBackend,
-    store::{INBOX, SBD},
+    store::INBOX,
 };
 use pimalaya_cli::error::CodedError;
 
@@ -275,45 +275,6 @@ pub fn mbox_error(err: MboxClientError) -> anyhow::Error {
     err.into()
 }
 
-/// Suffixes of the side files of other tools, which a listing hides.
-const SIDE_FILE_SUFFIXES: [&str; 3] = [".lock", ".lck", ".msf"];
-
-/// Rejects an mbox name empty, absolute or with a `..`, which would escape
-/// the root, or one a listing hides.
-///
-/// Hidden is a level starting with `.`, ending in a dotlock or Thunderbird
-/// summary suffix, or in `.sbd` when `thunderbird`.
-pub fn validate_mbox_name(name: &str, thunderbird: bool) -> Result<()> {
-    let path = Path::new(name);
-
-    if name.is_empty() {
-        bail!("Mbox name must not be empty");
-    }
-
-    if path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
-        bail!("Invalid mbox name `{name}`: it must be relative and must not contain `..`");
-    }
-
-    for level in name.split('/') {
-        if thunderbird && level.ends_with(SBD) {
-            bail!(
-                "Invalid mbox name `{name}`: `{level}` ends in `{SBD}`, the folder suffix of the Thunderbird layout, which holds the children of a mailbox"
-            );
-        }
-
-        let side = SIDE_FILE_SUFFIXES
-            .iter()
-            .any(|suffix| level.ends_with(suffix));
-        if level.starts_with('.') || side {
-            bail!(
-                "Invalid mbox name `{name}`: `{level}` names a hidden file or the side file of another tool, which no listing shows"
-            );
-        }
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -446,29 +407,5 @@ mod tests {
             assert_eq!(code, Some(ErrorCode::StoreBusy), "{err}");
             assert!(err.to_string().contains("retry"), "{err}");
         }
-    }
-
-    #[test]
-    fn names_stay_under_the_root() {
-        assert!(validate_mbox_name("archive", false).is_ok());
-        assert!(validate_mbox_name("lists/rust", false).is_ok());
-        assert!(validate_mbox_name("", false).is_err());
-        assert!(validate_mbox_name("/etc/passwd", false).is_err());
-        assert!(validate_mbox_name("a/../../b", false).is_err());
-    }
-
-    #[test]
-    fn names_a_listing_hides_are_refused() {
-        for name in [".hidden", "a/.b", "Y.msf", "Z.lock", "Z.lck"] {
-            assert!(validate_mbox_name(name, false).is_err(), "{name}");
-        }
-        assert!(validate_mbox_name("X.sbd", false).is_ok());
-        let err = validate_mbox_name("X.sbd", true).unwrap_err().to_string();
-        assert!(
-            err.contains("folder suffix of the Thunderbird layout"),
-            "{err}"
-        );
-        assert!(validate_mbox_name("a.sbd/b", true).is_err());
-        assert!(validate_mbox_name("a/b", true).is_ok());
     }
 }

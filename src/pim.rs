@@ -51,7 +51,7 @@ use io_pim::{
             PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
             PimMailboxRole, PimMailboxes,
         },
-        message::{PimMessageAdd, PimSent, PimSubmit, pim_file},
+        message::{PimMessageAdd, PimSubmit},
     },
 };
 #[cfg(network)]
@@ -88,7 +88,7 @@ use crate::{
     account::context::Account,
     app::{App, AppVocab},
     cli::resolve_account,
-    error::{ErrorCode, ItemError, page_token_invalid, partial_when, write_item_errors},
+    error::{ErrorCode, ItemError, coded, page_token_invalid, partial_when, write_item_errors},
     listing::counts,
     session::SessionAccount,
     unified::{
@@ -130,7 +130,7 @@ use crate::{mbox::client::mbox_session, mcp};
 /// The size each read buffer starts at, in octets.
 const BUFFER_SIZE: usize = 16 * 1024;
 
-/// The storage of the account, a backend of the contract.
+/// The storage of the account, a backend of the contract or pimdir.
 pub enum Storage {
     /// An IMAP account.
     #[cfg(feature = "imap")]
@@ -208,45 +208,47 @@ impl Storage {
 }
 
 /// The dispatch: each capability of the storage handed to its backend,
-/// named by its trait, its method, its arguments past `io` and its
-/// output.
+/// named by its method, its arguments past `io` and its output; the
+/// contract's errors reported as Himalaya's, pimdir's passed through.
 macro_rules! dispatch {
-    ($($trait:ident::$method:ident($($arg:ident: $ty:ty),*) -> $output:ty;)*) => {$(
-        impl $trait<AppVocab> for Storage {
-            async fn $method(&mut self, io: Io<AppVocab>, $($arg: $ty),*) -> pim::Result<$output> {
+    ($($method:ident($($arg:ident: $ty:ty),*) -> $output:ty;)*) => {
+        impl Storage {$(
+            async fn $method(&mut self, io: Io<AppVocab>, $($arg: $ty),*) -> Result<$output> {
                 match *self {
                     #[cfg(feature = "imap")]
-                    Self::Imap(ref mut imap) => imap.$method(io, $($arg),*).await,
+                    Self::Imap(ref mut imap) => imap.$method(io, $($arg),*).await.map_err(report),
                     #[cfg(feature = "jmap")]
-                    Self::Jmap(ref mut jmap) => jmap.$method(io, $($arg),*).await,
+                    Self::Jmap(ref mut jmap) => jmap.$method(io, $($arg),*).await.map_err(report),
                     #[cfg(feature = "gmail")]
-                    Self::Gmail(ref mut gmail) => gmail.$method(io, $($arg),*).await,
+                    Self::Gmail(ref mut gmail) => {
+                        gmail.$method(io, $($arg),*).await.map_err(report)
+                    }
                     #[cfg(feature = "msgraph")]
-                    Self::Msgraph(ref mut msgraph) => msgraph.$method(io, $($arg),*).await,
+                    Self::Msgraph(ref mut msgraph) => {
+                        msgraph.$method(io, $($arg),*).await.map_err(report)
+                    }
                     #[cfg(feature = "maildir")]
-                    Self::Maildir(ref mut maildir) => maildir.$method(io, $($arg),*).await,
+                    Self::Maildir(ref mut maildir) => {
+                        maildir.$method(io, $($arg),*).await.map_err(report)
+                    }
                     #[cfg(feature = "mbox")]
-                    Self::Mbox(ref mut mbox) => mbox.$method(io, $($arg),*).await,
+                    Self::Mbox(ref mut mbox) => mbox.$method(io, $($arg),*).await.map_err(report),
                     #[cfg(feature = "pimdir")]
                     Self::Pimdir(ref mut pimdir) => pimdir.$method(io, $($arg),*).await,
                 }
             }
-        }
-    )*};
+        )*}
+    };
 }
 
 dispatch! {
-    PimMailboxList::mailbox_list(counts: bool) -> PimMailboxes;
-    PimMailboxCreate::mailbox_create(name: &str, parent: Option<&str>) -> (Option<String>, String);
-    PimMailboxRename::mailbox_rename(mailbox: &str, name: &str) -> (Option<String>, String);
-    PimMailboxDelete::mailbox_delete(mailbox: &str) -> String;
-    PimEnvelopeList::envelope_list(
-        mailbox: &str, page: u32, size: Option<u32>, attachment: bool
-    ) -> PimEnvelopes;
-    PimMessageAdd::message_add(mailbox: &str, message: &[u8], flags: &[PimFlag]) -> Option<String>;
-    PimFlagWrite::flag_write(
-        mailbox: &str, ids: &[&str], flags: &[PimFlag], op: PimFlagOp
-    ) -> PimFlagged;
+    mailbox_list(counts: bool) -> PimMailboxes;
+    mailbox_create(name: &str, parent: Option<&str>) -> (Option<String>, String);
+    mailbox_rename(mailbox: &str, name: &str) -> (Option<String>, String);
+    mailbox_delete(mailbox: &str) -> String;
+    envelope_list(mailbox: &str, page: u32, size: Option<u32>, attachment: bool) -> PimEnvelopes;
+    message_add(mailbox: &str, message: &[u8], flags: &[PimFlag]) -> Option<String>;
+    flag_write(mailbox: &str, ids: &[&str], flags: &[PimFlag], op: PimFlagOp) -> PimFlagged;
 }
 
 /// The `mailbox list` output.
@@ -666,20 +668,16 @@ pub struct SendOutput {
 }
 
 impl SendOutput {
-    /// The receipt of `sent`, its copy asked in `mailbox`, its writes
-    /// `queued` for a sync engine.
-    fn new(sent: PimSent, mailbox: Option<&str>, queued: bool) -> Self {
-        let (id, saved, errors) = match sent {
-            PimSent::Sent => (None, false, Vec::new()),
-            PimSent::Filed(id) => (id, true, Vec::new()),
-            PimSent::Unfiled(err) => {
+    /// The receipt of a sent message, `filed` its copy asked in `mailbox`,
+    /// `None` when not asked, its writes `queued` for a sync engine.
+    fn new(filed: Option<Result<Option<String>>>, mailbox: Option<&str>, queued: bool) -> Self {
+        let (id, saved, errors) = match filed {
+            None => (None, false, Vec::new()),
+            Some(Ok(id)) => (id, true, Vec::new()),
+            Some(Err(err)) => {
                 let mailbox = mailbox.unwrap_or_default();
-                let error = ItemError {
-                    id: None,
-                    code: code(err.code),
-                    error: format!("Message sent, but saving a copy to {mailbox} failed"),
-                    sources: iter::once(err.text).chain(err.sources).collect(),
-                };
+                let text = format!("Message sent, but saving a copy to {mailbox} failed");
+                let error = ItemError::new(None, &coded(err.context(text)));
                 (None, false, vec![error])
             }
         };
@@ -742,8 +740,7 @@ pub fn mailbox_list(
     let mut opened = open(session, &[Capability::MailboxList], false)?;
     let app = &mut opened.app;
     let storage = stored(&mut opened.storage)?;
-    let listing = app.run(|io| storage.mailbox_list(io, cmd.counts));
-    let mut listing = listing.map_err(report)?;
+    let mut listing = app.run(|io| storage.mailbox_list(io, cmd.counts))?;
     let aliases = &opened.account.mailbox_alias;
     alias_roles(aliases, &mut listing.mailboxes, |_alias| {
         #[cfg(feature = "maildir")]
@@ -776,7 +773,7 @@ pub fn mailbox_create(
     let parent = cmd.parent.as_deref();
     let parent = parent.map(|parent| account.resolve_mailbox(parent).to_string());
     let created = app.run(|io| storage.mailbox_create(io, &cmd.name, parent.as_deref()));
-    let (id, name) = created.map_err(report)?;
+    let (id, name) = created?;
     let queued = storage.queues();
     printer.out(MailboxCreateOutput { id, name, queued })
 }
@@ -795,7 +792,7 @@ pub fn mailbox_rename(
     let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
     validate_name(&cmd.name)?;
     let renamed = app.run(|io| storage.mailbox_rename(io, &mailbox, &cmd.name));
-    let (id, name) = renamed.map_err(report)?;
+    let (id, name) = renamed?;
     let queued = storage.queues();
     printer.out(MailboxRenameOutput {
         id,
@@ -817,8 +814,7 @@ pub fn mailbox_delete(
     app.run(|io| storage.open(io)).map_err(report)?;
 
     let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
-    let id = app.run(|io| storage.mailbox_delete(io, &mailbox));
-    let id = id.map_err(report)?;
+    let id = app.run(|io| storage.mailbox_delete(io, &mailbox))?;
     let queued = storage.queues();
     printer.out(MailboxDeleteOutput { id, queued })
 }
@@ -845,8 +841,7 @@ pub fn envelope_list(
     let size = Some(size).filter(|size| *size > 0);
     let mailbox = cmd.mailbox.resolve(account);
     let attachment = cmd.has_attachment;
-    let listing = app.run(|io| storage.envelope_list(io, &mailbox, page, size, attachment));
-    let listing = listing.map_err(report)?;
+    let listing = app.run(|io| storage.envelope_list(io, &mailbox, page, size, attachment))?;
     let rows = Rows {
         datetime_fmt: account.datetime_fmt(),
         local_tz: account.datetime_local_tz(),
@@ -882,8 +877,7 @@ pub fn flag_write(
     };
     let (mailbox, ids) = (mailbox.resolve(account), ids.ids());
     let flags = Vec::from_iter(flags.inner.iter().map(PimFlag::from));
-    let written = app.run(|io| storage.flag_write(io, &mailbox, &ids, &flags, op));
-    let written = written.map_err(report)?;
+    let written = app.run(|io| storage.flag_write(io, &mailbox, &ids, &flags, op))?;
     let errors = item_errors(written.errors);
     let errors = Outcome { value: (), errors }.sorted_by(&ids).errors;
 
@@ -977,14 +971,15 @@ pub fn message_send(
         )
     });
 
-    let output = SendOutput::new(sent.map_err(report)?, mailbox, queued);
+    let output = SendOutput::new(sent?, mailbox, queued);
     printer.out(&output)?;
     partial_when(&output.errors)
 }
 
 /// Submits `message` through `smtp` when given, else through the storage
 /// when it submits (JMAP, Gmail, Graph, pimdir), then files its copy in
-/// `mailbox` with `flags`.
+/// `mailbox` with `flags`: the filing, `None` when no copy is asked, a
+/// failure never failing the send.
 async fn send(
     io: Io<AppVocab>,
     #[cfg(feature = "smtp")] smtp: Option<&mut SmtpPimBackend>,
@@ -992,10 +987,13 @@ async fn send(
     mailbox: Option<&str>,
     message: &[u8],
     flags: &[PimFlag],
-) -> pim::Result<PimSent> {
+) -> Result<Option<Result<Option<String>>>> {
     #[cfg(feature = "smtp")]
     let submitted = match smtp {
-        Some(smtp) => smtp.submit(io, message).await.map(|()| true)?,
+        Some(smtp) => {
+            smtp.submit(io, message).await.map_err(report)?;
+            true
+        }
         None => false,
     };
     #[cfg(not(feature = "smtp"))]
@@ -1004,18 +1002,21 @@ async fn send(
     if !submitted {
         match &mut storage {
             #[cfg(feature = "jmap")]
-            Some(Storage::Jmap(jmap)) => jmap.submit(io, message).await?,
+            Some(Storage::Jmap(jmap)) => jmap.submit(io, message).await.map_err(report)?,
             #[cfg(feature = "gmail")]
-            Some(Storage::Gmail(gmail)) => gmail.submit(io, message).await?,
+            Some(Storage::Gmail(gmail)) => gmail.submit(io, message).await.map_err(report)?,
             #[cfg(feature = "msgraph")]
-            Some(Storage::Msgraph(msgraph)) => msgraph.submit(io, message).await?,
+            Some(Storage::Msgraph(msgraph)) => msgraph.submit(io, message).await.map_err(report)?,
             #[cfg(feature = "pimdir")]
             Some(Storage::Pimdir(pimdir)) => pimdir.submit(io, message).await?,
-            _ => return Err(PimError::new(PimErrorCode::Unsupported, "submit")),
+            _ => return Err(report(PimError::new(PimErrorCode::Unsupported, "submit"))),
         }
     }
 
-    Ok(pim_file(io, storage.zip(mailbox), message, flags).await)
+    let Some((storage, mailbox)) = storage.zip(mailbox) else {
+        return Ok(None);
+    };
+    Ok(Some(storage.message_add(io, mailbox, message, flags).await))
 }
 
 /// Resolves the account the session names, refuses the first of
@@ -1433,6 +1434,7 @@ fn code(code: PimErrorCode) -> Option<ErrorCode> {
         PimErrorCode::RateLimited => Some(ErrorCode::RateLimited),
         PimErrorCode::MailboxDuplicate => Some(ErrorCode::MailboxDuplicate),
         PimErrorCode::MessageNotFound => Some(ErrorCode::MessageNotFound),
+        PimErrorCode::Busy => Some(ErrorCode::StoreBusy),
         PimErrorCode::Unsupported => Some(ErrorCode::CapabilityMissing),
         PimErrorCode::Secret
         | PimErrorCode::Session
