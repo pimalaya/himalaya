@@ -16,3 +16,4 @@ Himalaya v3 is the reference of the migration: these are reproduced as v3 does t
 - `message read --seen` on JMAP ignores an `Email/set` refusal of `$seen` yet prints `\Seen` among the flags; Maildir and mbox do the same with an item error of their seen write. Found 2026-12-16.
 - The mbox not-found text "not found in mbox {path}" leaves the path unquoted, unlike every other backend. Found 2026-12-16.
 - `attachment download` refusals "No part with id ..." and "No attachment with id ..." carry no code and print `null`. Found 2026-12-16.
+- Graph `envelope list` computes `$skip` with a wrapping multiplication, so a huge page wraps around. Found 2026-12-16.

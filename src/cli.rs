@@ -303,39 +303,39 @@ impl Command {
 
         match self {
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Mailbox(MailboxCommand::List(cmd)) => pim::mailbox_list(printer, account, cmd),
+            Self::Mailbox(MailboxCommand::List(cmd)) => pim::mailbox_list(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(MailboxCommand::Create(cmd)) => {
                 session.email = None;
-                pim::mailbox_create(printer, account, cmd)
+                pim::mailbox_create(printer, session, cmd)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(MailboxCommand::Rename(cmd)) => {
                 session.email = None;
-                pim::mailbox_rename(printer, account, cmd)
+                pim::mailbox_rename(printer, session, cmd)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(MailboxCommand::Delete(cmd)) => {
                 session.email = None;
-                pim::mailbox_delete(printer, account, cmd)
+                pim::mailbox_delete(printer, session, cmd)
             }
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Envelope(EnvelopeCommand::List(cmd)) => pim::envelope_list(printer, account, cmd),
+            Self::Envelope(EnvelopeCommand::List(cmd)) => pim::envelope_list(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Message(MessageCommand::Send(cmd)) => pim::message_send(printer, account, cmd),
+            Self::Message(MessageCommand::Send(cmd)) => pim::message_send(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Message(MessageCommand::Add(cmd)) => pim::message_add(printer, account, cmd),
+            Self::Message(MessageCommand::Add(cmd)) => pim::message_add(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Copy(cmd)) => {
-                pim::message_copy(printer, account, (cmd.ids, cmd.from, cmd.to), false)
+                pim::message_copy(printer, session, (cmd.ids, cmd.from, cmd.to), false)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Move(cmd)) => {
-                pim::message_copy(printer, account, (cmd.ids, cmd.from, cmd.to), true)
+                pim::message_copy(printer, session, (cmd.ids, cmd.from, cmd.to), true)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Delete(cmd)) => {
-                pim::message_delete(printer, account, cmd)
+                pim::message_delete(printer, session, cmd)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Envelope(cmd) => run_shared(
@@ -346,11 +346,11 @@ impl Command {
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Flag(cmd) => pim::flag_write(printer, account, cmd),
+            Self::Flag(cmd) => pim::flag_write(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Parse(cmd)) => cmd.execute(printer),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Message(MessageCommand::Read(cmd)) => pim::message_read(printer, account, cmd),
+            Self::Message(MessageCommand::Read(cmd)) => pim::message_read(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(cmd) => run_shared(
                 printer,
@@ -360,7 +360,7 @@ impl Command {
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Attachment(cmd) => pim::attachment(printer, account, cmd),
+            Self::Attachment(cmd) => pim::attachment(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Vacation(cmd) => run_vacation(printer, session, cmd),
 

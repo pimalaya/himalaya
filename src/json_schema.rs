@@ -16,6 +16,8 @@ use pimalaya_cli::output::Bytes;
 use pimalaya_cli::output::SavedOutput;
 use pimalaya_cli::{clap::commands::json_schema::JsonSchemaRegistry, error::ErrorReport};
 use schemars::JsonSchema;
+#[cfg(any(backend, feature = "smtp"))]
+use serde_json::Value;
 
 use crate::error::ErrorCode;
 #[cfg(any(
@@ -71,21 +73,39 @@ pub fn registry() -> JsonSchemaRegistry {
         insert!("himalaya-mailbox-create", crate::pim::MailboxCreateOutput);
         insert!("himalaya-mailbox-rename", crate::pim::MailboxRenameOutput);
         insert!("himalaya-mailbox-delete", crate::pim::MailboxDeleteOutput);
-        insert!("himalaya-envelope-list", crate::pim::EnvelopeListOutput);
+        insert!(
+            "himalaya-envelope-list",
+            crate::unified::envelope::list::EnvelopeListOutput
+        );
         insert!(
             "himalaya-envelope-search",
             crate::unified::envelope::list::EnvelopeListOutput
         );
-        insert!("himalaya-flag-add", crate::pim::FlagOutput);
-        insert!("himalaya-flag-set", crate::pim::FlagOutput);
-        insert!("himalaya-flag-remove", crate::pim::FlagOutput);
+        for (op, done) in [("add", "added"), ("set", "set"), ("remove", "removed")] {
+            let key = format!("himalaya-flag-{op}");
+            insert!(&key, crate::pim::FlagOutput);
+            let mut title = format!("Flag{op}Output");
+            title[4..5].make_ascii_uppercase();
+            let text = format!("The `flag {op}` output, naming the flags that were {done}.");
+            describe(&mut registry, &key, &title, &text, None);
+        }
         insert!(
             "himalaya-message-add",
             crate::unified::message::handler::MessageRouteOutput
         );
-        insert!("himalaya-message-copy", crate::pim::CopyOutput);
-        insert!("himalaya-message-move", crate::pim::CopyOutput);
-        insert!("himalaya-message-send", crate::pim::SendOutput);
+        for (op, done) in [("copy", "copied"), ("move", "moved")] {
+            let key = format!("himalaya-message-{op}");
+            insert!(&key, crate::pim::CopyOutput);
+            let mut title = format!("Message{op}Output");
+            title[7..8].make_ascii_uppercase();
+            let text = format!("The `message {op}` output: how many messages were {done}.");
+            let count = format!("How many of the given messages were {done}.");
+            describe(&mut registry, &key, &title, &text, Some(&count));
+        }
+        insert!(
+            "himalaya-message-send",
+            crate::unified::message::handler::MessageRouteOutput
+        );
         insert!(
             "himalaya-message-read",
             ViewOrRaw<crate::unified::message::read::MessageReadOutput>
@@ -727,6 +747,32 @@ pub fn registry() -> JsonSchemaRegistry {
     insert!("himalaya-item-error", crate::error::ItemError);
 
     registry
+}
+
+/// Gives the schema of `key` the `title` and `description` of the output
+/// its command printed on its own, and its `count` property the `count`
+/// description, for an output several commands share.
+#[cfg(any(backend, feature = "smtp"))]
+fn describe(
+    registry: &mut JsonSchemaRegistry,
+    key: &str,
+    title: &str,
+    description: &str,
+    count: Option<&str>,
+) {
+    let Some(Value::Object(schema)) = registry.schemas.get_mut(key) else {
+        return;
+    };
+
+    schema.insert("title".into(), title.into());
+    schema.insert("description".into(), description.into());
+
+    let property = schema
+        .get_mut("properties")
+        .and_then(|p| p.get_mut("count"));
+    if let (Some(count), Some(Value::Object(property))) = (count, property) {
+        property.insert("description".into(), count.into());
+    }
 }
 
 /// What a reading command prints: the item, or the message bytes.

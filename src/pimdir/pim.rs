@@ -51,7 +51,9 @@ impl PimdirPimBackend {
     pub async fn mailbox_list<V>(&mut self, _io: Io<V>, counts: bool) -> Result<PimMailboxes> {
         let listed = self.client.list_mailboxes(counts)?;
         let mailboxes = listed.into_iter().map(|mailbox| PimMailbox {
-            role: mailbox.role.and_then(|r| PimMailboxRole::known(r.as_str())),
+            role: mailbox
+                .role
+                .map(|role| PimMailboxRole::parse(role.as_str())),
             id: mailbox.id,
             name: mailbox.name,
             total: mailbox.total,
@@ -109,9 +111,10 @@ impl PimdirPimBackend {
         size: Option<u32>,
         attachment: bool,
     ) -> Result<PimEnvelopes> {
+        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
         let listed = self
             .client
-            .list_envelopes_counted(mailbox, Some(page), size, attachment);
+            .list_envelopes_counted(&mailbox, Some(page), size, attachment);
         let (listed, total) = listed?;
         let address = |address: Address| PimAddress {
             name: address.name,
@@ -183,8 +186,9 @@ impl PimdirPimBackend {
             return Ok(None);
         }
 
+        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
         let flags = Vec::from_iter(flags.iter().map(|flag| Flag::from_raw(flag.raw.as_str())));
-        let staged = self.client.add_message(mailbox, &flags, message.to_vec());
+        let staged = self.client.add_message(&mailbox, &flags, message.to_vec());
         Ok(Some(staged?.link_id))
     }
 

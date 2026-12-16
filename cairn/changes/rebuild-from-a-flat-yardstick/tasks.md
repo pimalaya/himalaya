@@ -62,8 +62,10 @@ change: rebuild-from-a-flat-yardstick
 - [x] 2: flag add, remove, set
 - [x] 3a: message add, copy, move, delete
 - [x] 3b: message read; attachment list, download
+- [x] Conformance pass back to v3 (2026-12-16)
 - [ ] 4: message write, reply, forward
 - [ ] 5: envelope search
 - [ ] 6: vacation get, set
-- [ ] Tests and parity at the end, then src/unified and examples/flat deleted
+- [x] examples/flat deleted once v3 became the reference (2026-12-16)
+- [ ] Tests and parity at the end, then src/unified deleted
 - [ ] Git pins, relock, spec fold and log

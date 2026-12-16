@@ -27,6 +27,8 @@ use crate::maildir::client::MaildirClient;
 use crate::mbox::client::MboxClient;
 #[cfg(feature = "msgraph")]
 use crate::msgraph::client::MsgraphClient;
+#[cfg(any(backend, feature = "smtp"))]
+use crate::pim::Opened;
 #[cfg(feature = "pimdir")]
 use crate::pimdir::client::PimdirClient;
 #[cfg(feature = "sieve")]
@@ -50,6 +52,9 @@ pub struct Session<'a> {
     /// The client of the unified commands.
     #[cfg(any(backend, feature = "smtp"))]
     pub email: Option<(Account, EmailClient)>,
+    /// The account the unified commands on the PIM contract run over.
+    #[cfg(any(backend, feature = "smtp"))]
+    pub pim: Option<Opened>,
     /// The client of the `imap` commands.
     #[cfg(feature = "imap")]
     pub imap: Option<(Account, ImapClient)>,
@@ -126,6 +131,8 @@ impl<'a> Session<'a> {
             account,
             #[cfg(any(backend, feature = "smtp"))]
             email: None,
+            #[cfg(any(backend, feature = "smtp"))]
+            pim: None,
             #[cfg(feature = "imap")]
             imap: None,
             #[cfg(feature = "jmap")]
@@ -151,7 +158,7 @@ impl<'a> Session<'a> {
     /// runs over it rather than connecting first.
     pub fn is_connected(&self) -> bool {
         #[cfg(any(backend, feature = "smtp"))]
-        return self.email.is_some();
+        return self.email.is_some() || self.pim.is_some();
 
         #[cfg(not(any(backend, feature = "smtp")))]
         false

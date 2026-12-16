@@ -13,7 +13,7 @@
 //! The storage a command reaches is the one [`Resolution`] picks, so
 //! `--backend` and the refusals stay the unified commands'.
 
-use std::{collections::HashMap, fmt, iter};
+use std::{fmt, iter};
 #[cfg(network)]
 use std::{net::Ipv4Addr, sync::Arc};
 
@@ -26,6 +26,7 @@ use io_gmail::pim::{GmailPimBackend, GmailPimConfig};
 use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 #[cfg(feature = "imap")]
 use io_imap::{
+    client::ImapSession,
     pim::{ImapPimBackend, ImapPimConfig},
     send::IMAP_MAX_MESSAGE_LEN,
     session::{ImapSessionOpenOptions, ImapSessionTransport},
@@ -43,14 +44,15 @@ use io_mbox::pim::MboxPimBackend;
 use io_msgraph::pim::{MsgraphPimBackend, MsgraphPimConfig};
 #[cfg(network)]
 use io_net::connect::NetProfile;
+#[cfg(feature = "smtp")]
+use io_net_std::NetProfileAddError;
 use io_pim::{
     error::{self as pim, PimError, PimErrorCode},
     mail::{
         envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
         flag::{PimFlag, PimFlagIana, PimFlagOp, PimFlagWrite, PimFlagged},
         mailbox::{
-            PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
-            PimMailboxRole, PimMailboxes,
+            PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename, PimMailboxes,
         },
         message::{
             PimDeletion, PimMessage, PimMessageAdd, PimMessageCopy, PimMessageDelete,
@@ -69,6 +71,8 @@ use io_smtp::{
     send::SMTP_MAX_REPLY_LEN,
     session::{SmtpSessionOpenOptions, transport::SmtpSessionTransport},
 };
+#[cfg(feature = "smtp")]
+use log::debug;
 use pimalaya_cli::{
     error::with_code,
     listing::{Listing, ListingPage},
@@ -94,12 +98,15 @@ use crate::{
     cli::resolve_account,
     error::{ErrorCode, ItemError, coded, page_token_invalid, partial_when, write_item_errors},
     listing::counts,
-    session::SessionAccount,
+    session::{Session, SessionAccount},
     unified::{
         attachment::cli::AttachmentCommand,
         backend::Backend,
         capability::{self, Capability, Resolution},
-        email::{mailbox::validate_name, outcome::Outcome},
+        email::{
+            mailbox::{Mailbox, MailboxRole, validate_name},
+            outcome::Outcome,
+        },
         envelope::list::EnvelopeListCommand,
         flag::{arg::MessageIdsArg, cli::FlagCommand},
         mailbox::{
@@ -266,7 +273,7 @@ dispatch! {
     flag_write(mailbox: &str, ids: &[&str], flags: &[PimFlag], op: PimFlagOp) -> PimFlagged;
 }
 
-/// The `mailbox list` output.
+/// The `mailbox list` output, the mailboxes of the account.
 #[derive(Serialize, JsonSchema)]
 pub struct MailboxListOutput {
     /// The name of the account listed.
@@ -285,39 +292,19 @@ pub struct MailboxListOutput {
     pub errors: Vec<ItemError>,
 }
 
-/// A mailbox.
-#[derive(Serialize, JsonSchema)]
-pub struct Mailbox {
-    /// The id commands take.
-    pub id: String,
-    /// The name shown.
-    pub name: String,
-    /// The role, `null` for none.
-    pub role: Option<&'static str>,
-    /// The number of messages, with `--counts`.
-    pub total: Option<u64>,
-    /// The number of unread messages, with `--counts`.
-    pub unread: Option<u64>,
-}
-
 impl MailboxListOutput {
     /// The output of `listing`, each item error under Himalaya's code.
-    fn new(
-        account: String,
-        backend: Option<&'static str>,
-        counts: bool,
-        listing: PimMailboxes,
-    ) -> Self {
+    fn new(account: String, counts: bool, listing: PimMailboxes) -> Self {
         let mailboxes = listing.mailboxes.into_iter().map(|m| Mailbox {
             id: m.id,
             name: m.name,
-            role: m.role.map(PimMailboxRole::name),
+            role: m.role.map(|role| MailboxRole::parse(role.name())),
             total: m.total,
             unread: m.unread,
         });
         Self {
             account,
-            backend,
+            backend: None,
             counts,
             mailboxes: mailboxes.collect(),
             errors: item_errors(listing.errors),
@@ -331,7 +318,8 @@ impl fmt::Display for MailboxListOutput {
 
         for mailbox in &self.mailboxes {
             let id = sanitize::text(&mailbox.id).into_owned();
-            let mut row = vec![id, mailbox.role.unwrap_or_default().to_string()];
+            let role = mailbox.role.as_ref().map(ToString::to_string);
+            let mut row = vec![id, role.unwrap_or_default()];
             if self.counts {
                 row.push(counts(mailbox.unread, mailbox.total));
             }
@@ -424,8 +412,8 @@ impl fmt::Display for MailboxDeleteOutput {
 }
 
 /// The `envelope list` output, the rows of the plain listing computed up
-/// front.
-#[derive(Serialize, JsonSchema)]
+/// front, its schema v3's [`crate::unified::envelope::list`] one.
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvelopeListOutput {
     /// The name of the account listed.
@@ -457,7 +445,7 @@ pub struct EnvelopeListOutput {
 }
 
 /// An envelope.
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Envelope {
     /// The id commands take.
@@ -482,8 +470,8 @@ pub struct Envelope {
     pub has_attachment: Option<bool>,
 }
 
-/// A flag.
-#[derive(Serialize, JsonSchema)]
+/// A flag, serialized as v3's [`crate::unified::email::flag::Flag`].
+#[derive(Serialize)]
 pub struct Flag {
     /// The flag as the backend spells it.
     pub raw: String,
@@ -500,6 +488,7 @@ pub struct FlagOutput {
     #[serde(skip)]
     pub op: PimFlagOp,
     /// The flags written.
+    #[schemars(with = "Vec<crate::unified::email::flag::Flag>")]
     pub flags: Vec<Flag>,
     /// How many of the given messages were acted on.
     pub count: usize,
@@ -528,7 +517,7 @@ impl fmt::Display for FlagOutput {
 }
 
 /// An address.
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize)]
 pub struct Address {
     /// The display name.
     pub name: Option<String>,
@@ -664,8 +653,9 @@ impl fmt::Display for EnvelopeListOutput {
 
 /// The `message send` receipt: the copy's id and whether one was saved,
 /// whether the message was sent or queued for a sync engine to send, and
-/// the failure of a copy saved after the send.
-#[derive(Serialize, JsonSchema)]
+/// the failure of a copy saved after the send; its schema v3's
+/// [`MessageRouteOutput`] one.
+#[derive(Serialize)]
 pub struct SendOutput {
     /// The id of the saved copy, `null` when not saved or not returned by
     /// the backend.
@@ -763,6 +753,7 @@ impl fmt::Display for CopyOutput {
 /// The `message delete` output: what was done, and to how many messages.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(rename = "MessageDeleteOutput")]
 pub struct DeleteOutput {
     /// What became of the messages.
     pub action: DeleteAction,
@@ -822,10 +813,10 @@ pub enum DeleteAction {
     Flagged,
 }
 
-/// An account opened for a command: its merged settings, the storage
-/// resolved, the `smtp` block when it sends, and the App the command runs
-/// on, its read buffer bound.
-struct Opened {
+/// An account opened for the commands of a session: its merged settings,
+/// the storage resolved, the `smtp` block when it sends, and the App the
+/// commands run on, its read buffer bound.
+pub struct Opened {
     name: String,
     account: Account,
     resolution: Resolution,
@@ -840,129 +831,176 @@ struct Opened {
     memo: Arc<PimSecretMemo>,
 }
 
+impl Opened {
+    /// Whether a command lost the storage's connection, every later one
+    /// being refused: a session opens the account again rather than keep
+    /// it.
+    fn is_lost(&self) -> bool {
+        match &self.storage {
+            #[cfg(feature = "imap")]
+            Some(Storage::Imap(imap)) => imap.session.as_ref().is_some_and(ImapSession::is_lost),
+            _ => false,
+        }
+    }
+}
+
+/// Runs `command` over the account the session keeps opened, refused
+/// first when the account does not serve `capabilities` (nor `--no-save`
+/// with `no_copy`), a refusal keeping it; opened when none is kept, and
+/// dropped once the command fails or loses its connection.
+fn kept(
+    session: &mut Session,
+    capabilities: &[Capability],
+    no_copy: bool,
+    command: impl FnOnce(&mut Opened) -> Result<()>,
+) -> Result<()> {
+    if let Some(opened) = &session.pim {
+        opened.resolution.require(capabilities)?;
+        if no_copy {
+            opened.resolution.require_no_copy()?;
+        }
+    }
+
+    let opened = match &mut session.pim {
+        Some(opened) => opened,
+        slot => slot.insert(open(session.account, capabilities, no_copy)?),
+    };
+    let result = command(opened);
+
+    if result.is_err() || opened.is_lost() {
+        session.pim = None;
+    }
+
+    result
+}
+
 /// Lists the mailboxes of the account, the role aliases laid over them.
 pub fn mailbox_list(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MailboxListCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &[Capability::MailboxList], false)?;
-    let app = &mut opened.app;
-    let storage = stored(&mut opened.storage)?;
-    let mut listing = app.run(|io| storage.mailbox_list(io, cmd.counts))?;
-    let aliases = &opened.account.mailbox_alias;
-    alias_roles(aliases, &mut listing.mailboxes, |_alias| {
-        #[cfg(feature = "maildir")]
-        if let Storage::Maildir(maildir) = &*storage {
-            let found = app.run(|io| maildir_resolve(io, &maildir.store, _alias));
-            return found.ok().map(|maildir| maildir.path().to_string());
-        }
-        None
-    });
+    kept(session, &[Capability::MailboxList], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        let listing = app.run(|io| storage.mailbox_list(io, cmd.counts))?;
+        let mut output = MailboxListOutput::new(opened.name.clone(), cmd.counts, listing);
+        account.apply_role_aliases(&mut output.mailboxes, |_alias| {
+            #[cfg(feature = "maildir")]
+            if let Storage::Maildir(maildir) = &*storage {
+                let found = app.run(|io| maildir_resolve(io, &maildir.store, _alias));
+                return found.ok().map(|maildir| maildir.path().to_string());
+            }
+            None
+        });
 
-    let backend = opened.resolution.storage.map(Backend::as_str);
-    let output = MailboxListOutput::new(opened.name, backend, cmd.counts, listing);
-    printer.out(&output)?;
-    partial_when(&output.errors)
+        output.backend = opened.resolution.storage.map(Backend::as_str);
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
 }
 
 /// Creates a mailbox at the top of the account or under `--parent`, its
 /// alias resolved.
 pub fn mailbox_create(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MailboxCreateCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &[Capability::MailboxCreate], false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
-    validate_name(&cmd.name)?;
+    kept(session, &[Capability::MailboxCreate], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
+        validate_name(&cmd.name)?;
 
-    let parent = cmd.parent.as_deref();
-    let parent = parent.map(|parent| account.resolve_mailbox(parent).to_string());
-    let created = app.run(|io| storage.mailbox_create(io, &cmd.name, parent.as_deref()));
-    let (id, name) = created?;
-    let queued = storage.queues();
-    printer.out(MailboxCreateOutput { id, name, queued })
+        let parent = cmd.parent.as_deref();
+        let parent = parent.map(|parent| account.resolve_mailbox(parent).to_string());
+        let created = app.run(|io| storage.mailbox_create(io, &cmd.name, parent.as_deref()));
+        let (id, name) = created?;
+        let queued = storage.queues();
+        printer.out(MailboxCreateOutput { id, name, queued })
+    })
 }
 
 /// Renames the last level of a mailbox, its alias resolved.
 pub fn mailbox_rename(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MailboxRenameCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &[Capability::MailboxRename], false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &[Capability::MailboxRename], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
-    validate_name(&cmd.name)?;
-    let renamed = app.run(|io| storage.mailbox_rename(io, &mailbox, &cmd.name));
-    let (id, name) = renamed?;
-    let queued = storage.queues();
-    printer.out(MailboxRenameOutput {
-        id,
-        name,
-        mailbox,
-        queued,
+        let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
+        validate_name(&cmd.name)?;
+        let renamed = app.run(|io| storage.mailbox_rename(io, &mailbox, &cmd.name));
+        let (id, name) = renamed?;
+        let queued = storage.queues();
+        printer.out(MailboxRenameOutput {
+            id,
+            name,
+            mailbox,
+            queued,
+        })
     })
 }
 
 /// Deletes a mailbox and the messages it holds, its alias resolved.
 pub fn mailbox_delete(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MailboxDeleteCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &[Capability::MailboxDelete], false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &[Capability::MailboxDelete], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
-    let id = app.run(|io| storage.mailbox_delete(io, &mailbox))?;
-    let queued = storage.queues();
-    printer.out(MailboxDeleteOutput { id, queued })
+        let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
+        let id = app.run(|io| storage.mailbox_delete(io, &mailbox))?;
+        let queued = storage.queues();
+        printer.out(MailboxDeleteOutput { id, queued })
+    })
 }
 
 /// Lists one page of envelopes of a mailbox, most recent first.
 pub fn envelope_list(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: EnvelopeListCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &[Capability::EnvelopeList], false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &[Capability::EnvelopeList], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let page = match &cmd.page_token.token {
-        None => cmd.page,
-        Some(token) => {
-            let page = token.parse().ok().filter(|page: &u32| *page > 0);
-            page.ok_or_else(|| page_token_invalid(token))?
-        }
-    };
-    let size = cmd.page_size.unwrap_or(account.envelopes_list_page_size());
-    let size = Some(size).filter(|size| *size > 0);
-    let mailbox = cmd.mailbox.resolve(account);
-    let attachment = cmd.has_attachment;
-    let listing = app.run(|io| storage.envelope_list(io, &mailbox, page, size, attachment))?;
-    let rows = Rows {
-        datetime_fmt: account.datetime_fmt(),
-        local_tz: account.datetime_local_tz(),
-        recipient: cmd.recipient,
-    };
+        let page = match &cmd.page_token.token {
+            None => cmd.page,
+            Some(token) => {
+                let page = token.parse().ok().filter(|page: &u32| *page > 0);
+                page.ok_or_else(|| page_token_invalid(token))?
+            }
+        };
+        let size = cmd.page_size.unwrap_or(account.envelopes_list_page_size());
+        let size = Some(size).filter(|size| *size > 0);
+        let mailbox = cmd.mailbox.resolve(account);
+        let attachment = cmd.has_attachment;
+        let listing = app.run(|io| storage.envelope_list(io, &mailbox, page, size, attachment))?;
+        let rows = Rows {
+            datetime_fmt: account.datetime_fmt(),
+            local_tz: account.datetime_local_tz(),
+            recipient: cmd.recipient,
+        };
 
-    let backend = opened.resolution.storage.map(Backend::as_str);
-    let page = (page, size);
-    let name = opened.name.clone();
-    let output = EnvelopeListOutput::new(name, backend, mailbox, page, rows, listing);
-    printer.out(&output)?;
-    partial_when(&output.errors)
+        let backend = opened.resolution.storage.map(Backend::as_str);
+        let page = (page, size);
+        let name = opened.name.clone();
+        let output = EnvelopeListOutput::new(name, backend, mailbox, page, rows, listing);
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
 }
 
 /// Adds, removes or sets flags on messages of a mailbox, its alias
@@ -971,44 +1009,47 @@ pub fn envelope_list(
 /// receipt names.
 pub fn flag_write(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: FlagCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &cmd.capabilities(), false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &cmd.capabilities(), false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let (op, mailbox, ids, flags) = match cmd {
-        FlagCommand::Add(cmd) => (PimFlagOp::Add, cmd.mailbox, cmd.message_ids, cmd.flags),
-        FlagCommand::Remove(cmd) => (PimFlagOp::Remove, cmd.mailbox, cmd.message_ids, cmd.flags),
-        FlagCommand::Set(cmd) => (PimFlagOp::Set, cmd.mailbox, cmd.message_ids, cmd.flags),
-    };
-    let (mailbox, ids) = (mailbox.resolve(account), ids.ids());
-    let flags = Vec::from_iter(flags.inner.iter().map(PimFlag::from));
-    let written = app.run(|io| storage.flag_write(io, &mailbox, &ids, &flags, op))?;
-    let errors = sorted_errors(written.errors, &ids);
-
-    let flags = flags.iter().map(|flag| {
-        #[allow(unreachable_patterns)]
-        let raw = match storage {
-            #[cfg(feature = "jmap")]
-            Storage::Jmap(_) => jmap_keyword(flag),
-            _ => flag.raw.clone(),
+        let (op, mailbox, ids, flags) = match cmd {
+            FlagCommand::Add(cmd) => (PimFlagOp::Add, cmd.mailbox, cmd.message_ids, cmd.flags),
+            FlagCommand::Remove(cmd) => {
+                (PimFlagOp::Remove, cmd.mailbox, cmd.message_ids, cmd.flags)
+            }
+            FlagCommand::Set(cmd) => (PimFlagOp::Set, cmd.mailbox, cmd.message_ids, cmd.flags),
         };
-        let iana = PimFlag::from_raw(raw.as_str()).iana.map(PimFlagIana::name);
-        Flag { raw, iana }
-    });
+        let (mailbox, ids) = (mailbox.resolve(account), ids.ids());
+        let flags = Vec::from_iter(flags.inner.iter().map(PimFlag::from));
+        let written = app.run(|io| storage.flag_write(io, &mailbox, &ids, &flags, op))?;
+        let errors = sorted_errors(written.errors, &ids);
 
-    let output = FlagOutput {
-        op,
-        flags: flags.collect(),
-        count: written.count,
-        queued: storage.queues(),
-        errors,
-    };
-    printer.out(&output)?;
-    partial_when(&output.errors)
+        let flags = flags.iter().map(|flag| {
+            #[allow(unreachable_patterns)]
+            let raw = match storage {
+                #[cfg(feature = "jmap")]
+                Storage::Jmap(_) => jmap_keyword(flag),
+                _ => flag.raw.clone(),
+            };
+            let iana = PimFlag::from_raw(raw.as_str()).iana.map(PimFlagIana::name);
+            Flag { raw, iana }
+        });
+
+        let output = FlagOutput {
+            op,
+            flags: flags.collect(),
+            count: written.count,
+            queued: storage.queues(),
+            errors,
+        };
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
 }
 
 /// Sends a raw message through the storage when it submits (JMAP, Gmail,
@@ -1017,36 +1058,37 @@ pub fn flag_write(
 /// Items itself, so its copy is always asked, whatever the mailbox.
 pub fn message_send(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MessageSendCommand,
 ) -> Result<()> {
     let mut capabilities = vec![Capability::Submit];
     if cmd.save.is_some() {
         capabilities.insert(0, Capability::SubmitCopy);
     }
-    let mut opened = open(session, &capabilities, cmd.no_save)?;
-    let sender = opened.resolution.sender;
+    kept(session, &capabilities, cmd.no_save, |opened| {
+        let sender = opened.resolution.sender;
 
-    if let Some(storage) = &mut opened.storage {
-        opened.app.run(|io| storage.open(io)).map_err(report)?;
-    }
+        if let Some(storage) = &mut opened.storage {
+            opened.app.run(|io| storage.open(io)).map_err(report)?;
+        }
 
-    let message = cmd.message.parse()?;
-    let account = &opened.account;
-    let save = account.resolve_save(cmd.save.as_deref(), cmd.no_save, true);
-    let mut mailbox = save.map(|mailbox| account.resolve_mailbox(mailbox).to_string());
-    if sender == Some(Backend::Msgraph) {
-        mailbox.get_or_insert_with(|| String::from("sent"));
-    } else if mailbox.is_some() {
-        opened.resolution.require(&[Capability::MessageAdd])?;
-    }
+        let message = cmd.message.parse()?;
+        let account = &opened.account;
+        let save = account.resolve_save(cmd.save.as_deref(), cmd.no_save, true);
+        let mut mailbox = save.map(|mailbox| account.resolve_mailbox(mailbox).to_string());
+        if sender == Some(Backend::Msgraph) {
+            mailbox.get_or_insert_with(|| String::from("sent"));
+        } else if mailbox.is_some() {
+            opened.resolution.require(&[Capability::MessageAdd])?;
+        }
 
-    let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
-    let mailbox = mailbox.as_deref();
-    let (filed, queued) = deliver(&mut opened, mailbox, &message, &flags)?;
-    let output = SendOutput::new(filed, mailbox, queued);
-    printer.out(&output)?;
-    partial_when(&output.errors)
+        let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
+        let mailbox = mailbox.as_deref();
+        let (filed, queued) = deliver(opened, mailbox, &message, &flags)?;
+        let output = SendOutput::new(filed, mailbox, queued);
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
 }
 
 /// Adds a raw message to a mailbox, its alias resolved, with the flags
@@ -1055,47 +1097,47 @@ pub fn message_send(
 /// keeping its own copy.
 pub fn message_add(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MessageAddCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &cmd.capabilities(), false)?;
-
-    if let Some(storage) = &mut opened.storage {
-        opened.app.run(|io| storage.open(io)).map_err(report)?;
-    }
-
-    let message = cmd.message.parse()?;
-    let mailbox = opened.account.resolve_mailbox(&cmd.mailbox).to_string();
-    let flags = Vec::from_iter(cmd.flag.iter().map(PimFlag::from));
-    let queued = opened.storage.as_ref().is_some_and(Storage::queues);
-
-    let outcome = if !cmd.send {
-        let storage = stored(&mut opened.storage)?;
-        let added = opened
-            .app
-            .run(|io| storage.message_add(io, &mailbox, &message, &flags));
-        MessageOutcome::Saved {
-            id: added?,
-            sent: false,
+    kept(session, &cmd.capabilities(), false, |opened| {
+        if let Some(storage) = &mut opened.storage {
+            opened.app.run(|io| storage.open(io)).map_err(report)?;
         }
-    } else {
-        if opened.resolution.sender != Some(Backend::Msgraph) {
-            opened.resolution.require(&[Capability::MessageAdd])?;
-        }
-        match deliver(&mut opened, Some(&mailbox), &message, &flags)?.0 {
-            Some(Ok(id)) => MessageOutcome::Saved { id, sent: true },
-            Some(Err(err)) => {
-                let text = format!("Message sent, but saving a copy to {mailbox} failed");
-                MessageOutcome::Unsaved(err.context(text))
+
+        let message = cmd.message.parse()?;
+        let mailbox = opened.account.resolve_mailbox(&cmd.mailbox).to_string();
+        let flags = Vec::from_iter(cmd.flag.iter().map(PimFlag::from));
+        let queued = opened.storage.as_ref().is_some_and(Storage::queues);
+
+        let outcome = if !cmd.send {
+            let storage = stored(&mut opened.storage)?;
+            let added = opened
+                .app
+                .run(|io| storage.message_add(io, &mailbox, &message, &flags));
+            MessageOutcome::Saved {
+                id: added?,
+                sent: false,
             }
-            None => MessageOutcome::Sent,
-        }
-    };
+        } else {
+            if opened.resolution.sender != Some(Backend::Msgraph) {
+                opened.resolution.require(&[Capability::MessageAdd])?;
+            }
+            match deliver(opened, Some(&mailbox), &message, &flags)?.0 {
+                Some(Ok(id)) => MessageOutcome::Saved { id, sent: true },
+                Some(Err(err)) => {
+                    let text = format!("Message sent, but saving a copy to {mailbox} failed");
+                    MessageOutcome::Unsaved(err.context(text))
+                }
+                None => MessageOutcome::Sent,
+            }
+        };
 
-    match MessageRouteOutput::new(outcome, queued) {
-        Some(output) => output.print(printer),
-        None => Ok(()),
-    }
+        match MessageRouteOutput::new(outcome, queued) {
+            Some(output) => output.print(printer),
+            None => Ok(()),
+        }
+    })
 }
 
 /// Copies, or moves when `moved`, the messages of `ids` from the mailbox
@@ -1103,7 +1145,7 @@ pub fn message_add(
 /// the mailbox does not hold is an item error, in the order of the ids.
 pub fn message_copy(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     (ids, from, to): (MessageIdsArg, Option<String>, String),
     moved: bool,
 ) -> Result<()> {
@@ -1111,27 +1153,28 @@ pub fn message_copy(
         true => Capability::MessageMove,
         false => Capability::MessageCopy,
     };
-    let mut opened = open(session, &[capability], false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &[capability], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let from = resolve_mailbox_or_default(account, from.as_deref());
-    let to = account.resolve_mailbox(&to).to_string();
-    let ids = ids.ids();
-    let done = match moved {
-        true => app.run(|io| storage.message_move(io, &from, &to, &ids))?,
-        false => app.run(|io| storage.message_copy(io, &from, &to, &ids))?,
-    };
+        let from = resolve_mailbox_or_default(account, from.as_deref());
+        let to = account.resolve_mailbox(&to).to_string();
+        let ids = ids.ids();
+        let done = match moved {
+            true => app.run(|io| storage.message_move(io, &from, &to, &ids))?,
+            false => app.run(|io| storage.message_copy(io, &from, &to, &ids))?,
+        };
 
-    let output = CopyOutput {
-        moved,
-        count: done.count,
-        queued: storage.queues(),
-        errors: sorted_errors(done.errors, &ids),
-    };
-    printer.out(&output)?;
-    partial_when(&output.errors)
+        let output = CopyOutput {
+            moved,
+            count: done.count,
+            queued: storage.queues(),
+            errors: sorted_errors(done.errors, &ids),
+        };
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
 }
 
 /// Moves the messages of `ids` of a mailbox, its alias resolved, to the
@@ -1139,96 +1182,101 @@ pub fn message_copy(
 /// removes them when already there.
 pub fn message_delete(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MessageDeleteCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &[Capability::MessageTrash], false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &[Capability::MessageTrash], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let mailbox = cmd.mailbox.resolve(account);
-    let ids = cmd.message_ids.ids();
-    let trash = account.mailbox_alias.get("trash").map(String::as_str);
-    let deleted = app.run(|io| storage.message_delete(io, &mailbox, &ids, trash))?;
-    let Some(deleted) = deleted else {
-        let resolution = &opened.resolution;
-        let backend = match resolution.transport(Capability::MessageTrash) {
-            Some(backend) => format!(" over {backend}"),
-            None => String::new(),
+        let mailbox = cmd.mailbox.resolve(account);
+        let ids = cmd.message_ids.ids();
+        let trash = account.mailbox_alias.get("trash").map(String::as_str);
+        let deleted = app.run(|io| storage.message_delete(io, &mailbox, &ids, trash))?;
+        let Some(deleted) = deleted else {
+            let resolution = &opened.resolution;
+            let backend = match resolution.transport(Capability::MessageTrash) {
+                Some(backend) => format!(" over {backend}"),
+                None => String::new(),
+            };
+            return Err(capability::missing(format!(
+                "Account `{}` cannot `{}`{backend}: no mailbox is marked as the trash; set \
+                `mailbox.alias.trash`",
+                resolution.account,
+                Capability::MessageTrash,
+            )));
         };
-        return Err(capability::missing(format!(
-            "Account `{}` cannot `{}`{backend}: no mailbox is marked as the trash; set \
-            `mailbox.alias.trash`",
-            resolution.account,
-            Capability::MessageTrash,
-        )));
-    };
 
-    let action = match deleted.deletion {
-        PimDeletion::Trashed => DeleteAction::MovedToTrash,
-        PimDeletion::Removed => DeleteAction::Deleted,
-        PimDeletion::Flagged => DeleteAction::Flagged,
-    };
-    let errors = sorted_errors(deleted.errors, &ids);
-    let failed = |id: &&&str| errors.iter().any(|err| err.id.as_deref() == Some(**id));
-    let done = ids.iter().filter(|id| !failed(id)).map(ToString::to_string);
+        let action = match deleted.deletion {
+            PimDeletion::Trashed => DeleteAction::MovedToTrash,
+            PimDeletion::Removed => DeleteAction::Deleted,
+            PimDeletion::Flagged => DeleteAction::Flagged,
+        };
+        let errors = sorted_errors(deleted.errors, &ids);
+        let failed = |id: &&&str| errors.iter().any(|err| err.id.as_deref() == Some(**id));
+        let done = ids.iter().filter(|id| !failed(id)).map(ToString::to_string);
 
-    let output = DeleteOutput {
-        action,
-        count: deleted.count,
-        ids: done.collect(),
-        queued: storage.queues(),
-        errors,
-    };
-    printer.out(&output)?;
-    partial_when(&output.errors)
+        let output = DeleteOutput {
+            action,
+            count: deleted.count,
+            ids: done.collect(),
+            queued: storage.queues(),
+            errors,
+        };
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
 }
 
 /// Reads a message of a mailbox, its alias resolved, marked seen with
 /// `--seen`, and prints it.
 pub fn message_read(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: MessageReadCommand,
 ) -> Result<()> {
-    let mut opened = open(session, &cmd.capabilities(), false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &cmd.capabilities(), false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let mailbox = cmd.mailbox.resolve(account);
-    let message = app.run(|io| storage.message_get(io, &mailbox, &cmd.id, cmd.seen))?;
-    cmd.print(printer, message)
+        let mailbox = cmd.mailbox.resolve(account);
+        let message = app.run(|io| storage.message_get(io, &mailbox, &cmd.id, cmd.seen))?;
+        cmd.print(printer, message)
+    })
 }
 
 /// Reads a message of a mailbox, its alias resolved, and lists its
 /// attachments or writes them.
 pub fn attachment(
     printer: &mut impl Printer,
-    session: SessionAccount,
+    session: &mut Session,
     cmd: AttachmentCommand,
 ) -> Result<()> {
     cmd.check()?;
-    let mut opened = open(session, &[Capability::AttachmentList], false)?;
-    let (app, account) = (&mut opened.app, &opened.account);
-    let storage = stored(&mut opened.storage)?;
-    app.run(|io| storage.open(io)).map_err(report)?;
+    kept(session, &[Capability::AttachmentList], false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
 
-    let (mailbox, id) = match &cmd {
-        AttachmentCommand::List(cmd) => (&cmd.mailbox, &cmd.message_id),
-        AttachmentCommand::Download(cmd) => (&cmd.mailbox, &cmd.message_id),
-    };
-    let mailbox = mailbox.resolve(account);
-    let raw = app
-        .run(|io| storage.message_get(io, &mailbox, id, false))?
-        .raw;
+        let (mailbox, id) = match &cmd {
+            AttachmentCommand::List(cmd) => (&cmd.mailbox, &cmd.message_id),
+            AttachmentCommand::Download(cmd) => (&cmd.mailbox, &cmd.message_id),
+        };
+        let mailbox = mailbox.resolve(account);
+        let raw = app
+            .run(|io| storage.message_get(io, &mailbox, id, false))?
+            .raw;
 
-    let resolution = &opened.resolution;
-    match cmd {
-        AttachmentCommand::List(cmd) => cmd.print(printer, resolution, mailbox, &raw),
-        AttachmentCommand::Download(cmd) => cmd.print(printer, account, resolution, mailbox, &raw),
-    }
+        let resolution = &opened.resolution;
+        match cmd {
+            AttachmentCommand::List(cmd) => cmd.print(printer, resolution, mailbox, &raw),
+            AttachmentCommand::Download(cmd) => {
+                cmd.print(printer, account, resolution, mailbox, &raw)
+            }
+        }
+    })
 }
 
 /// Sends `message` through the sender, then files its copy in `mailbox`
@@ -1250,14 +1298,18 @@ fn deliver(
         .is_some_and(|s| s.queue(outbox, copy));
 
     #[cfg(feature = "smtp")]
-    let smtp = opened.smtp.take();
+    let smtp = opened.smtp.clone();
     #[cfg(feature = "smtp")]
     let smtp = smtp.filter(|_| opened.resolution.sender == Some(Backend::Smtp));
     #[cfg(feature = "smtp")]
     let mut smtp = match smtp {
         Some(config) => {
             let (smtp, profile) = smtp_backend(config, &mut opened.resolver, &opened.memo)?;
-            opened.app.modules.net.profile_add(net::SMTP, profile)?;
+            if let Err(NetProfileAddError::Exists(_)) =
+                opened.app.modules.net.profile_add(net::SMTP, profile)
+            {
+                debug!("keep the SMTP profile an earlier send added");
+            }
             let limit = opened.limit.max(2 * SMTP_MAX_REPLY_LEN);
             opened.app.buffers = ReadBuffers::new(BUFFER_SIZE, limit);
             Some(smtp)
@@ -1313,14 +1365,25 @@ async fn send(
             Some(Storage::Msgraph(msgraph)) => msgraph.submit(io, message).await.map_err(report)?,
             #[cfg(feature = "pimdir")]
             Some(Storage::Pimdir(pimdir)) => pimdir.submit(io, message).await?,
-            _ => return Err(report(PimError::new(PimErrorCode::Unsupported, "submit"))),
+            _ => {
+                let text = "No send-capable backend (JMAP/Gmail/Graph/pimdir) or SMTP is \
+                    configured for this account";
+                return Err(anyhow!(text));
+            }
         }
     }
 
-    let Some((storage, mailbox)) = storage.zip(mailbox) else {
-        return Ok(None);
-    };
-    Ok(Some(storage.message_add(io, mailbox, message, flags).await))
+    match storage.zip(mailbox) {
+        #[cfg(feature = "imap")]
+        Some((Storage::Imap(imap), mailbox)) => {
+            let filed = imap.message_file(io, mailbox, message, flags).await;
+            Ok(Some(filed.map_err(report)))
+        }
+        Some((storage, mailbox)) => {
+            Ok(Some(storage.message_add(io, mailbox, message, flags).await))
+        }
+        None => Ok(None),
+    }
 }
 
 /// Resolves the account the session names, refuses the first of
@@ -1676,42 +1739,6 @@ fn pim_sasl(
         SaslConfig::Xoauth2(c) => PimSasl::Xoauth2(user(c.username, c.token)?),
         SaslConfig::ScramSha256(c) => PimSasl::ScramSha256(user(c.username, c.password)?),
     })
-}
-
-/// Overlays the `mailbox.alias.<role>` entries onto the roles listed: the
-/// aliased mailbox, by id, by the id `resolve` gives, else by a unique
-/// name, takes the role from any other.
-fn alias_roles(
-    aliases: &HashMap<String, String>,
-    mailboxes: &mut [PimMailbox],
-    mut resolve: impl FnMut(&str) -> Option<String>,
-) {
-    for (key, alias) in aliases {
-        let Some(role) = PimMailboxRole::known(key) else {
-            continue;
-        };
-
-        let resolved = resolve(alias);
-        let by_id = |m: &&PimMailbox| m.id == *alias || resolved.as_ref() == Some(&m.id);
-        let id = match mailboxes.iter().find(by_id) {
-            Some(mailbox) => mailbox.id.clone(),
-            None => {
-                let mut named = mailboxes.iter().filter(|m| m.name == *alias);
-                match (named.next(), named.next()) {
-                    (Some(mailbox), None) => mailbox.id.clone(),
-                    _ => continue,
-                }
-            }
-        };
-
-        for mailbox in mailboxes.iter_mut() {
-            if mailbox.id == id {
-                mailbox.role = Some(role);
-            } else if mailbox.role == Some(role) {
-                mailbox.role = None;
-            }
-        }
-    }
 }
 
 /// Himalaya's item errors of the contract's, under its codes.

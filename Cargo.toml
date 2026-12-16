@@ -27,11 +27,6 @@ sieve = ["dep:io-managesieve", "dep:idna_adapter", "dep:io-net", "dep:io-net-std
 pimdir = ["dep:mime-rs", "io-pimdir/client", "io-pimdir/search", "io-pimdir/mail", "pimalaya-cli/prompt"]
 vendored = ["io-net-std?/vendored", "io-pimdir/vendored"]
 
-[[example]]
-name = "flat"
-path = "examples/flat/main.rs"
-required-features = ["imap", "smtp", "maildir", "jmap"]
-
 [profile.release]
 lto = "fat"
 codegen-units = 1
@@ -45,8 +40,6 @@ pimalaya-cli = { version = "0.8.1", default-features = false, features = ["build
 io-env = { version = "0.1", default-features = false }
 io-oauth = { version = "0.8", default-features = false, features = ["client", "jwt-bearer", "std"] }
 io-pimdir = { version = "1.0.0", default-features = false, features = ["indexer", "search"] }
-io-process = { version = "0.1", default-features = false }
-io-random = { version = "0.1", default-features = false }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tempfile = { version = "3", default-features = false }
 toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
