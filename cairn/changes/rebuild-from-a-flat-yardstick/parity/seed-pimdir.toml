@@ -1,0 +1,12 @@
+[package]
+name = "seed-pimdir"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "seed-pimdir"
+path = "seed-pimdir.rs"
+
+[dependencies]
+io-pimdir = { version = "1.0.0", default-features = false, features = ["client", "indexer", "mail", "search", "vendored"] }

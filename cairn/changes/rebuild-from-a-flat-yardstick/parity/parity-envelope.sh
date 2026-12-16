@@ -1,12 +1,12 @@
 #!/bin/sh
-# Compares, per case, what the himalaya binary and the flat example print
-# (stdout, stderr, exit status) for envelope list on the same
-# configuration and stores. Both run through a link named himalaya, so
+# Compares, per case, what Himalaya v3 (7f046588) and the io-pim binary
+# print (stdout, stderr, exit status) for envelope list on the same
+# configuration and stores. Both run through a file named himalaya, so
 # that clap's usage lines name the same binary.
-# Usage: parity.sh [ref]  (ref: print the reference alone)
+# Usage: parity-envelope.sh [ref]  (ref: print the reference alone)
 S=/tmp/claude-1000/s/000664943403/scratchpad/step5a
-H=$S/ref/himalaya
-F=$S/flat/himalaya
+H=/tmp/claude-1000/s/000664943403/scratchpad/parity/v3/himalaya
+F=/tmp/claude-1000/s/000664943403/scratchpad/parity/new/himalaya
 cd "$S" || exit 1
 sh store.sh
 

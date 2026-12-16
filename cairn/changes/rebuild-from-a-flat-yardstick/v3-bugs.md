@@ -20,3 +20,7 @@ Himalaya v3 is the reference of the migration: these are reproduced as v3 does t
 - JMAP search lowers `mid:` to `NOT` of an empty condition, which matches nothing. Found 2026-12-16.
 - Gmail search's `next_day` date step panics at the end of the calendar. Found 2026-12-16.
 - The search query lowering keeps an `expect("an operator joins two operands or more")` on a production path. Found 2026-12-16.
+- mbox `mailbox create Sub --parent Nope` with no mailbox `Nope` creates the directory `Nope` and the mbox `Nope/Sub` and succeeds, where Maildir and pimdir refuse the missing parent. Found 2026-12-16.
+- pimdir `mailbox create` on a store whose source declares `collection.create` as `none` says "The sources of this store declare no capabilities", although they declare some. Found 2026-12-16.
+- A malformed encoded word in a display name (`=?utf-8?Q?B=C3=A9a b?=`) is decoded on Maildir and mbox but printed raw on pimdir (io-pimdir's summary). Found 2026-12-16.
+- Maildir, mbox and pimdir write failures (permission denied) and the Maildir "it holds `Work/Sub`" refusal print `code: null` in JSON. Found 2026-12-16.

@@ -1,9 +1,11 @@
 #!/bin/sh
-# Compares, per case, what the himalaya binary and the flat example print
-# (stdout, stderr, exit status) on the same configuration and store.
+# Compares, per case, what Himalaya v3 (7f046588) and the io-pim binary
+# print (stdout, stderr, exit status) for mailbox list on the same
+# configuration and store. Both run through a file named himalaya, so
+# that clap's usage lines name the same binary.
 S=/tmp/claude-1000/s/000664943403/scratchpad/step4
-H=/tmp/claude-1000/s/000664943403/scratchpad/himalaya-ref
-F=/home/soywod/code/pimalaya/himalaya/target/debug/examples/flat
+H=/tmp/claude-1000/s/000664943403/scratchpad/parity/v3/himalaya
+F=/tmp/claude-1000/s/000664943403/scratchpad/parity/new/himalaya
 cd "$S" || exit 1
 chmod 000 mail/locked/Locked
 

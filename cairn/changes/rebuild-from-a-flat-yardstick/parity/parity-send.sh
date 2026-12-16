@@ -1,7 +1,7 @@
 #!/bin/sh
-# Compares, per case, what the himalaya binary built with
-# rustls-ring,imap,smtp,maildir and the flat example do for message send
-# on the same configuration and stores: stdout, stderr, exit status, what
+# Compares, per case, what Himalaya v3 (7f046588) and the io-pim binary
+# do for message send on the same configuration and stores: stdout,
+# stderr, exit status, what
 # the SMTP sink received (envelope then message), every file of the
 # Maildir stores after the run, and how often the secret command ran.
 # Each binary runs on stores built afresh. The Maildir unique names
@@ -10,8 +10,8 @@
 # name the same binary. Needs the sink: sink.py on 127.0.0.1:25871.
 # Usage: parity.sh [ref]  (ref: print the reference alone)
 S=/tmp/claude-1000/s/000664943403/scratchpad/step5b
-H=$S/ref/himalaya
-F=$S/flat/himalaya
+H=/tmp/claude-1000/s/000664943403/scratchpad/parity/v3/himalaya
+F=/tmp/claude-1000/s/000664943403/scratchpad/parity/new/himalaya
 cd "$S" || exit 1
 
 run() {
