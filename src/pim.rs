@@ -16,9 +16,11 @@
 //! `--backend` and the refusals stay the unified commands'; the auto-reply
 //! reaches the backend keeping it, which may not store the mail.
 
-use std::{fmt, iter};
+#[cfg(feature = "smtp")]
+use std::net::Ipv4Addr;
 #[cfg(network)]
-use std::{net::Ipv4Addr, sync::Arc};
+use std::sync::Arc;
+use std::{fmt, iter};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, FixedOffset, Local};
@@ -46,32 +48,52 @@ use io_maildir::{
 use io_mbox::pim::MboxPimBackend;
 #[cfg(feature = "msgraph")]
 use io_msgraph::pim::{MsgraphPimBackend, MsgraphPimConfig};
-#[cfg(network)]
+#[cfg(any(
+    feature = "imap",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph"
+))]
 use io_net::connect::NetProfile;
 #[cfg(feature = "smtp")]
 use io_net_std::NetProfileAddError;
+#[cfg(any(
+    feature = "smtp",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph"
+))]
+use io_pim::mail::message::PimSubmit;
 #[cfg(any(feature = "jmap", feature = "gmail"))]
 use io_pim::mail::vacation::{PimVacationGet, PimVacationSet};
+#[cfg(any(
+    feature = "imap",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph",
+    feature = "maildir",
+    feature = "mbox"
+))]
+use io_pim::mail::{
+    envelope::PimEnvelopeList,
+    flag::PimFlagWrite,
+    mailbox::{PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename},
+    message::{PimMessageAdd, PimMessageCopy, PimMessageDelete, PimMessageGet, PimMessageMove},
+    search::{PimEnvelopeSearch, PimSearch},
+};
+#[cfg(any(feature = "imap", feature = "smtp"))]
+use io_pim::sasl::{PimSasl, PimSaslUser};
+#[cfg(network)]
+use io_pim::secret::{PimSecret, PimSecretMemo};
 use io_pim::{
     error::{self as pim, PimError, PimErrorCode},
     mail::{
-        envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
-        flag::{PimFlag, PimFlagIana, PimFlagOp, PimFlagWrite, PimFlagged},
-        mailbox::{
-            PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename, PimMailboxes,
-        },
-        message::{
-            PimDeletion, PimMessage, PimMessageAdd, PimMessageCopy, PimMessageDelete,
-            PimMessageGet, PimMessageMove, PimMessagesDeleted, PimMessagesDone, PimSubmit,
-        },
-        search::{PimEnvelopeSearch, PimSearch},
+        envelope::{PimAddress, PimEnvelope, PimEnvelopes},
+        flag::{PimFlag, PimFlagIana, PimFlagOp, PimFlagged},
+        mailbox::PimMailboxes,
+        message::{PimDeletion, PimMessage, PimMessagesDeleted, PimMessagesDone},
         vacation::{PimVacation, PimVacationPatch},
     },
-};
-#[cfg(network)]
-use io_pim::{
-    sasl::{PimSasl, PimSaslUser},
-    secret::{PimSecret, PimSecretMemo},
 };
 #[cfg(feature = "smtp")]
 use io_smtp::{
@@ -98,6 +120,13 @@ use crate::config::gmail::GmailConfig;
 use crate::config::maildir::MaildirLayoutConfig;
 #[cfg(feature = "msgraph")]
 use crate::config::msgraph::MsgraphConfig;
+#[cfg(any(
+    feature = "imap",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph"
+))]
+use crate::net::NetBackend;
 #[cfg(feature = "pimdir")]
 use crate::pimdir::{client::PimdirClient, pim::PimdirPimBackend};
 use crate::{
@@ -154,10 +183,7 @@ use crate::{
 #[cfg(feature = "mbox")]
 use crate::{mbox::client::mbox_session, mcp};
 #[cfg(network)]
-use crate::{
-    net::{self, NetBackend},
-    secret,
-};
+use crate::{net, secret};
 
 /// The size each read buffer starts at, in octets.
 const BUFFER_SIZE: usize = 16 * 1024;
@@ -191,34 +217,37 @@ impl Storage {
     /// Opens the IMAP session or reads the JMAP one before the command: an
     /// unreachable server fails it before anything else runs. The Gmail
     /// and Graph sessions open on their token, no request sent.
-    async fn open(&mut self, io: Io<AppVocab>) -> pim::Result<()> {
+    async fn open(&mut self, _io: Io<AppVocab>) -> pim::Result<()> {
         match *self {
             #[cfg(feature = "imap")]
-            Self::Imap(ref mut imap) => drop(imap.session(io).await?),
+            Self::Imap(ref mut imap) => imap.session(_io).await.map(drop),
             #[cfg(feature = "jmap")]
-            Self::Jmap(ref mut jmap) => drop(jmap.session(io).await?),
+            Self::Jmap(ref mut jmap) => jmap.session(_io).await.map(drop),
             #[cfg(feature = "gmail")]
-            Self::Gmail(ref mut gmail) => drop(gmail.session(io).await?),
+            Self::Gmail(ref mut gmail) => gmail.session(_io).await.map(drop),
             #[cfg(feature = "msgraph")]
-            Self::Msgraph(ref mut msgraph) => drop(msgraph.session(io).await?),
+            Self::Msgraph(ref mut msgraph) => msgraph.session(_io).await.map(drop),
             #[cfg(feature = "maildir")]
-            Self::Maildir(_) => {}
+            Self::Maildir(_) => Ok(()),
             #[cfg(feature = "mbox")]
-            Self::Mbox(_) => {}
+            Self::Mbox(_) => Ok(()),
             #[cfg(feature = "pimdir")]
-            Self::Pimdir(_) => {}
+            Self::Pimdir(_) => Ok(()),
         }
-        Ok(())
     }
 
     /// Tells a storage queuing its sends for a sync engine (pimdir) the
     /// mailbox it queues the next one under and whether it carries the
     /// copy.
     fn queue(&mut self, _outbox: Option<&str>, _copy: bool) {
-        #[cfg(feature = "pimdir")]
-        if let Self::Pimdir(pimdir) = self {
-            pimdir.outbox = _outbox.map(String::from);
-            pimdir.copy = _copy;
+        match self {
+            #[cfg(feature = "pimdir")]
+            Self::Pimdir(pimdir) => {
+                pimdir.outbox = _outbox.map(String::from);
+                pimdir.copy = _copy;
+            }
+            #[allow(unreachable_patterns)]
+            _ => {}
         }
     }
 
@@ -240,6 +269,7 @@ impl Storage {
 macro_rules! dispatch {
     ($($method:ident($($arg:ident: $ty:ty),*) -> $output:ty;)*) => {
         impl Storage {$(
+            #[cfg_attr(not(backend), allow(unused_variables))]
             async fn $method(&mut self, io: Io<AppVocab>, $($arg: $ty),*) -> Result<$output> {
                 match *self {
                     #[cfg(feature = "imap")]
@@ -287,6 +317,7 @@ impl Storage {
     /// a server, its evaluation by io-pimdir for a store of raw messages,
     /// the query itself for pimdir; the contract's errors reported as
     /// Himalaya's, pimdir's passed through.
+    #[cfg_attr(not(backend), allow(unused_variables))]
     async fn envelope_search(
         &mut self,
         io: Io<AppVocab>,
@@ -295,6 +326,14 @@ impl Storage {
         (page, size): (u32, Option<u32>),
         attachment: bool,
     ) -> Result<PimEnvelopes> {
+        #[cfg(any(
+            feature = "imap",
+            feature = "jmap",
+            feature = "gmail",
+            feature = "msgraph",
+            feature = "maildir",
+            feature = "mbox"
+        ))]
         let search = PimSearch {
             filter: query.filter.as_ref(),
             sort: query.sort.as_ref(),
@@ -308,48 +347,44 @@ impl Storage {
             ..search
         };
 
-        let searched = match *self {
+        match *self {
             #[cfg(feature = "imap")]
-            Self::Imap(ref mut imap) => {
-                imap.envelope_search(io, mailbox, &search, page, size, attachment)
-                    .await
-            }
+            Self::Imap(ref mut imap) => imap
+                .envelope_search(io, mailbox, &search, page, size, attachment)
+                .await
+                .map_err(report),
             #[cfg(feature = "jmap")]
-            Self::Jmap(ref mut jmap) => {
-                jmap.envelope_search(io, mailbox, &search, page, size, attachment)
-                    .await
-            }
+            Self::Jmap(ref mut jmap) => jmap
+                .envelope_search(io, mailbox, &search, page, size, attachment)
+                .await
+                .map_err(report),
             #[cfg(feature = "gmail")]
-            Self::Gmail(ref mut gmail) => {
-                gmail
-                    .envelope_search(io, mailbox, &search, page, size, attachment)
-                    .await
-            }
+            Self::Gmail(ref mut gmail) => gmail
+                .envelope_search(io, mailbox, &search, page, size, attachment)
+                .await
+                .map_err(report),
             #[cfg(feature = "msgraph")]
-            Self::Msgraph(ref mut msgraph) => {
-                msgraph
-                    .envelope_search(io, mailbox, &search, page, size, attachment)
-                    .await
-            }
+            Self::Msgraph(ref mut msgraph) => msgraph
+                .envelope_search(io, mailbox, &search, page, size, attachment)
+                .await
+                .map_err(report),
             #[cfg(feature = "maildir")]
-            Self::Maildir(ref mut maildir) => {
-                maildir
-                    .envelope_search(io, mailbox, &matched, page, size, attachment)
-                    .await
-            }
+            Self::Maildir(ref mut maildir) => maildir
+                .envelope_search(io, mailbox, &matched, page, size, attachment)
+                .await
+                .map_err(report),
             #[cfg(feature = "mbox")]
-            Self::Mbox(ref mut mbox) => {
-                mbox.envelope_search(io, mailbox, &matched, page, size, attachment)
-                    .await
-            }
+            Self::Mbox(ref mut mbox) => mbox
+                .envelope_search(io, mailbox, &matched, page, size, attachment)
+                .await
+                .map_err(report),
             #[cfg(feature = "pimdir")]
             Self::Pimdir(ref mut pimdir) => {
-                return pimdir
+                pimdir
                     .envelope_search(io, mailbox, query, page, size, attachment)
-                    .await;
+                    .await
             }
-        };
-        searched.map_err(report)
+        }
     }
 
     /// Reads the auto-reply, or changes what `patch` names then reads it,
@@ -877,10 +912,11 @@ pub struct Opened {
     #[cfg(feature = "smtp")]
     smtp: Option<SmtpConfig>,
     app: App<'static>,
+    #[cfg(feature = "smtp")]
     limit: usize,
-    #[cfg(network)]
+    #[cfg(feature = "smtp")]
     resolver: SecretResolver,
-    #[cfg(network)]
+    #[cfg(feature = "smtp")]
     memo: Arc<PimSecretMemo>,
 }
 
@@ -955,7 +991,7 @@ impl Opened {
 
     /// Prints a composed message, or saves it in `save` (or where
     /// `message.send.save-copy` puts a sent one, unless `no_save`) flagged
-    /// seen, sends it, or both, as [`route`] does: the receipt, `None` once
+    /// seen, sends it, or both, as `route` does: the receipt, `None` once
     /// printed.
     pub fn route(
         &mut self,
@@ -1020,13 +1056,14 @@ pub fn mailbox_list(
         let storage = stored(&mut opened.storage)?;
         let listing = app.run(|io| storage.mailbox_list(io, cmd.counts))?;
         let mut output = MailboxListOutput::new(opened.name.clone(), cmd.counts, listing);
-        account.apply_role_aliases(&mut output.mailboxes, |_alias| {
+        account.apply_role_aliases(&mut output.mailboxes, |_alias| match &*storage {
             #[cfg(feature = "maildir")]
-            if let Storage::Maildir(maildir) = &*storage {
+            Storage::Maildir(maildir) => {
                 let found = app.run(|io| maildir_resolve(io, &maildir.store, _alias));
-                return found.ok().map(|maildir| maildir.path().to_string());
+                found.ok().map(|maildir| maildir.path().to_string())
             }
-            None
+            #[allow(unreachable_patterns)]
+            _ => None,
         });
 
         output.backend = opened.resolution.storage.map(Backend::as_str);
@@ -1617,6 +1654,7 @@ async fn send(
             let filed = imap.message_file(io, mailbox, message, flags).await;
             Ok(Some(filed.map_err(report)))
         }
+        #[allow(unreachable_patterns)]
         Some((storage, mailbox)) => {
             Ok(Some(storage.message_add(io, mailbox, message, flags).await))
         }
@@ -1646,7 +1684,14 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
 
     let logins = logins(&account_config);
     #[cfg(network)]
-    let (mut resolver, memo) = (SecretResolver::new(), Arc::default());
+    let (resolver, memo) = (SecretResolver::new(), Arc::<PimSecretMemo>::default());
+    #[cfg(any(
+        feature = "imap",
+        feature = "jmap",
+        feature = "gmail",
+        feature = "msgraph"
+    ))]
+    let mut resolver = resolver;
     #[cfg(feature = "smtp")]
     let smtp = account_config.smtp.take();
 
@@ -1745,10 +1790,11 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         #[cfg(feature = "smtp")]
         smtp,
         app,
+        #[cfg(feature = "smtp")]
         limit,
-        #[cfg(network)]
+        #[cfg(feature = "smtp")]
         resolver,
-        #[cfg(network)]
+        #[cfg(feature = "smtp")]
         memo,
     })
 }
@@ -1993,7 +2039,7 @@ fn pim_secret(
 
 /// The contract's view of a `sasl` block, its secret as [`pim_secret`]
 /// gives it.
-#[cfg(network)]
+#[cfg(any(feature = "imap", feature = "smtp"))]
 fn pim_sasl(
     sasl: SaslConfig,
     resolver: &SecretResolver,
