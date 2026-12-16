@@ -376,12 +376,11 @@ impl PimdirClient {
     }
 
     /// Lists envelopes from `mailbox`, built from the stored summaries (no
-    /// body reads), in the store's newest-first order then paginated,
-    /// beside the collection's live item count, a query rather than a
-    /// walk, which also says whether a page follows.
+    /// body reads), in the store's newest-first order then paginated.
     ///
-    /// With a page size, the store is read by keyset pages up to the end of
-    /// the page asked for, never past it: page N of size S reads N × S items.
+    /// Beside them, the collection's live item count (a query, not a walk)
+    /// says whether a page follows. Page N of size S reads the store by
+    /// keyset pages up to its end, never past it: N × S items.
     pub fn list_envelopes_counted(
         &mut self,
         mailbox: &str,

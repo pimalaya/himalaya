@@ -744,8 +744,9 @@ pub fn registry() -> JsonSchemaRegistry {
 }
 
 /// Gives the schema of `key` the `title` and `description` of the output
-/// its command printed on its own, and its `count` property the `count`
-/// description, for an output several commands share.
+/// its command printed on its own, for an output several commands share.
+///
+/// Its `count` property gets the `count` description.
 #[cfg(any(backend, feature = "smtp"))]
 fn describe(
     registry: &mut JsonSchemaRegistry,

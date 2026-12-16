@@ -82,8 +82,9 @@ impl App<'static> {
 pub use io_net_std as net;
 
 /// The search module: tells the Maildir and mbox bindings whether a raw
-/// message is a hit of the query of the envelope search running, set on
-/// the `App`'s module before the run.
+/// message is a hit of the query of the envelope search running.
+///
+/// The query is set on the `App`'s module before the run.
 #[cfg(any(feature = "maildir", feature = "mbox"))]
 pub mod search {
     use std::sync::Arc;

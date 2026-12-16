@@ -305,8 +305,9 @@ fn dates(range: &PimdirQueryDateRange, now: i64, zone: &TimeZone) -> Result<PimS
 #[cfg(any(feature = "maildir", feature = "mbox"))]
 impl SearchEmailsQuery {
     /// Whether a message, its raw bytes and its flags, is a hit of the
-    /// query, as an index holding it answers (io-pimdir's `search::mail`),
-    /// an IANA keyword read in its canonical spelling.
+    /// query, as an index holding it answers (io-pimdir's `search::mail`).
+    ///
+    /// An IANA keyword is read in its canonical spelling.
     pub fn matches(&self, raw: &[u8], flags: &[PimFlag]) -> bool {
         let Some(query) = &self.query else {
             return true;

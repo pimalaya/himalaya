@@ -1,16 +1,12 @@
 //! # PIM
 //!
-//! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
-//! `envelope list`, `envelope search`, `flag add`, `flag remove`,
-//! `flag set`, `message read`, `message compose`, `message reply`,
-//! `message forward`, `message send`, `message add`, `message copy`,
-//! `message move`, `message delete`, `attachment list`,
-//! `attachment download`, `vacation get` and `vacation set` over io-pim's
-//! contract: the account's storage opened as one of the backends the
-//! libraries bind (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in
-//! Himalaya) before the command, its secrets resolved ahead, the
-//! configuration converted by hand, and the contract's answers converted
-//! into Himalaya's output.
+//! The unified commands (mailbox, envelope, flag, message, attachment and
+//! vacation) over io-pim's contract: the account's storage opened as one
+//! of the backends the libraries bind (IMAP, JMAP, Gmail, Graph, Maildir,
+//! mbox, and pimdir in Himalaya) before the command.
+//!
+//! Its secrets are resolved ahead, the configuration converted by hand,
+//! and the contract's answers converted into Himalaya's output.
 //!
 //! The storage a command reaches is the one [`Resolution`] picks, so
 //! `--backend` and the refusals stay the unified commands'; the auto-reply
@@ -213,8 +209,9 @@ pub enum Storage {
 
 impl Storage {
     /// Opens the IMAP session or reads the JMAP one before the command: an
-    /// unreachable server fails it before anything else runs. The Gmail
-    /// and Graph sessions open on their token, no request sent.
+    /// unreachable server fails it before anything else runs.
+    ///
+    /// The Gmail and Graph sessions open on their token, no request sent.
     async fn open(&mut self, _io: Io<AppVocab>) -> pim::Result<()> {
         match *self {
             #[cfg(feature = "imap")]
@@ -235,8 +232,7 @@ impl Storage {
     }
 
     /// Tells a storage queuing its sends for a sync engine (pimdir) the
-    /// mailbox it queues the next one under and whether it carries the
-    /// copy.
+    /// mailbox it queues the next one under and whether it has the copy.
     fn queue(&mut self, _outbox: Option<&str>, _copy: bool) {
         match self {
             #[cfg(feature = "pimdir")]
@@ -262,8 +258,10 @@ impl Storage {
 }
 
 /// The dispatch: each capability of the storage handed to its backend,
-/// named by its method, its arguments past `io` and its output; the
-/// contract's errors reported as Himalaya's, pimdir's passed through.
+/// named by its method, its arguments past `io` and its output.
+///
+/// The contract's errors are reported as Himalaya's, pimdir's passed
+/// through.
 macro_rules! dispatch {
     ($($method:ident($($arg:ident: $ty:ty),*) -> $output:ty;)*) => {
         impl Storage {$(
@@ -311,11 +309,12 @@ dispatch! {
 }
 
 impl Storage {
-    /// Searches a page of envelopes with `query`: its filter and order for
-    /// a server, its order for a store of raw messages, evaluated by the
-    /// `App`'s search module holding `query`, the query itself for pimdir;
-    /// the contract's errors reported as Himalaya's, pimdir's passed
-    /// through.
+    /// Searches a page of envelopes with `query`, the contract's errors
+    /// reported as Himalaya's, pimdir's passed through.
+    ///
+    /// A server gets its filter and order, a store of raw messages its
+    /// order (the `App`'s search module holding `query` evaluates it),
+    /// pimdir the query itself.
     #[cfg_attr(not(backend), allow(unused_variables))]
     async fn envelope_search(
         &mut self,
@@ -379,8 +378,9 @@ impl Storage {
     }
 
     /// Reads the auto-reply, or changes what `patch` names then reads it,
-    /// on a backend keeping one (JMAP, Gmail), refused on the others; the
-    /// contract's errors reported as Himalaya's.
+    /// on a backend keeping one (JMAP, Gmail), refused on the others.
+    ///
+    /// The contract's errors are reported as Himalaya's.
     #[cfg_attr(
         not(any(feature = "jmap", feature = "gmail")),
         allow(unused_variables, unreachable_code)
@@ -675,9 +675,10 @@ struct Rows<'a> {
 }
 
 impl Rows<'_> {
-    /// The cells of an envelope, sanitized: its id, its flags (`*` unread,
-    /// `R` answered, `!` flagged, `@` attachment), its date, its senders
-    /// or `to` its recipients, its subject.
+    /// The cells of an envelope, sanitized: its id, its flags, its date,
+    /// its senders or `to` its recipients, its subject.
+    ///
+    /// The flags read `*` unread, `R` answered, `!` flagged, `@` attachment.
     fn row(&self, envelope: &PimEnvelope) -> [String; 5] {
         let has = |iana| envelope.flags.iter().any(|flag| flag.iana == Some(iana));
         let marks = [
@@ -893,8 +894,9 @@ pub enum DeleteAction {
 }
 
 /// An account opened for the commands of a session: its merged settings,
-/// the storage resolved, the `smtp` block when it sends, and the App the
-/// commands run on, its read buffer bound.
+/// the storage resolved and the `smtp` block when it sends.
+///
+/// It holds the App the commands run on, its read buffer bound.
 pub struct Opened {
     name: String,
     account: Account,
@@ -913,8 +915,7 @@ pub struct Opened {
 
 impl Opened {
     /// Whether a command lost the storage's connection, every later one
-    /// being refused: a session opens the account again rather than keep
-    /// it.
+    /// being refused: a session opens the account again then.
     fn is_lost(&self) -> bool {
         match &self.storage {
             #[cfg(feature = "imap")]
@@ -980,10 +981,11 @@ impl Opened {
         Ok(sorted_errors(written.errors, &ids))
     }
 
-    /// Prints a composed message, or saves it in `save` (or where
-    /// `message.send.save-copy` puts a sent one, unless `no_save`) flagged
-    /// seen, sends it, or both, as `route` does: the receipt, `None` once
-    /// printed.
+    /// Prints a composed message, or saves it flagged seen, sends it, or
+    /// both, as `route` does: the receipt, `None` once printed.
+    ///
+    /// It saves in `save`, or where `message.send.save-copy` puts a sent
+    /// one, unless `no_save`.
     pub fn route(
         &mut self,
         printer: &mut impl Printer,
@@ -1006,10 +1008,11 @@ impl Opened {
     }
 }
 
-/// Runs `command` over the account the session keeps opened, refused
-/// first when the account does not serve `capabilities` (nor `--no-save`
-/// with `no_copy`), a refusal keeping it; opened when none is kept, and
-/// dropped once the command fails or loses its connection.
+/// Runs `command` over the account the session keeps opened, opened when
+/// none is kept and dropped once the command fails or loses its connection.
+///
+/// Refused first when the account does not serve `capabilities` (nor
+/// `--no-save` with `no_copy`), a refusal keeping it.
 fn kept(
     session: &mut Session,
     capabilities: &[Capability],
@@ -1167,8 +1170,9 @@ pub fn envelope_list(
 }
 
 /// Searches one page of envelopes of a mailbox with the pimdir query
-/// language, in the order asked, no total; a refused query fails before
-/// the account opens.
+/// language, in the order asked, no total.
+///
+/// A refused query fails before the account opens.
 pub fn envelope_search(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1222,9 +1226,10 @@ pub fn envelope_search(
 }
 
 /// Adds, removes or sets flags on messages of a mailbox, its alias
-/// resolved, each id once; an id it does not hold is an item error, the
-/// errors in the order of the ids. JMAP writes keywords, which the
-/// receipt names.
+/// resolved, each id once.
+///
+/// An id it does not hold is an item error, the errors in the order of
+/// the ids. JMAP writes keywords, which the receipt names.
 pub fn flag_write(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1271,9 +1276,10 @@ pub fn flag_write(
 }
 
 /// Sends a raw message through the storage when it submits (JMAP, Gmail,
-/// Graph, pimdir, which queues it), else through the `smtp` block, then
-/// files its copy where asked. Graph files every message it sends in Sent
-/// Items itself, so its copy is always asked, whatever the mailbox.
+/// Graph, pimdir, which queues it), else through the `smtp` block.
+///
+/// Then files its copy where asked. Graph files every message it sends in
+/// Sent Items itself, so its copy is always asked, whatever the mailbox.
 pub fn message_send(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1297,8 +1303,10 @@ pub fn message_send(
 }
 
 /// Adds a raw message to a mailbox, its alias resolved, with the flags
-/// asked; with `--send`, sends it first and files it there as `message
-/// send --save` does.
+/// asked.
+///
+/// With `--send`, sends it first and files it there as `message send
+/// --save` does.
 pub fn message_add(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1314,9 +1322,10 @@ pub fn message_add(
 }
 
 /// Builds a message from the flags of `message compose`, `reply` or
-/// `forward`, a reply or a forward reading its source first, then prints,
-/// saves or sends it; a sent reply flags its source answered, a sent
-/// forward its source forwarded.
+/// `forward`, then prints, saves or sends it.
+///
+/// A reply or a forward reads its source first; a sent reply flags its
+/// source answered, a sent forward its source forwarded.
 pub fn message_compose(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1330,8 +1339,10 @@ pub fn message_compose(
 }
 
 /// Copies, or moves when `moved`, the messages of `ids` from the mailbox
-/// `from`, the inbox when omitted, to `to`, both aliases resolved; an id
-/// the mailbox does not hold is an item error, in the order of the ids.
+/// `from`, the inbox when omitted, to `to`, both aliases resolved.
+///
+/// An id the mailbox does not hold is an item error, in the order of the
+/// ids.
 pub fn message_copy(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1367,8 +1378,9 @@ pub fn message_copy(
 }
 
 /// Moves the messages of `ids` of a mailbox, its alias resolved, to the
-/// trash, `mailbox.alias.trash` else the one the backend marks, or
-/// removes them when already there.
+/// trash, or removes them when already there.
+///
+/// The trash is `mailbox.alias.trash`, else the one the backend marks.
 pub fn message_delete(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1469,9 +1481,11 @@ pub fn attachment(
 }
 
 /// Reads the auto-reply, or changes it then reads it, over the first
-/// configured backend `--backend` allows that keeps one, whatever backend
-/// stores the mail: refused before anything opens, then kept by the
-/// session for the `vacation` commands after it, dropped once one fails.
+/// configured backend `--backend` allows that keeps one.
+///
+/// Whatever backend stores the mail: refused before anything opens, then
+/// kept by the session for the `vacation` commands after it, dropped once
+/// one fails.
 pub fn vacation(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1513,9 +1527,11 @@ pub fn vacation(
 }
 
 /// Saves `message` with `flags` in `save`, its alias resolved, sends it,
-/// or both, as v3's handler did: the send first, a sender filing every
-/// copy itself (Graph) keeping its own whatever is asked, a copy failing
-/// after the send an item error; the receipt, `None` with neither.
+/// or both, as v3's handler did: the receipt, `None` with neither.
+///
+/// The send goes first, a sender filing every copy itself (Graph) keeps
+/// its own whatever is asked, a copy failing after the send is an item
+/// error.
 fn route(
     opened: &mut Opened,
     message: &[u8],
@@ -1558,8 +1574,9 @@ fn route(
 }
 
 /// Sends `message` through the sender, then files its copy in `mailbox`
-/// with `flags` when given, a storage queuing its sends (pimdir) told the
-/// mailbox first: the filing, `None` when no copy is asked.
+/// with `flags` when given: the filing, `None` when no copy is asked.
+///
+/// A storage queuing its sends (pimdir) is told the mailbox first.
 fn deliver(
     opened: &mut Opened,
     mailbox: Option<&str>,
@@ -1608,9 +1625,10 @@ fn deliver(
 }
 
 /// Submits `message` through `smtp` when given, else through the storage
-/// when it submits (JMAP, Gmail, Graph, pimdir), then files its copy in
-/// `mailbox` with `flags`: the filing, `None` when no copy is asked, a
-/// failure never failing the send.
+/// when it submits (JMAP, Gmail, Graph, pimdir).
+///
+/// Then files its copy in `mailbox` with `flags`: the filing, `None` when
+/// no copy is asked, a failure never failing the send.
 async fn send(
     io: Io<AppVocab>,
     #[cfg(feature = "smtp")] smtp: Option<&mut SmtpPimBackend>,
@@ -1662,11 +1680,12 @@ async fn send(
     }
 }
 
-/// Resolves the account the session names, refuses the first of
-/// `capabilities` it does not serve (and `--no-save` when `no_copy` and
-/// its sender keeps a copy anyway), then builds its storage, or for the
-/// auto-reply the backend keeping it: secrets resolved ahead, the
-/// configuration converted by hand.
+/// Resolves the account the session names, then builds its storage, or
+/// for the auto-reply the backend keeping it.
+///
+/// Refuses first the first of `capabilities` it does not serve (and
+/// `--no-save` when `no_copy` and its sender keeps a copy anyway). The
+/// secrets are resolved ahead, the configuration converted by hand.
 fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> Result<Opened> {
     let (config, name, mut account_config) = resolve_account(session.config_paths, session.name)?;
     let resolution = Resolution::of(&name, &account_config, session.backend);
@@ -1834,9 +1853,11 @@ fn stored(storage: &mut Option<Storage>) -> Result<&mut Storage> {
     storage.as_mut().ok_or_else(|| anyhow!(text))
 }
 
-/// The library configuration of an `imap` block, the SASL secret and the
-/// proxy password resolved up front in the account's `resolver`, none
-/// over a unix socket; with the App on its network settings.
+/// The library configuration of an `imap` block, with the App on its
+/// network settings.
+///
+/// The SASL secret and the proxy password are resolved up front in the
+/// account's `resolver`, none over a unix socket.
 #[cfg(feature = "imap")]
 fn imap_backend(
     config: ImapConfig,
@@ -1876,8 +1897,10 @@ fn imap_backend(
 }
 
 /// The library configuration of an `smtp` block, greeting as 127.0.0.1,
-/// its secrets resolved in the account's `resolver`, a command the
-/// storage ran not run again; with the settings of its network profile.
+/// with the settings of its network profile.
+///
+/// Its secrets are resolved in the account's `resolver`, a command the
+/// storage ran not run again.
 #[cfg(feature = "smtp")]
 fn smtp_backend(
     config: SmtpConfig,
@@ -1903,9 +1926,11 @@ fn smtp_backend(
     Ok((backend, profile))
 }
 
-/// The library configuration of a `jmap` block, its secret and the proxy
-/// password resolved up front in the account's `resolver`; with the App
-/// on its network settings.
+/// The library configuration of a `jmap` block, with the App on its
+/// network settings.
+///
+/// Its secret and the proxy password are resolved up front in the
+/// account's `resolver`.
 #[cfg(feature = "jmap")]
 fn jmap_backend(
     config: JmapConfig,
@@ -1943,9 +1968,11 @@ fn jmap_backend(
     Ok((JmapPimBackend { config, session }, App::open(view)))
 }
 
-/// The library configuration of a `gmail` block, its token and the proxy
-/// password resolved up front in the account's `resolver`; with the App
-/// on its network settings.
+/// The library configuration of a `gmail` block, with the App on its
+/// network settings.
+///
+/// Its token and the proxy password are resolved up front in the
+/// account's `resolver`.
 #[cfg(feature = "gmail")]
 fn gmail_backend(
     config: GmailConfig,
@@ -1978,9 +2005,11 @@ fn gmail_backend(
     ))
 }
 
-/// The library configuration of an `msgraph` block, its token and the
-/// proxy password resolved up front in the account's `resolver`; with the
-/// App on its network settings.
+/// The library configuration of an `msgraph` block, with the App on its
+/// network settings.
+///
+/// Its token and the proxy password are resolved up front in the
+/// account's `resolver`.
 #[cfg(feature = "msgraph")]
 fn msgraph_backend(
     config: MsgraphConfig,

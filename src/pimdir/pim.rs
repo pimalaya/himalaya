@@ -2,11 +2,13 @@
 //!
 //! pimdir beside io-pim's contract: [`PimdirPimBackend`] lists the mail
 //! collections and the envelopes of one, searches them over the store's
-//! own search, reads a message, queues the
-//! creation, renaming and deletion of a collection and a message to send
-//! for the store's owner, and stages a message to add, the flags of
-//! messages and their copy, move and deletion, through the client. Its
-//! methods mirror the contract's and keep Himalaya's errors.
+//! own search and reads a message. Its methods mirror the contract's and
+//! keep Himalaya's errors.
+//!
+//! Through the client, it queues for the store's owner the creation,
+//! renaming and deletion of a collection and a message to send, and
+//! stages a message to add, the flags of messages and their copy, move
+//! and deletion.
 
 use std::mem;
 
@@ -35,8 +37,9 @@ use crate::{
 };
 
 /// The pimdir backend: the client of the store, where a sent message is
-/// queued and whether its copy is asked, and whether the last send
-/// carried that copy.
+/// queued and whether its copy is asked.
+///
+/// It also keeps whether the last send carried that copy.
 pub struct PimdirPimBackend {
     /// The client of the store.
     pub client: PimdirClient,
@@ -251,9 +254,10 @@ impl PimdirPimBackend {
         Ok(PimMessagesDone { count, errors })
     }
 
-    /// Stages the move of the messages of `ids` to `trash`, else to the
-    /// collection the store records the trash role on, or their removal
-    /// when already there; `None` without a trash.
+    /// Stages the move of the messages of `ids` to `trash`, or their
+    /// removal when already there; `None` without a trash.
+    ///
+    /// Without `trash`, the store's collection of the trash role is used.
     pub async fn message_delete<V>(
         &mut self,
         io: Io<V>,

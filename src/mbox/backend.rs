@@ -105,8 +105,9 @@ impl MboxClient {
     }
 
     /// Appends `ids` of `from` to `to`, returning the ids of the copies in
-    /// `to`, each message found once, beside each unknown id's error; none
-    /// found writes nothing.
+    /// `to`, each message found once, beside each unknown id's error.
+    ///
+    /// None found writes nothing.
     pub fn copy_message_ids(
         &mut self,
         from: &str,
@@ -142,11 +143,11 @@ impl MboxClient {
     }
 
     /// Copies then removes `ids` of `from` into `to`, returning the ids of
-    /// the messages in `to`, each message found once, beside each unknown
-    /// id's error; none found writes nothing.
+    /// the messages in `to` (each found once) beside each unknown id's error.
     ///
-    /// A move onto `from` itself changes nothing, where io-mbox would
-    /// append the copy then drop the original, moving it to the file's end.
+    /// None found writes nothing. A move onto `from` itself changes
+    /// nothing, where io-mbox would append the copy then drop the original,
+    /// moving it to the file's end.
     pub fn move_message_ids(
         &mut self,
         from: &str,

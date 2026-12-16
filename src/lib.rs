@@ -12,6 +12,7 @@
 //! The top of the Pimalaya stack: no protocol logic of its own, a thin
 //! shell over the io-* libraries, every one but io-pimdir run on one
 //! catalogue ([`app`]); the pimdir store glue is the one backend it holds.
+//!
 //! The library exists for himalaya-tui alone, pinned by git revision: no
 //! semver promise beyond the CLI and `--json`.
 //!
@@ -33,9 +34,10 @@
 //!
 //! [`app`] declares Himalaya's `App` with io-free's `app!`, which owns the
 //! [`net`] settings of the backends it connects; their secrets are
-//! resolved before ([`secret`]). The unified commands run the io-pim
-//! bindings on it, the protocol-specific ones the libraries' extension
-//! traits.
+//! resolved before ([`secret`]).
+//!
+//! The unified commands run the io-pim bindings on it, the
+//! protocol-specific ones the libraries' extension traits.
 //!
 //! ## Command families
 //!
@@ -57,16 +59,19 @@
 //! Its resolver ([`unified::capability`]) picks the first configured
 //! storage backend `--backend` allows, local before network, plus SMTP
 //! for those that cannot send, and refuses a verb the backend does not
-//! serve before connecting. Its tables also write each unified command's
-//! `--help` footer and filter the MCP tool list, so all three agree.
+//! serve before connecting.
+//!
+//! Its tables also write each unified command's `--help` footer and
+//! filter the MCP tool list, so all three agree.
 //!
 //! The account's storage opens as a `Storage`, one binding per backend:
 //! each library's own, behind its `pim` cargo feature (io-imap, io-jmap,
 //! io-gmail, io-msgraph, io-maildir, io-mbox, io-smtp for sending), and
-//! pimdir's in Himalaya ([`pimdir::pim`]). The `dispatch!` macro hands
-//! each capability to the binding and reports the contract's errors as
-//! Himalaya's, pimdir's passed through; [`pim`] converts the answers into
-//! Himalaya's output.
+//! pimdir's in Himalaya ([`pimdir::pim`]).
+//!
+//! The `dispatch!` macro hands each capability to the binding and reports
+//! the contract's errors as Himalaya's, pimdir's passed through; [`pim`]
+//! converts the answers into Himalaya's output.
 //!
 //! ## Protocol-specific commands
 //!
@@ -85,8 +90,10 @@
 //! Every command runs over a [`session`] `Session`, which opens the
 //! account for the unified commands and builds each protocol client on
 //! first use, keeps them, and drops one once a command failed on it or
-//! lost its connection. The [`repl`] and the [`mcp`] server keep one
-//! session across their calls, so each connects once.
+//! lost its connection.
+//!
+//! The [`repl`] and the [`mcp`] server keep one session across their
+//! calls, so each connects once.
 //!
 //! Both run on pimalaya-cli's shared core, which claims stdin, so a command
 //! reading its input there is refused under `stdin-taken`.
