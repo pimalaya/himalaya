@@ -68,5 +68,5 @@ change: rebuild-from-a-flat-yardstick
 - [x] 6: vacation get, set
 - [x] examples/flat deleted once v3 became the reference (2026-12-16)
 - [ ] Tests and parity at the end, then src/unified deleted
-- [ ] Search matcher: a coroutine break in place of the closure (deferred by the owner)
+- [x] Search matcher: a coroutine break in place of the closure (deferred by the owner)
 - [ ] Git pins, relock, spec fold and log

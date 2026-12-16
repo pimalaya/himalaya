@@ -18,9 +18,7 @@
 
 #[cfg(feature = "smtp")]
 use std::net::Ipv4Addr;
-#[cfg(network)]
-use std::sync::Arc;
-use std::{fmt, iter};
+use std::{fmt, iter, sync::Arc};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, FixedOffset, Local};
@@ -314,9 +312,10 @@ dispatch! {
 
 impl Storage {
     /// Searches a page of envelopes with `query`: its filter and order for
-    /// a server, its evaluation by io-pimdir for a store of raw messages,
-    /// the query itself for pimdir; the contract's errors reported as
-    /// Himalaya's, pimdir's passed through.
+    /// a server, its order for a store of raw messages, evaluated by the
+    /// `App`'s search module holding `query`, the query itself for pimdir;
+    /// the contract's errors reported as Himalaya's, pimdir's passed
+    /// through.
     #[cfg_attr(not(backend), allow(unused_variables))]
     async fn envelope_search(
         &mut self,
@@ -337,14 +336,6 @@ impl Storage {
         let search = PimSearch {
             filter: query.filter.as_ref(),
             sort: query.sort.as_ref(),
-            matcher: None,
-        };
-        #[cfg(any(feature = "maildir", feature = "mbox"))]
-        let matcher = |raw: &[u8], flags: &[PimFlag]| query.matches(raw, flags);
-        #[cfg(any(feature = "maildir", feature = "mbox"))]
-        let matched = PimSearch {
-            matcher: Some(&matcher),
-            ..search
         };
 
         match *self {
@@ -370,12 +361,12 @@ impl Storage {
                 .map_err(report),
             #[cfg(feature = "maildir")]
             Self::Maildir(ref mut maildir) => maildir
-                .envelope_search(io, mailbox, &matched, page, size, attachment)
+                .envelope_search(io, mailbox, &search, page, size, attachment)
                 .await
                 .map_err(report),
             #[cfg(feature = "mbox")]
             Self::Mbox(ref mut mbox) => mbox
-                .envelope_search(io, mailbox, &matched, page, size, attachment)
+                .envelope_search(io, mailbox, &search, page, size, attachment)
                 .await
                 .map_err(report),
             #[cfg(feature = "pimdir")]
@@ -1200,10 +1191,19 @@ pub fn envelope_search(
         let size = cmd.page_size.unwrap_or(account.envelopes_list_page_size());
         let size = Some(size).filter(|size| *size > 0);
         let mailbox = cmd.mailbox.resolve(account);
-        let query = cmd.search_query(json)?;
+        let query = Arc::new(cmd.search_query(json)?);
         let attachment = cmd.has_attachment;
+        #[cfg(any(feature = "maildir", feature = "mbox"))]
+        {
+            app.modules.search.query = Some(Arc::clone(&query));
+        }
         let listing =
-            app.run(|io| storage.envelope_search(io, &mailbox, &query, (page, size), attachment))?;
+            app.run(|io| storage.envelope_search(io, &mailbox, &query, (page, size), attachment));
+        #[cfg(any(feature = "maildir", feature = "mbox"))]
+        {
+            app.modules.search.query = None;
+        }
+        let listing = listing?;
         let rows = Rows {
             datetime_fmt: account.datetime_fmt(),
             local_tz: account.datetime_local_tz(),

@@ -5,7 +5,8 @@
 //! replaces when mbox is built.
 //!
 //! The net module comes with a network backend, the random one with IMAP,
-//! SMTP or ManageSieve, which alone ask it.
+//! SMTP or ManageSieve, which alone ask it, the search one with Maildir or
+//! mbox, whose envelope search asks it whether each message is a hit.
 //!
 //! An [`App`] is built from the `NetView` of the backends it connects (see
 //! `crate::net`), which it shares: a client owns one, its sessions being
@@ -31,6 +32,8 @@ app! {
     process: io_process_std;
     #[cfg(any(feature = "imap", feature = "smtp", feature = "sieve"))]
     random: io_random_std;
+    #[cfg(any(feature = "maildir", feature = "mbox"))]
+    search: crate::app::search;
     time: io_time_std;
 }
 
@@ -77,6 +80,57 @@ impl App<'static> {
 /// The net module: io-net-std's.
 #[cfg(network)]
 pub use io_net_std as net;
+
+/// The search module: tells the Maildir and mbox bindings whether a raw
+/// message is a hit of the query of the envelope search running, set on
+/// the `App`'s module before the run.
+#[cfg(any(feature = "maildir", feature = "mbox"))]
+pub mod search {
+    use std::sync::Arc;
+
+    use io_free::{
+        app::{self, Serve},
+        buffer::HostBuffers,
+        pump::Answer,
+        vocab::Yields,
+    };
+    use io_pim::mail::search::{PimSearchMatch, PimSearchMatchParams};
+
+    use crate::unified::email::search::query::SearchEmailsQuery;
+
+    /// Answers [`PimSearchMatch`] with io-pimdir's evaluator of the query,
+    /// every message a hit without one.
+    #[derive(Default)]
+    pub struct SearchHost {
+        /// The query of the envelope search running.
+        pub query: Option<Arc<SearchEmailsQuery>>,
+    }
+
+    /// Built from nothing, holding no query.
+    impl app::Module<'_> for SearchHost {
+        type Vocab = PimSearchMatch;
+        type View = ();
+
+        fn new((): ()) -> Self {
+            Self::default()
+        }
+    }
+
+    /// Serves [`PimSearchMatch`] with [`SearchEmailsQuery::matches`].
+    impl<V: Yields<PimSearchMatch>> Serve<PimSearchMatch, V> for SearchHost {
+        fn serve<B: HostBuffers>(&mut self, ask: PimSearchMatchParams, answer: Answer<'_, V, B>) {
+            let query = self.query.as_deref();
+            let hit = query.is_none_or(|query| query.matches(&ask.raw, &ask.flags));
+            answer.reply(V::reply(hit));
+        }
+    }
+
+    /// The module `app!` reads.
+    pub type Module<'a> = SearchHost;
+
+    /// Its slot.
+    pub type Slot = PimSearchMatch;
+}
 
 /// The filesystem module: io-mbox's lock host when mbox is built, which
 /// answers the filesystem group too, io-fs-std's otherwise.

@@ -216,3 +216,7 @@ vacation get and set run on the contract (io-pim: PimVacationGet, PimVacationSet
 ## 2026-12-16, cleanup pass
 
 Code the migration left without a caller went (Himalaya -213, io-pim -19 production lines; io-pim's `pim_file` and `PimSent` among it); the src/lib.rs header now describes the unified commands run through src/pim.rs onto the io-pim bindings and the raw commands on their own clients; the envelope list and search schemas point at `pim::EnvelopeListOutput`, and `himalaya json-schema --dir` prints the same 220 files byte for byte. The mbox cache file loses its unused `envelopes` key (VERSION stays 4: a new binary reads a v3 cache, a v3 binary rebuilds from a new one; no output changes). Found by the pass, a migration regression: the single-backend builds of CI's clippy matrix fail or warn in src/pim.rs (pimdir and smtp alone do not compile).
+
+## 2026-12-16, single-backend builds and the search matcher
+
+The single-backend clippy sets of CI pass again (src/pim.rs gated by feature, no behaviour change). The `PimSearch.matcher` closure is gone: the Maildir and mbox bindings yield io-pim's `PimSearchMatch` (raw bytes and flags in, a bool out) per message they read, and Himalaya's `app!` answers it with a `search` module holding the running query, evaluated by io-pimdir as before (set before the run, cleared after). io-pim +6, io-maildir +10, io-mbox +13, Himalaya +33 production lines.
