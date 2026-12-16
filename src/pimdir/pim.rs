@@ -1,7 +1,8 @@
 //! # pimdir PIM
 //!
 //! pimdir beside io-pim's contract: [`PimdirPimBackend`] lists the mail
-//! collections and the envelopes of one, reads a message, queues the
+//! collections and the envelopes of one, searches them over the store's
+//! own search, reads a message, queues the
 //! creation, renaming and deletion of a collection and a message to send
 //! for the store's owner, and stages a message to add, the flags of
 //! messages and their copy, move and deletion, through the client. Its
@@ -26,8 +27,10 @@ use crate::{
     pimdir::client::PimdirClient,
     unified::email::{
         address::Address,
+        envelope::Envelope,
         flag::{Flag, FlagOp},
         mailbox::MailboxRole,
+        search::query::SearchEmailsQuery,
     },
 };
 
@@ -116,34 +119,36 @@ impl PimdirPimBackend {
             .client
             .list_envelopes_counted(&mailbox, Some(page), size, attachment);
         let (listed, total) = listed?;
-        let address = |address: Address| PimAddress {
-            name: address.name,
-            email: address.email,
-        };
-        let envelopes = listed.envelopes.into_iter().map(|e| PimEnvelope {
-            id: e.id,
-            message_id: e.message_id,
-            in_reply_to: e.in_reply_to,
-            flags: pim_flags(e.flags.iter().map(|flag| {
-                PimFlag {
-                    raw: flag.raw().to_string(),
-                    iana: flag
-                        .iana()
-                        .and_then(|i| PimFlag::from_raw(Flag::from_iana(i).raw()).iana),
-                }
-            })),
-            subject: e.subject,
-            from: e.from.into_iter().map(address).collect(),
-            to: e.to.into_iter().map(address).collect(),
-            date: e.date,
-            size: e.size,
-            has_attachment: e.has_attachment,
-        });
 
         Ok(PimEnvelopes {
-            envelopes: envelopes.collect(),
+            envelopes: listed.envelopes.into_iter().map(pim_envelope).collect(),
             more: listed.more,
             total,
+            errors: Vec::new(),
+        })
+    }
+
+    /// The page of the hits of `query` in the collection the mailbox
+    /// names, sorted in its order, else newest first, no total.
+    pub async fn envelope_search<V>(
+        &mut self,
+        _io: Io<V>,
+        mailbox: &str,
+        query: &SearchEmailsQuery,
+        page: u32,
+        size: Option<u32>,
+        attachment: bool,
+    ) -> Result<PimEnvelopes> {
+        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
+        let found =
+            self.client
+                .search_envelopes(&mailbox, Some(query), Some(page), size, attachment);
+        let (envelopes, more) = found?;
+
+        Ok(PimEnvelopes {
+            envelopes,
+            more,
+            total: None,
             errors: Vec::new(),
         })
     }
@@ -286,12 +291,51 @@ impl PimdirPimBackend {
     }
 }
 
-/// The contract's item errors of the client's, `message-not-found` kept,
-/// any other code read as `backend`.
+/// The contract's envelope of the client's, its flags in the contract's
+/// order.
+pub fn pim_envelope(envelope: Envelope) -> PimEnvelope {
+    let address = |address: Address| PimAddress {
+        name: address.name,
+        email: address.email,
+    };
+    let flags = envelope.flags.iter().map(|flag| PimFlag {
+        raw: flag.raw().to_string(),
+        iana: flag
+            .iana()
+            .and_then(|i| PimFlag::from_raw(Flag::from_iana(i).raw()).iana),
+    });
+
+    PimEnvelope {
+        id: envelope.id,
+        message_id: envelope.message_id,
+        in_reply_to: envelope.in_reply_to,
+        flags: pim_flags(flags),
+        subject: envelope.subject,
+        from: envelope.from.into_iter().map(address).collect(),
+        to: envelope.to.into_iter().map(address).collect(),
+        date: envelope.date,
+        size: envelope.size,
+        has_attachment: envelope.has_attachment,
+    }
+}
+
+/// The contract's item errors of the client's, each code kept as the
+/// contract's code Himalaya prints it back under, any other as `backend`.
 fn pim_errors(errors: Vec<ItemError>) -> Vec<(Option<String>, PimError)> {
     let errors = errors.into_iter().map(|err| {
         let code = match err.code {
+            Some(ErrorCode::MailboxUnreadable) => PimErrorCode::MailboxUnreadable,
+            Some(ErrorCode::MailboxNotFound) => PimErrorCode::MailboxNotFound,
+            Some(ErrorCode::MessageUnreadable) => PimErrorCode::MessageUnreadable,
+            Some(ErrorCode::RecipientRefused) => PimErrorCode::RecipientRefused,
+            Some(ErrorCode::PermissionDenied) => PimErrorCode::PermissionDenied,
+            Some(ErrorCode::QuotaExceeded) => PimErrorCode::QuotaExceeded,
+            Some(ErrorCode::RateLimited) => PimErrorCode::RateLimited,
+            Some(ErrorCode::MailboxDuplicate) => PimErrorCode::MailboxDuplicate,
             Some(ErrorCode::MessageNotFound) => PimErrorCode::MessageNotFound,
+            Some(ErrorCode::StoreBusy) => PimErrorCode::Busy,
+            Some(ErrorCode::CapabilityMissing) => PimErrorCode::Unsupported,
+            Some(ErrorCode::SearchUnsupported) => PimErrorCode::SearchUnsupported,
             _ => PimErrorCode::Backend,
         };
         let text = err.error;

@@ -36,8 +36,6 @@ use crate::sieve::client::SieveClient;
 #[cfg(feature = "smtp")]
 use crate::smtp::client::SmtpClient;
 use crate::unified::backend::Backend;
-#[cfg(any(backend, feature = "smtp"))]
-use crate::unified::client::EmailClient;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use crate::{
     account::context::Account,
@@ -49,9 +47,6 @@ use crate::{
 pub struct Session<'a> {
     /// The account every client of the session is built for.
     pub account: SessionAccount<'a>,
-    /// The client of the unified commands.
-    #[cfg(any(backend, feature = "smtp"))]
-    pub email: Option<(Account, EmailClient)>,
     /// The account the unified commands on the PIM contract run over.
     #[cfg(any(backend, feature = "smtp"))]
     pub pim: Option<Opened>,
@@ -130,8 +125,6 @@ impl<'a> Session<'a> {
         Self {
             account,
             #[cfg(any(backend, feature = "smtp"))]
-            email: None,
-            #[cfg(any(backend, feature = "smtp"))]
             pim: None,
             #[cfg(feature = "imap")]
             imap: None,
@@ -158,7 +151,7 @@ impl<'a> Session<'a> {
     /// runs over it rather than connecting first.
     pub fn is_connected(&self) -> bool {
         #[cfg(any(backend, feature = "smtp"))]
-        return self.email.is_some() || self.pim.is_some();
+        return self.pim.is_some();
 
         #[cfg(not(any(backend, feature = "smtp")))]
         false
@@ -170,11 +163,11 @@ impl<'a> Session<'a> {
     /// A failure empties the slot, so the next command connects again.
     pub fn keep_alive(&mut self) -> anyhow::Result<()> {
         #[cfg(any(backend, feature = "smtp"))]
-        if let Some((_, client)) = self.email.as_mut() {
-            let result = client.keep_alive();
+        if let Some(opened) = self.pim.as_mut() {
+            let result = opened.keep_alive();
 
             if result.is_err() {
-                self.email = None;
+                self.pim = None;
             }
 
             return result;

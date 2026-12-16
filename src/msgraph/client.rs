@@ -11,13 +11,11 @@
 //!
 //! [`MsgraphRun`]: io_msgraph::v1::client::MsgraphRun
 
-use std::collections::HashMap;
-
-use anyhow::{Error, Result, anyhow};
+use anyhow::{Result, anyhow};
 use io_free::{buffer::ReadBuffers, run::Run};
 use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 use io_msgraph::v1::{
-    client::{MsgraphRun, MsgraphSession},
+    client::MsgraphSession,
     page::{MsgraphPage, msgraph_page_get},
     send::{
         MSGRAPH_API_BASE, MsgraphRequest, MsgraphSendError, MsgraphSendOutput, msgraph_send,
@@ -35,12 +33,10 @@ use crate::{
     account::context::Account,
     app::App,
     config::{AccountConfig, Config, msgraph::MsgraphConfig},
-    error::{ErrorCode, mailbox_not_found, unknown_mailbox},
-    msgraph::backend::well_known_name,
+    error::ErrorCode,
     net::{self, NetBackend},
     refusal::Refusal,
     secret,
-    unified::email::mailbox::MailboxRole,
 };
 
 /// The size the read buffers start at, in octets.
@@ -52,15 +48,12 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 /// body moves out as it is read and never needs it.
 const READ_BUFFER_LIMIT: usize = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
 
-/// A live Microsoft Graph client and the folder ids it resolved.
+/// A live Microsoft Graph client.
 pub struct MsgraphClient {
     /// The catalogue the commands run on.
     pub app: App<'static>,
     /// The connections, the credential and the mailbox owner.
     pub session: MsgraphSession,
-    /// The folder id each value [`Self::resolve_mailbox_id`] took maps
-    /// onto, kept until a folder write.
-    mailbox_ids: HashMap<String, String>,
 }
 
 impl MsgraphClient {
@@ -89,32 +82,7 @@ impl MsgraphClient {
         session.user_id = config.user_id;
         session.layer.alpn = config.alpn;
 
-        Ok(Self {
-            app,
-            session,
-            mailbox_ids: HashMap::new(),
-        })
-    }
-
-    /// Maps a folder id, path or role onto its opaque Graph folder id.
-    ///
-    /// Tried as a folder id first (reaching a hidden folder), then a path,
-    /// then a role or well-known name; any other value is refused. It lives
-    /// here so every backend method stays a pure id consumer.
-    pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
-        if let Some(id) = self.mailbox_ids.get(mailbox) {
-            return Ok(id.clone());
-        }
-
-        let id = self.lookup_mailbox_id(mailbox)?;
-        self.mailbox_ids.insert(mailbox.to_string(), id.clone());
-        Ok(id)
-    }
-
-    /// Drops the resolved folder ids, so the next lookup sees a folder
-    /// created, renamed or deleted since.
-    pub fn forget_mailboxes(&mut self) {
-        self.mailbox_ids.clear();
+        Ok(Self { app, session })
     }
 
     /// Sends a request built with [`MsgraphRequest`] and parses its JSON
@@ -123,7 +91,7 @@ impl MsgraphClient {
         &mut self,
         request: MsgraphRequest,
     ) -> Result<MsgraphSendOutput<T>, MsgraphSendError> {
-        let Self { app, session, .. } = self;
+        let Self { app, session } = self;
         app.run(|io| {
             session.run(io, async move |http, _, _| {
                 msgraph_send(http, request).await
@@ -138,7 +106,7 @@ impl MsgraphClient {
         link: &str,
         max_page_size: Option<u32>,
     ) -> Result<MsgraphSendOutput<MsgraphPage<T>>, MsgraphSendError> {
-        let Self { app, session, .. } = self;
+        let Self { app, session } = self;
         app.run(|io| {
             session.run(io, async move |http, auth, _| {
                 msgraph_page_get(http, auth, link, max_page_size).await
@@ -152,42 +120,6 @@ impl MsgraphClient {
         let url = raw_get_url(&self.session.user_id, segments)?;
         let request = MsgraphRequest::get(&self.session.http_auth, url);
         Ok(self.raw(request)?.response)
-    }
-
-    /// Runs the steps of [`lookup_plan`] in order, the first naming a
-    /// folder giving its id.
-    fn lookup_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
-        let mut unknown = None;
-
-        for lookup in lookup_plan(mailbox) {
-            match lookup {
-                Lookup::Id(value) | Lookup::WellKnown(value) => match self.folder_id(value)? {
-                    Ok(id) => return Ok(id),
-                    Err(err) => unknown = Some(err),
-                },
-                Lookup::Path(path) => {
-                    let mut named = Vec::new();
-                    self.list_folders_under(None, "", Some(path), &mut named)?;
-                    let ids: Vec<&str> = named.iter().map(|(_, f)| f.id.as_str()).collect();
-
-                    if let Some(id) = path_result(mailbox, &ids) {
-                        return id;
-                    }
-                }
-            }
-        }
-
-        Err(lookup_failure(mailbox, unknown))
-    }
-
-    /// The id of the folder Graph knows by `value`, or Graph's answer when
-    /// it knows none.
-    fn folder_id(&mut self, value: &str) -> Result<Result<String, MsgraphSendError>> {
-        match self.app.msgraph_mail_folder_get(&mut self.session, value) {
-            Ok(folder) => Ok(Ok(folder.response.id)),
-            Err(err) if names_no_folder(&err) => Ok(Err(err)),
-            Err(err) => Err(err.into()),
-        }
     }
 }
 
@@ -210,27 +142,6 @@ pub fn build_msgraph_client(
     Ok((account, client))
 }
 
-/// The well-known folder names Graph v1.0 accepts in place of an id.
-const WELL_KNOWN_NAMES: [&str; 17] = [
-    "archive",
-    "clutter",
-    "conflicts",
-    "conversationhistory",
-    "deleteditems",
-    "drafts",
-    "inbox",
-    "junkemail",
-    "localfailures",
-    "msgfolderroot",
-    "outbox",
-    "recoverableitemsdeletions",
-    "scheduled",
-    "searchfolders",
-    "sentitems",
-    "serverfailures",
-    "syncissues",
-];
-
 /// The URL of the resource at `segments` under the mailbox of `user`, each
 /// segment percent-encoded.
 fn raw_get_url(user: &str, segments: &[&str]) -> Result<Url> {
@@ -241,88 +152,6 @@ fn raw_get_url(user: &str, segments: &[&str]) -> Result<Url> {
     }
 
     Ok(Url::parse(MSGRAPH_API_BASE)?.join(&path)?)
-}
-
-/// A step of the lookup of a folder by a value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Lookup<'a> {
-    /// The value asked of Graph as a folder id.
-    Id(&'a str),
-    /// The folders listed for one at the value as a path.
-    Path(&'a str),
-    /// The well-known name asked of Graph.
-    WellKnown(&'static str),
-}
-
-/// The lookups of the folder `mailbox`, in order: as an id when shaped like
-/// one (hidden folders), as a path, then as a well-known name.
-fn lookup_plan(mailbox: &str) -> Vec<Lookup<'_>> {
-    let mut plan = Vec::with_capacity(3);
-
-    if is_folder_id(mailbox) {
-        plan.push(Lookup::Id(mailbox));
-    }
-
-    plan.push(Lookup::Path(mailbox));
-
-    let well_known = match MailboxRole::known(mailbox) {
-        Some(role) => well_known_name(&role),
-        None => WELL_KNOWN_NAMES
-            .into_iter()
-            .find(|name| name.eq_ignore_ascii_case(mailbox)),
-    };
-
-    if let Some(name) = well_known {
-        plan.push(Lookup::WellKnown(name));
-    }
-
-    plan
-}
-
-/// The id of the one folder of `ids` the path `mailbox` names, `None`
-/// when it names none; several are refused, naming each.
-fn path_result(mailbox: &str, ids: &[&str]) -> Option<Result<String>> {
-    let [first, others @ ..] = ids else {
-        return None;
-    };
-
-    if others.is_empty() {
-        return Some(Ok(first.to_string()));
-    }
-
-    Some(Err(anyhow!(
-        "Several mailboxes are named `{mailbox}` ({first}, {}): pass the mailbox id",
-        others.join(", ")
-    )))
-}
-
-/// The failure of a lookup of `mailbox` naming no folder: `unknown`,
-/// Graph's last answer to a folder asked by id or name, kept when given.
-fn lookup_failure(mailbox: &str, unknown: Option<MsgraphSendError>) -> Error {
-    let message = format!("Mailbox `{mailbox}` not found");
-
-    match unknown {
-        Some(err) => unknown_mailbox(message, err),
-        None => mailbox_not_found(message),
-    }
-}
-
-/// Whether `value` is shaped like a Graph folder id: long, base64url.
-fn is_folder_id(value: &str) -> bool {
-    value.len() >= 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_=".contains(&byte))
-}
-
-/// Whether a folder lookup's answer means no such folder: 404, 400
-/// `ErrorInvalidIdMalformed`, or a value no path segment can carry.
-fn names_no_folder(err: &MsgraphSendError) -> bool {
-    let malformed = err
-        .api()
-        .is_some_and(|err| err.status == 400 && err.code == "ErrorInvalidIdMalformed");
-
-    malformed || err.status() == Some(404) || matches!(err, MsgraphSendError::InvalidRequest(_))
 }
 
 /// The code of a Graph refusal in an error chain, as [`refusal_of`] reads
@@ -367,14 +196,7 @@ mod tests {
 
     use crate::{
         error::{self, ErrorCode},
-        msgraph::{
-            backend::well_known_name,
-            client::{
-                Lookup, is_folder_id, lookup_failure, lookup_plan, names_no_folder, path_result,
-                raw_get_url, refusal, refusal_code,
-            },
-        },
-        unified::email::mailbox::MailboxRole,
+        msgraph::client::{raw_get_url, refusal, refusal_code},
     };
 
     fn refused(status: u16, code: &str) -> MsgraphSendError {
@@ -384,15 +206,6 @@ mod tests {
             ..Default::default()
         }
         .into()
-    }
-
-    /// A 400 names no folder only when Graph codes the id malformed.
-    #[test]
-    fn only_a_malformed_id_or_a_404_names_no_folder() {
-        assert!(names_no_folder(&refused(404, "ErrorItemNotFound")));
-        assert!(names_no_folder(&refused(400, "ErrorInvalidIdMalformed")));
-        assert!(!names_no_folder(&refused(400, "BadRequest")));
-        assert!(!names_no_folder(&refused(403, "ErrorAccessDenied")));
     }
 
     /// A whole refusal is coded through the context a command adds, a
@@ -421,76 +234,6 @@ mod tests {
             Some(ErrorCode::QuotaExceeded)
         );
         assert_eq!(code(500, "ErrorInternalServerError"), None);
-    }
-
-    #[test]
-    fn only_an_id_shape_is_asked_of_graph_as_an_id() {
-        assert!(is_folder_id(
-            "AAMkADczZWY5NjZhLTY4NzMtNGM4OS1hZGZiLWZmNzdiNGU3YzUxZgAuAAAAAAAwyvki6t3BQokRIq4u7tKhAQC_mCAVB5-SQqiAnuFDrYg6AAAAAAELAAA="
-        ));
-        assert!(!is_folder_id("msgfolderroot"));
-        assert!(!is_folder_id("No-Such-Folder"));
-        assert!(!is_folder_id("Himalaya-Test-MS-A/Sub"));
-        assert!(!is_folder_id("a/b?c#d"));
-    }
-
-    /// A folder named by no id, path nor role is `mailbox-not-found`, as is
-    /// an id Graph knows no folder by, its answer kept.
-    #[test]
-    fn a_missing_folder_is_coded() {
-        let err = lookup_failure("No-Such-Folder", None);
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MailboxNotFound), "{err}");
-
-        let unknown = refused(404, "ErrorItemNotFound");
-        let err = lookup_failure("AAMkADczZWY5NjZhLTY4NzMtNGM4OS1hZGZiAAA=", Some(unknown));
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MailboxNotFound), "{err}");
-        assert!(format!("{err:#}").contains("404"), "{err:#}");
-    }
-
-    /// A value is asked as an id first when shaped like one, then as a
-    /// path, then by the well-known name its role or spelling gives.
-    #[test]
-    fn a_lookup_tries_the_id_then_the_path_then_the_well_known_name() {
-        let id = "AAMkADczZWY5NjZhLTY4NzMtNGM4OS1hZGZiAAA=";
-        assert_eq!(lookup_plan(id), [Lookup::Id(id), Lookup::Path(id)]);
-        assert_eq!(
-            lookup_plan("No-Such-Folder"),
-            [Lookup::Path("No-Such-Folder")]
-        );
-        assert_eq!(
-            lookup_plan("Inbox"),
-            [Lookup::Path("Inbox"), Lookup::WellKnown("inbox")]
-        );
-        assert_eq!(
-            lookup_plan("JunkEmail"),
-            [Lookup::Path("JunkEmail"), Lookup::WellKnown("junkemail")]
-        );
-    }
-
-    /// A role no folder is named after is asked of its well-known folder,
-    /// and a role no well-known folder carries names none.
-    #[test]
-    fn a_role_is_asked_of_its_well_known_folder() {
-        assert_eq!(
-            lookup_plan("sent"),
-            [Lookup::Path("sent"), Lookup::WellKnown("sentitems")]
-        );
-        assert_eq!(well_known_name(&MailboxRole::Trash), Some("deleteditems"));
-        assert_eq!(well_known_name(&MailboxRole::Archive), Some("archive"));
-    }
-
-    /// Two folders one path names, a top folder whose name holds the
-    /// delimiter and a nested one, are refused, naming both; one is its id.
-    #[test]
-    fn a_path_two_folders_carry_is_refused() {
-        assert!(path_result("a/b", &[]).is_none());
-        assert_eq!(path_result("a/b", &["X"]).unwrap().unwrap(), "X");
-
-        let err = path_result("a/b", &["X", "Z"]).unwrap().unwrap_err();
-        let err = err.to_string();
-        assert!(err.contains("X") && err.contains("Z"), "{err}");
     }
 
     /// A resource path joins `v1.0/<user>/`, each segment encoded.

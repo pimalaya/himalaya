@@ -1,7 +1,8 @@
 //! # Unified API
 //!
 //! The cross-protocol commands, behaving the same whatever backend serves
-//! the active account, their domain types and the client dispatching them.
+//! the active account, and their domain types; [`crate::pim`] runs them
+//! over io-pim's contract.
 //!
 //! The command tree is the same in every build carrying a mail transport,
 //! `any(backend, feature = "smtp")`, whichever backends it compiles: a
@@ -12,8 +13,6 @@
 pub mod attachment;
 pub mod backend;
 pub mod capability;
-#[cfg(any(backend, feature = "smtp"))]
-pub mod client;
 #[cfg(any(backend, feature = "smtp"))]
 pub mod email;
 #[cfg(any(backend, feature = "smtp"))]

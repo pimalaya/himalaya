@@ -14,7 +14,6 @@
 use anyhow::{Result, anyhow};
 use io_free::{buffer::ReadBuffers, run::Run};
 use io_gmail::v1::{
-    batch::{GmailBatchRequest, GmailBatchResponse, gmail_batch},
     client::GmailSession,
     history_poll::GmailHistoryPollError,
     send::{GmailApiError, GmailSendError, gmail_api_url, gmail_request, gmail_send},
@@ -34,11 +33,10 @@ use crate::{
     account::context::Account,
     app::App,
     config::{AccountConfig, Config, gmail::GmailConfig},
-    error::{ErrorCode, mailbox_not_found},
+    error::ErrorCode,
     net::{self, NetBackend},
     refusal::Refusal,
     secret,
-    unified::email::mailbox::MailboxIndex,
 };
 
 /// The size the read buffers start at, in octets.
@@ -61,15 +59,12 @@ pub struct GmailRawPage {
     pub next_page: Option<String>,
 }
 
-/// A live Gmail client and the label index it caches.
+/// A live Gmail client.
 pub struct GmailClient {
     /// The catalogue the commands run on.
     pub app: App<'static>,
     /// The connections, the credential and the mailbox owner.
     pub session: GmailSession,
-    /// The labels [`Self::resolve_mailbox_id`] maps names and roles
-    /// through, fetched once and cached for the client's lifetime.
-    label_index: Option<MailboxIndex>,
 }
 
 impl GmailClient {
@@ -99,46 +94,13 @@ impl GmailClient {
         session.user_id = config.user_id;
         session.layer.alpn = config.alpn;
 
-        Ok(Self {
-            app,
-            session,
-            label_index: None,
-        })
-    }
-
-    /// Maps a label id, name or role onto its opaque Gmail label id.
-    ///
-    /// It lives here so every backend method stays a pure id consumer.
-    /// A value naming no label is refused, Gmail taking no label by any
-    /// other name.
-    pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
-        resolve_label(self.label_index()?, mailbox)
-    }
-
-    /// Drops the cached labels, so the next lookup sees a label created,
-    /// renamed or deleted since.
-    pub fn forget_mailboxes(&mut self) {
-        self.label_index = None;
+        Ok(Self { app, session })
     }
 
     /// Sends `request` and reads its JSON answer.
     pub fn send<T: DeserializeOwned>(&mut self, request: HttpRequest) -> Result<T, GmailSendError> {
-        let Self { app, session, .. } = self;
+        let Self { app, session } = self;
         app.run(|io| session.run(io, async move |http, _, _| gmail_send(http, request).await))
-    }
-
-    /// Sends `requests` as one call of Gmail's batch endpoint, one answer
-    /// per request.
-    pub fn batch<T: DeserializeOwned>(
-        &mut self,
-        requests: &[GmailBatchRequest],
-    ) -> Result<Vec<GmailBatchResponse<T>>, GmailSendError> {
-        let Self { app, session, .. } = self;
-        app.run(|io| {
-            session.run(io, async move |http, auth, _| {
-                gmail_batch(http, auth, requests).await
-            })
-        })
     }
 
     /// One page of `users/<user>/<collection>` as Gmail sent it, its
@@ -183,15 +145,6 @@ impl GmailClient {
         let request = gmail_request(&self.session.http_auth, "GET", url)?;
         Ok(self.send(request)?)
     }
-
-    fn label_index(&mut self) -> Result<&MailboxIndex> {
-        if self.label_index.is_none() {
-            let labels = self.list_mailboxes(false)?.value;
-            self.label_index = Some(MailboxIndex(labels));
-        }
-
-        Ok(self.label_index.get_or_insert_default())
-    }
 }
 
 /// The URL of `users/<user>/<path>`, queried by `pairs`.
@@ -228,20 +181,6 @@ pub(crate) fn raw_page(mut page: Map<String, Value>, collection: &str) -> GmailR
         rest: page,
         next_page,
     }
-}
-
-/// The id of the label `mailbox` names in `index` by id, name or role; a
-/// value naming no label is refused.
-fn resolve_label(index: &MailboxIndex, mailbox: &str) -> Result<String> {
-    let id = index.resolve(mailbox)?;
-
-    if !index.0.iter().any(|label| label.id == id) {
-        return Err(mailbox_not_found(format!(
-            "Gmail has no label `{mailbox}`, by id, name or role"
-        )));
-    }
-
-    Ok(id)
 }
 
 /// Opens the Gmail client of an already-resolved account, returning it
@@ -393,31 +332,6 @@ mod tests {
         let refusal = refusal_of(&[refusal], &err).expect("refusal read");
         assert_eq!(refusal.status, Some(429));
         assert_eq!(refusal.reason.as_deref(), Some("rateLimitExceeded"));
-    }
-
-    /// A label named by no id, name nor role is `mailbox-not-found`; one
-    /// named by its name resolves to its id.
-    #[test]
-    fn a_missing_label_is_coded() {
-        use crate::{
-            gmail::client::resolve_label,
-            unified::email::mailbox::{Mailbox, MailboxIndex},
-        };
-
-        let work = Mailbox {
-            id: String::from("Label_1"),
-            name: String::from("Work"),
-            role: None,
-            total: None,
-            unread: None,
-        };
-        let index = MailboxIndex(vec![work]);
-
-        assert_eq!(resolve_label(&index, "Work").unwrap(), "Label_1");
-
-        let err = resolve_label(&index, "Nope").unwrap_err();
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MailboxNotFound), "{err}");
     }
 
     /// A resource path joins `gmail/v1/users/<user>/`, each segment

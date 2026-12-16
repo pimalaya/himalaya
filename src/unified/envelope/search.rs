@@ -8,20 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use clap::{Parser, value_parser};
 use jiff::tz::TimeZone;
-use pimalaya_cli::{clap::args::PageTokenArg, printer::Printer};
+use pimalaya_cli::clap::args::PageTokenArg;
 
 use crate::{
-    account::context::Account,
-    error::{ErrorCode, page_token_invalid, partial_when},
+    error::ErrorCode,
     unified::{
         capability::Capability,
-        client::EmailClient,
-        email::{
-            envelope::EnvelopePage,
-            outcome::Outcome,
-            search::query::{self, SearchEmailsOrder, SearchEmailsQuery},
-        },
-        envelope::list::EnvelopeListOutput,
+        email::search::query::{self, SearchEmailsOrder, SearchEmailsQuery},
         mailbox::arg::MailboxArg,
     },
 };
@@ -114,66 +107,9 @@ impl EnvelopeSearchCommand {
         Ok(capabilities)
     }
 
-    /// Searches the mailbox and prints one page of hits.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let page = match &self.page_token.token {
-            Some(token) => token
-                .parse()
-                .ok()
-                .filter(|page: &u32| *page > 0)
-                .ok_or_else(|| page_token_invalid(token))?,
-            None => self.page,
-        };
-        let page_size = self
-            .page_size
-            .or(Some(account.envelopes_list_page_size()))
-            .filter(|p| *p > 0);
-        let mailbox = self.mailbox.resolve(account);
-        let query = self.search_query(printer.is_json())?;
-        let text = query_text(self.query.as_deref());
-
-        let Outcome {
-            value: EnvelopePage { envelopes, more },
-            errors,
-        } = client.search_envelopes(
-            &mailbox,
-            Some(&query),
-            Some(page),
-            page_size,
-            self.has_attachment,
-        )?;
-
-        let next_page = more.then(|| (page + 1).to_string());
-        let resolution = client.resolution();
-
-        let output = EnvelopeListOutput {
-            datetime_fmt: account.datetime_fmt().to_string(),
-            datetime_local_tz: account.datetime_local_tz(),
-            account: resolution.account.clone(),
-            backend: resolution.storage,
-            mailbox,
-            query: text,
-            page: Some(page),
-            page_size,
-            recipient: self.recipient,
-            envelopes,
-            next_page,
-            total: None,
-            errors,
-        };
-
-        printer.out(&output)?;
-        partial_when(&output.errors)
-    }
-
     /// The query and the order, lowered, read against the clock and the
     /// local zone.
-    fn search_query(&self, json: bool) -> Result<SearchEmailsQuery> {
+    pub fn search_query(&self, json: bool) -> Result<SearchEmailsQuery> {
         let query = match query_text(self.query.as_deref()) {
             Some(text) => Some(query::parse(&[text], json, ErrorCode::SearchInvalid)?),
             None => None,
@@ -187,7 +123,7 @@ impl EnvelopeSearchCommand {
 
 /// Joins the trailing positional into the query text, `None` when it is
 /// empty so the search keeps its default behaviour.
-fn query_text(words: Option<&[String]>) -> Option<String> {
+pub fn query_text(words: Option<&[String]>) -> Option<String> {
     let joined = words?.join(" ");
     let trimmed = joined.trim();
     Some(trimmed.to_owned()).filter(|text| !text.is_empty())

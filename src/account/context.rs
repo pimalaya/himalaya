@@ -406,7 +406,8 @@ mod tests {
         let mut mailboxes = client.list_mailboxes(false).unwrap().value;
         let account = account_with_aliases(&[("trash", "Trash/"), ("sent", "./Sent/")]);
         account.apply_role_aliases(&mut mailboxes, |alias| {
-            client.resolve_mailbox_id(alias).ok()
+            let maildir = client.resolve_maildir(std::path::Path::new(alias));
+            maildir.ok().map(|maildir| maildir.path().to_string())
         });
 
         let role = |name: &str| {

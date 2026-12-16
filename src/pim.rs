@@ -1,7 +1,7 @@
 //! # PIM
 //!
 //! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
-//! `envelope list`, `flag add`, `flag remove`, `flag set`, `message read`,
+//! `envelope list`, `envelope search`, `flag add`, `flag remove`, `flag set`, `message read`,
 //! `message compose`, `message reply`, `message forward`, `message send`,
 //! `message add`, `message copy`, `message move`, `message delete`,
 //! `attachment list` and `attachment download` over
@@ -29,6 +29,7 @@ use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 use io_imap::{
     client::ImapSession,
     pim::{ImapPimBackend, ImapPimConfig},
+    rfc3501::noop::imap_noop,
     send::IMAP_MAX_MESSAGE_LEN,
     session::{ImapSessionOpenOptions, ImapSessionTransport},
 };
@@ -59,6 +60,7 @@ use io_pim::{
             PimDeletion, PimMessage, PimMessageAdd, PimMessageCopy, PimMessageDelete,
             PimMessageGet, PimMessageMove, PimMessagesDeleted, PimMessagesDone, PimSubmit,
         },
+        search::{PimEnvelopeSearch, PimSearch},
     },
 };
 #[cfg(network)]
@@ -108,8 +110,12 @@ use crate::{
         email::{
             mailbox::{Mailbox, MailboxRole, validate_name},
             outcome::Outcome,
+            search::query::SearchEmailsQuery,
         },
-        envelope::list::EnvelopeListCommand,
+        envelope::{
+            list::EnvelopeListCommand,
+            search::{EnvelopeSearchCommand, query_text},
+        },
         flag::{arg::MessageIdsArg, cli::FlagCommand},
         mailbox::{
             arg::resolve_mailbox_or_default, create::MailboxCreateCommand,
@@ -270,6 +276,77 @@ dispatch! {
     flag_write(mailbox: &str, ids: &[&str], flags: &[PimFlag], op: PimFlagOp) -> PimFlagged;
 }
 
+impl Storage {
+    /// Searches a page of envelopes with `query`: its filter and order for
+    /// a server, its evaluation by io-pimdir for a store of raw messages,
+    /// the query itself for pimdir; the contract's errors reported as
+    /// Himalaya's, pimdir's passed through.
+    async fn envelope_search(
+        &mut self,
+        io: Io<AppVocab>,
+        mailbox: &str,
+        query: &SearchEmailsQuery,
+        (page, size): (u32, Option<u32>),
+        attachment: bool,
+    ) -> Result<PimEnvelopes> {
+        let search = PimSearch {
+            filter: query.filter.as_ref(),
+            sort: query.sort.as_ref(),
+            matcher: None,
+        };
+        #[cfg(any(feature = "maildir", feature = "mbox"))]
+        let matcher = |raw: &[u8], flags: &[PimFlag]| query.matches(raw, flags);
+        #[cfg(any(feature = "maildir", feature = "mbox"))]
+        let matched = PimSearch {
+            matcher: Some(&matcher),
+            ..search
+        };
+
+        let searched = match *self {
+            #[cfg(feature = "imap")]
+            Self::Imap(ref mut imap) => {
+                imap.envelope_search(io, mailbox, &search, page, size, attachment)
+                    .await
+            }
+            #[cfg(feature = "jmap")]
+            Self::Jmap(ref mut jmap) => {
+                jmap.envelope_search(io, mailbox, &search, page, size, attachment)
+                    .await
+            }
+            #[cfg(feature = "gmail")]
+            Self::Gmail(ref mut gmail) => {
+                gmail
+                    .envelope_search(io, mailbox, &search, page, size, attachment)
+                    .await
+            }
+            #[cfg(feature = "msgraph")]
+            Self::Msgraph(ref mut msgraph) => {
+                msgraph
+                    .envelope_search(io, mailbox, &search, page, size, attachment)
+                    .await
+            }
+            #[cfg(feature = "maildir")]
+            Self::Maildir(ref mut maildir) => {
+                maildir
+                    .envelope_search(io, mailbox, &matched, page, size, attachment)
+                    .await
+            }
+            #[cfg(feature = "mbox")]
+            Self::Mbox(ref mut mbox) => {
+                mbox.envelope_search(io, mailbox, &matched, page, size, attachment)
+                    .await
+            }
+            #[cfg(feature = "pimdir")]
+            Self::Pimdir(ref mut pimdir) => {
+                return pimdir
+                    .envelope_search(io, mailbox, query, page, size, attachment)
+                    .await;
+            }
+        };
+        searched.map_err(report)
+    }
+}
+
 /// The `mailbox list` output, the mailboxes of the account.
 #[derive(Serialize, JsonSchema)]
 pub struct MailboxListOutput {
@@ -408,8 +485,9 @@ impl fmt::Display for MailboxDeleteOutput {
     }
 }
 
-/// The `envelope list` output, the rows of the plain listing computed up
-/// front, its schema v3's [`crate::unified::envelope::list`] one.
+/// The `envelope list` and `envelope search` output, the rows of the
+/// plain listing computed up front, its schema v3's
+/// [`crate::unified::envelope::list`] one.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvelopeListOutput {
@@ -422,6 +500,9 @@ pub struct EnvelopeListOutput {
     /// The mailbox listed, its alias resolved.
     #[serde(skip)]
     pub mailbox: String,
+    /// The search query as given, `None` for a plain listing.
+    #[serde(skip)]
+    pub query: Option<String>,
     /// The page listed.
     #[serde(skip)]
     pub page: ListingPage,
@@ -618,6 +699,7 @@ impl EnvelopeListOutput {
             account,
             backend,
             mailbox,
+            query: None,
             page,
             rows,
             envelopes: envelopes.collect(),
@@ -632,6 +714,10 @@ impl fmt::Display for EnvelopeListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut listing = Listing::new(&self.account, self.backend);
         listing.head("Mailbox", &self.mailbox);
+
+        if let Some(query) = &self.query {
+            listing.head("Query", query);
+        }
 
         for row in &self.rows {
             listing.items.push(row);
@@ -771,6 +857,19 @@ impl Opened {
             Some(Storage::Imap(imap)) => imap.session.as_ref().is_some_and(ImapSession::is_lost),
             _ => false,
         }
+    }
+
+    /// Keeps the storage's connection alive for an idle caller: `NOOP` on
+    /// an IMAP session, nothing for a stateless backend.
+    pub fn keep_alive(&mut self) -> Result<()> {
+        #[cfg(feature = "imap")]
+        if let Some(Storage::Imap(imap)) = &mut self.storage
+            && let Some(session) = &mut imap.session
+        {
+            let noop = async |io| session.run(imap_noop(io, session.handle)).await;
+            self.app.run(noop)?;
+        }
+        Ok(())
     }
 
     /// The merged settings of the account.
@@ -997,6 +1096,52 @@ pub fn envelope_list(
         let page = (page, size);
         let name = opened.name.clone();
         let output = EnvelopeListOutput::new(name, backend, mailbox, page, rows, listing);
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
+}
+
+/// Searches one page of envelopes of a mailbox with the pimdir query
+/// language, in the order asked, no total; a refused query fails before
+/// the account opens.
+pub fn envelope_search(
+    printer: &mut impl Printer,
+    session: &mut Session,
+    cmd: EnvelopeSearchCommand,
+) -> Result<()> {
+    let json = printer.is_json();
+    let capabilities = cmd.capabilities(json)?;
+    kept(session, &capabilities, false, |opened| {
+        let (app, account) = (&mut opened.app, &opened.account);
+        let storage = stored(&mut opened.storage)?;
+        app.run(|io| storage.open(io)).map_err(report)?;
+
+        let page = match &cmd.page_token.token {
+            None => cmd.page,
+            Some(token) => {
+                let page = token.parse().ok().filter(|page: &u32| *page > 0);
+                page.ok_or_else(|| page_token_invalid(token))?
+            }
+        };
+        let size = cmd.page_size.unwrap_or(account.envelopes_list_page_size());
+        let size = Some(size).filter(|size| *size > 0);
+        let mailbox = cmd.mailbox.resolve(account);
+        let query = cmd.search_query(json)?;
+        let attachment = cmd.has_attachment;
+        let listing =
+            app.run(|io| storage.envelope_search(io, &mailbox, &query, (page, size), attachment))?;
+        let rows = Rows {
+            datetime_fmt: account.datetime_fmt(),
+            local_tz: account.datetime_local_tz(),
+            recipient: cmd.recipient,
+        };
+
+        let backend = opened.resolution.storage.map(Backend::as_str);
+        let page = (page, size);
+        let name = opened.name.clone();
+        let mut output = EnvelopeListOutput::new(name, backend, mailbox, page, rows, listing);
+        output.query = query_text(cmd.query.as_deref());
+        output.total = None;
         printer.out(&output)?;
         partial_when(&output.errors)
     })
@@ -1591,6 +1736,7 @@ fn imap_backend(
         sasl: sasl
             .map(|sasl| pim_sasl(sasl, resolver, memo))
             .transpose()?,
+        sort_fallback: config.sort.fallback,
     };
 
     let session = None;
@@ -1818,6 +1964,7 @@ fn code(code: PimErrorCode) -> Option<ErrorCode> {
         PimErrorCode::MessageNotFound => Some(ErrorCode::MessageNotFound),
         PimErrorCode::Busy => Some(ErrorCode::StoreBusy),
         PimErrorCode::Unsupported => Some(ErrorCode::CapabilityMissing),
+        PimErrorCode::SearchUnsupported => Some(ErrorCode::SearchUnsupported),
         PimErrorCode::Secret
         | PimErrorCode::Session
         | PimErrorCode::Backend

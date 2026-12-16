@@ -40,6 +40,8 @@ use crate::pimdir::{cli::PimdirCommand, client::build_pimdir_client};
 use crate::sieve::{cli::SieveCommand, client::build_sieve_client};
 #[cfg(feature = "smtp")]
 use crate::smtp::{cli::SmtpCommand, client::build_smtp_client};
+#[cfg(any(backend, feature = "smtp"))]
+use crate::unified::message::cli::MessageCommand;
 #[cfg(any(feature = "jmap", feature = "gmail"))]
 use crate::unified::vacation::cli::VacationClient;
 #[cfg(any(backend, feature = "smtp"))]
@@ -47,8 +49,6 @@ use crate::unified::{
     attachment::cli::AttachmentCommand, envelope::cli::EnvelopeCommand, flag::cli::FlagCommand,
     mailbox::cli::MailboxCommand, vacation::cli::VacationCommand,
 };
-#[cfg(any(backend, feature = "smtp"))]
-use crate::unified::{client::EmailClient, message::cli::MessageCommand};
 use crate::{
     account::cli::AccountCommand,
     config::{AccountConfig, Config},
@@ -61,7 +61,6 @@ use crate::{
 };
 #[cfg(any(backend, feature = "smtp"))]
 use crate::{
-    account::context::Account,
     pim,
     unified::capability::{self, Capability, Resolution},
 };
@@ -201,46 +200,6 @@ pub fn welcome<'a>(
     }
 }
 
-/// Runs a unified command over the session's email client, refusing it
-/// first when the account does not serve what it reaches.
-///
-/// Checked before connecting, so a refusal costs no connection or kept
-/// client; no transport at all is left to the client's error.
-#[cfg(any(backend, feature = "smtp"))]
-fn run_shared<P: Printer>(
-    printer: &mut P,
-    session: &mut Session,
-    capabilities: Vec<Capability>,
-    command: impl FnOnce(&mut P, &mut Account, &mut EmailClient) -> Result<()>,
-) -> Result<()> {
-    let account = session.account;
-    let backend = account.backend;
-
-    if let Some((_, client)) = &session.email {
-        client.resolution().require(&capabilities)?;
-    }
-
-    let build = |config, name: String, account_config| {
-        let resolution = Resolution::of(&name, &account_config, backend);
-        if resolution.storage.is_some() || resolution.sender.is_some() {
-            resolution.require(&capabilities)?;
-        }
-        EmailClient::new(config, &name, account_config, backend)
-    };
-
-    let result = account.run(printer, &mut session.email, build, command);
-
-    if session
-        .email
-        .as_ref()
-        .is_some_and(|(_, client)| client.is_lost())
-    {
-        session.email = None;
-    }
-
-    result
-}
-
 /// Runs a `vacation` command over the first configured backend `--backend`
 /// allows that serves the auto-reply, whatever backend stores the mail.
 ///
@@ -285,9 +244,7 @@ fn run_vacation<P: Printer>(
 
 impl Command {
     /// Runs the subcommand over the session's client for it, built on
-    /// first use against the account `-a` names, or the default one. A
-    /// mailbox write drops the session's email client, whose cached
-    /// mailbox names it may change.
+    /// first use against the account `-a` names, or the default one.
     pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
         let account = session.account;
 
@@ -296,21 +253,22 @@ impl Command {
             Self::Mailbox(MailboxCommand::List(cmd)) => pim::mailbox_list(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(MailboxCommand::Create(cmd)) => {
-                session.email = None;
                 pim::mailbox_create(printer, session, cmd)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(MailboxCommand::Rename(cmd)) => {
-                session.email = None;
                 pim::mailbox_rename(printer, session, cmd)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(MailboxCommand::Delete(cmd)) => {
-                session.email = None;
                 pim::mailbox_delete(printer, session, cmd)
             }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Envelope(EnvelopeCommand::List(cmd)) => pim::envelope_list(printer, session, cmd),
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Envelope(EnvelopeCommand::Search(cmd)) => {
+                pim::envelope_search(printer, session, cmd)
+            }
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Send(cmd)) => pim::message_send(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
@@ -327,13 +285,6 @@ impl Command {
             Self::Message(MessageCommand::Delete(cmd)) => {
                 pim::message_delete(printer, session, cmd)
             }
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Envelope(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(printer.is_json())?,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Flag(cmd) => pim::flag_write(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]

@@ -64,7 +64,7 @@ change: rebuild-from-a-flat-yardstick
 - [x] 3b: message read; attachment list, download
 - [x] Conformance pass back to v3 (2026-12-16)
 - [x] 4: message write, reply, forward
-- [ ] 5: envelope search
+- [x] 5: envelope search
 - [ ] 6: vacation get, set
 - [x] examples/flat deleted once v3 became the reference (2026-12-16)
 - [ ] Tests and parity at the end, then src/unified deleted

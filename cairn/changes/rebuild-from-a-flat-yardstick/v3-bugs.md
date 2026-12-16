@@ -17,3 +17,6 @@ Himalaya v3 is the reference of the migration: these are reproduced as v3 does t
 - The mbox not-found text "not found in mbox {path}" leaves the path unquoted, unlike every other backend. Found 2026-12-16.
 - `attachment download` refusals "No part with id ..." and "No attachment with id ..." carry no code and print `null`. Found 2026-12-16.
 - Graph `envelope list` computes `$skip` with a wrapping multiplication, so a huge page wraps around. Found 2026-12-16.
+- JMAP search lowers `mid:` to `NOT` of an empty condition, which matches nothing. Found 2026-12-16.
+- Gmail search's `next_day` date step panics at the end of the calendar. Found 2026-12-16.
+- The search query lowering keeps an `expect("an operator joins two operands or more")` on a production path. Found 2026-12-16.

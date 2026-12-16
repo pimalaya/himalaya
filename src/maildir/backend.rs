@@ -1,34 +1,20 @@
 //! # Maildir backend
 //!
-//! The Maildir adapter of the unified client, glue over the
-//! [`MaildirClient`] it runs on.
-//!
-//! Each method takes and returns the CLI's own [`crate::unified::email`]
-//! types, so the work here is converting between those and io-maildir's.
+//! The Maildir listing `account check` walks and the lookups of the raw
+//! `maildir` commands, glue over the [`MaildirClient`] they run on.
 
-use std::{collections::HashSet, path::Path};
+use std::collections::HashSet;
 
 use crate::{
-    error::{ErrorCode, ItemError, headerless_message, message_not_found},
+    error::{ErrorCode, ItemError, message_not_found},
     maildir::client::MaildirClient,
     unified::email::{
-        envelope::{self, Envelope, EnvelopePage, page_follows},
-        flag::{Flag, IanaFlag},
         mailbox::{Mailbox, MailboxRole},
         outcome::Outcome,
-        search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
 };
 use anyhow::Result;
-use io_maildir::{
-    client::MaildirRun,
-    entry::{MaildirEntry, MaildirFullEntry, read::MaildirUnreadableEntry},
-    flag::MaildirFlag,
-    maildir::Maildir,
-};
-
-/// The most message files a Maildir listing holds read at once.
-const READ_CHUNK: usize = 64;
+use io_maildir::{client::MaildirRun, maildir::Maildir};
 
 impl MaildirClient {
     /// Lists every Maildir under the root by name, the inbox marked with its
@@ -68,116 +54,6 @@ impl MaildirClient {
             value: mailboxes,
             errors,
         })
-    }
-
-    /// Lists envelopes of `mailbox` by `Date:` descending, paginated; a file
-    /// unreadable or holding no header field is a first-page item error.
-    pub fn list_envelopes(
-        &mut self,
-        mailbox: &str,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        with_attachment: bool,
-    ) -> Result<Outcome<Vec<Envelope>>> {
-        self.list_envelopes_counted(mailbox, page, page_size, with_attachment)
-            .map(|(listed, _)| listed.map(|page| page.envelopes))
-    }
-
-    /// Lists envelopes as [`Self::list_envelopes`] does, beside how many
-    /// messages the mailbox holds: the entries the listing read.
-    pub fn list_envelopes_counted(
-        &mut self,
-        mailbox: &str,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        _with_attachment: bool,
-    ) -> Result<(Outcome<EnvelopePage>, Option<u64>)> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entries: Vec<_> = self.app.maildir_entry_list(&maildir)?.into_iter().collect();
-        let total = u64::try_from(entries.len()).ok();
-        let mut envelopes = Vec::new();
-        let mut headerless = Vec::new();
-
-        let unreadable =
-            self.visit_entries(&maildir, &entries, |entry| {
-                match envelope_from_entry(entry) {
-                    Some(envelope) => envelopes.push(envelope),
-                    None => headerless.push(entry.id().unwrap_or_default().to_owned()),
-                }
-            })?;
-
-        envelopes.sort_by_key(|envelope| std::cmp::Reverse(envelope.date));
-
-        let more = page_follows(envelopes.len() as u64, page, page_size);
-        let envelopes = paginate(envelopes, page, page_size);
-
-        let listed = Outcome {
-            value: EnvelopePage { envelopes, more },
-            errors: entry_errors(unreadable, headerless, page),
-        };
-
-        Ok((listed, total))
-    }
-
-    /// Searches envelopes of `mailbox` client-side, body clauses reusing the
-    /// already-read message bytes.
-    pub fn search_envelopes(
-        &mut self,
-        mailbox: &str,
-        query: Option<&SearchEmailsQuery>,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        _with_attachment: bool,
-    ) -> Result<Outcome<EnvelopePage>> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entries: Vec<_> = self.app.maildir_entry_list(&maildir)?.into_iter().collect();
-        let mut hits: Vec<Envelope> = Vec::new();
-        let mut headerless = Vec::new();
-
-        let unreadable = self.visit_entries(&maildir, &entries, |full| {
-            let Some(envelope) = envelope_from_entry(full) else {
-                headerless.push(full.id().unwrap_or_default().to_owned());
-                return;
-            };
-            let keep = match query {
-                Some(query) => query.matches(full.contents(), &envelope.flags),
-                None => true,
-            };
-            if keep {
-                hits.push(envelope);
-            }
-        })?;
-
-        sort_envelopes(&mut hits, query.and_then(|q| q.sort.as_deref()));
-
-        let more = page_follows(hits.len() as u64, page, page_size);
-        let envelopes = paginate(hits, page, page_size);
-
-        Ok(Outcome {
-            value: EnvelopePage { envelopes, more },
-            errors: entry_errors(unreadable, headerless, page),
-        })
-    }
-
-    /// Reads `entries` [`READ_CHUNK`] files at a time into `visit`, so a
-    /// listing holds a chunk, never the mailbox; returns the unreadable ones.
-    fn visit_entries(
-        &mut self,
-        maildir: &Maildir,
-        entries: &[MaildirEntry],
-        mut visit: impl FnMut(&MaildirFullEntry),
-    ) -> Result<Vec<MaildirUnreadableEntry>> {
-        let mut unreadable = Vec::new();
-
-        for chunk in entries.chunks(READ_CHUNK) {
-            let read = self
-                .app
-                .maildir_entry_read_readable(&self.session, maildir, chunk)?;
-            read.entries.iter().for_each(&mut visit);
-            unreadable.extend(read.unreadable);
-        }
-
-        Ok(unreadable)
     }
 
     /// The path of `maildir` relative to the root, empty for the root,
@@ -244,96 +120,20 @@ fn mailbox_from(client: &mut MaildirClient, maildir: Maildir) -> Mailbox {
     }
 }
 
-/// Folds a fully-read Maildir entry into a unified [`Envelope`], `None` for
-/// a file holding no header field.
-fn envelope_from_entry(entry: &MaildirFullEntry) -> Option<Envelope> {
-    Some(Envelope {
-        id: entry.id().unwrap_or_default().to_string(),
-        flags: entry.flags().iter().map(flag_from_maildir).collect(),
-        ..envelope::from_raw(entry.contents(), true)?
-    })
-}
-
-/// Maps a [`MaildirFlag`] to a unified [`Flag`].
-fn flag_from_maildir(flag: &MaildirFlag) -> Flag {
-    match flag {
-        MaildirFlag::Seen => Flag::from_iana(IanaFlag::Seen),
-        MaildirFlag::Replied => Flag::from_iana(IanaFlag::Answered),
-        MaildirFlag::Flagged => Flag::from_iana(IanaFlag::Flagged),
-        MaildirFlag::Draft => Flag::from_iana(IanaFlag::Draft),
-        MaildirFlag::Trashed => Flag::from_iana(IanaFlag::Deleted),
-        MaildirFlag::Passed => Flag::from_iana(IanaFlag::Forwarded),
-        MaildirFlag::Keyword(keyword) => Flag::from_raw(keyword),
-    }
-}
-
-/// The item errors of unreadable then headerless entries, on the first
-/// page only so a later page does not repeat them.
-fn entry_errors(
-    unreadable: Vec<MaildirUnreadableEntry>,
-    headerless: Vec<String>,
-    page: Option<u32>,
-) -> Vec<ItemError> {
-    if page.unwrap_or(1) > 1 {
-        return Vec::new();
-    }
-
-    let unreadable = unreadable.into_iter().map(|unreadable| ItemError {
-        id: unreadable.entry.id().map(String::from),
-        code: Some(ErrorCode::MessageUnreadable),
-        error: String::from("Cannot read the message file"),
-        sources: vec![unreadable.error.to_string()],
-    });
-
-    unreadable
-        .chain(headerless.iter().map(|id| headerless_message(id)))
-        .collect()
-}
-
-/// 1-indexed in-memory pagination; `page_size = None` returns the full
-/// slice; size 0 or a page past the end returns empty.
-fn paginate<T>(items: Vec<T>, page: Option<u32>, page_size: Option<u32>) -> Vec<T> {
-    let Some(size) = page_size else {
-        return items;
-    };
-    if size == 0 {
-        return Vec::new();
-    }
-    let page = page.unwrap_or(1).max(1);
-    let skip = ((page - 1) as usize).saturating_mul(size as usize);
-    if skip >= items.len() {
-        return Vec::new();
-    }
-    items.into_iter().skip(skip).take(size as usize).collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::Path};
 
-    use io_maildir::{entry::MaildirEntry, path::MaildirFsPath};
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{config::maildir::MaildirConfig, error::ErrorCode};
-
-    fn entry(name: &str, contents: &[u8]) -> MaildirFullEntry {
-        let entry = MaildirEntry::from_path(MaildirFsPath::new(name));
-        MaildirFullEntry::from((entry, contents.to_vec()))
-    }
+    use crate::config::maildir::MaildirConfig;
 
     /// Makes the empty Maildir `name` under the store at `root`.
     fn maildir(root: &Path, name: &str) {
         for subdir in ["cur", "new", "tmp"] {
             fs::create_dir_all(root.join(name).join(subdir)).unwrap();
         }
-    }
-
-    /// Writes the message file `name` in the Maildir `A` under `root`,
-    /// returning its id.
-    fn add(root: &Path, name: &str, contents: &[u8]) -> String {
-        fs::write(root.join("A/cur").join(name), contents).unwrap();
-        name.to_string()
     }
 
     /// A client over a fresh store holding the Maildir `A` with one
@@ -346,7 +146,12 @@ mod tests {
             layout: Default::default(),
         });
         maildir(dir.path(), "A");
-        let id = add(dir.path(), "0.hi", b"Subject: Hi\r\n\r\nbody");
+        let id = String::from("0.hi");
+        fs::write(
+            dir.path().join("A/cur").join(&id),
+            b"Subject: Hi\r\n\r\nbody",
+        )
+        .unwrap();
         (dir, client, id)
     }
 
@@ -375,69 +180,16 @@ mod tests {
     }
 
     #[test]
-    fn a_page_counts_the_whole_mailbox() {
-        let (dir, mut client, _) = fixture();
-        add(dir.path(), "1.two", b"Subject: Two\r\n\r\nbody");
-
-        let (page, total) = client
-            .list_envelopes_counted("A", Some(1), Some(1), false)
-            .unwrap();
-
-        assert_eq!(page.value.envelopes.len(), 1);
-        assert!(page.value.more);
-        assert_eq!(total, Some(2));
-
-        let (page, _) = client
-            .list_envelopes_counted("A", Some(2), Some(1), false)
-            .unwrap();
-
-        assert_eq!(page.value.envelopes.len(), 1);
-        assert!(!page.value.more);
-    }
-
-    #[test]
     fn the_raw_lookup_refuses_a_set_holding_an_unknown_id() {
         let (_dir, mut client, id) = fixture();
         let maildir = client.resolve_maildir(Path::new("A")).unwrap();
 
         let err = client.found_all(&maildir, &[&id, "nope", &id]).unwrap_err();
-        let code = pimalaya_cli::error::code_of::<crate::error::ErrorCode>(&err);
-        assert_eq!(code, Some(crate::error::ErrorCode::MessageNotFound));
+        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
+        assert_eq!(code, Some(ErrorCode::MessageNotFound));
         assert!(err.to_string().contains("`nope`"), "{err}");
 
         assert_eq!(client.found_all(&maildir, &[&id, &id]).unwrap(), [&id]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_unreadable_message_is_an_item_error_of_the_first_page() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let (dir, mut client, _) = fixture();
-        let locked = add(dir.path(), "1.locked", b"Subject: Locked\r\n\r\nbody");
-        let path = dir.path().join("A/cur").join(&locked);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-
-        if fs::read(&path).is_ok() {
-            return;
-        }
-
-        let listed = client.list_envelopes("A", None, None, false);
-        let searched = client.search_envelopes("A", None, None, None, false);
-        let second = client.list_envelopes("A", Some(2), Some(1), false);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-
-        let searched = searched.unwrap().map(|page| page.envelopes);
-        for outcome in [listed.unwrap(), searched] {
-            assert_eq!(outcome.value.len(), 1);
-            let [error] = outcome.errors.as_slice() else {
-                panic!("{:?}", outcome.errors);
-            };
-            assert_eq!(error.id.as_deref(), Some(locked.as_str()));
-            assert_eq!(error.code, Some(ErrorCode::MessageUnreadable));
-        }
-
-        assert!(second.unwrap().errors.is_empty());
     }
 
     #[cfg(unix)]
@@ -469,77 +221,5 @@ mod tests {
         let id = error.id.as_deref().unwrap();
         assert!(id.ends_with("Locked"), "{id}");
         assert_eq!(error.code, Some(ErrorCode::MailboxUnreadable));
-    }
-
-    #[test]
-    fn a_keyword_spelled_like_an_iana_flag_keeps_its_wire_spelling() {
-        let flag = flag_from_maildir(&MaildirFlag::keyword("$Junk"));
-
-        assert_eq!(flag.raw(), "$Junk");
-        assert_eq!(flag.iana(), Some(IanaFlag::Junk));
-    }
-
-    #[test]
-    fn a_custom_keyword_carries_no_iana_flag() {
-        let flag = flag_from_maildir(&MaildirFlag::keyword("NonJunk"));
-
-        assert_eq!(flag.raw(), "NonJunk");
-        assert_eq!(flag.iana(), None);
-    }
-
-    #[test]
-    fn the_envelope_carries_the_flags_the_entry_was_read_with() {
-        let entry = entry(
-            "/m/cur/1614632942.M1P2.host:2,RS",
-            b"Subject: Hi\r\nFrom: a@x.org\r\n\r\nbody",
-        );
-        let envelope = envelope_from_entry(&entry).unwrap();
-        let raws: Vec<&str> = envelope.flags.iter().map(Flag::raw).collect();
-
-        assert_eq!(envelope.subject.as_deref(), Some("Hi"));
-        assert_eq!(raws, ["\\Seen", "\\Answered"]);
-    }
-
-    /// A file holding no header field is a first-page `message-unreadable`
-    /// error out of the rows, as an unreadable file is.
-    #[test]
-    fn a_file_holding_no_header_field_is_an_item_error_of_the_first_page() {
-        let (dir, mut client, _) = fixture();
-        let files: [(&str, &[u8]); 4] = [
-            ("1.empty", b""),
-            ("2.bytes", b"\x00\x01\xff\xfe"),
-            ("3.text", b"no header here\nsecond line\n"),
-            ("4.colon", b"\x01\xfe a: b\n\x7f\n"),
-        ];
-        for (name, contents) in files {
-            fs::write(dir.path().join("A/cur").join(name), contents).unwrap();
-        }
-
-        let listed = client.list_envelopes("A", None, None, false).unwrap();
-        let searched = client.search_envelopes("A", None, None, None, false);
-        let searched = searched.unwrap().map(|page| page.envelopes);
-        let second = client.list_envelopes("A", Some(2), Some(1), false);
-
-        for outcome in [listed, searched] {
-            let subjects: Vec<&str> = outcome
-                .value
-                .iter()
-                .map(|e| e.subject.as_deref().unwrap_or_default())
-                .collect();
-            assert_eq!(subjects, ["Hi"]);
-
-            let mut ids: Vec<&str> = outcome
-                .errors
-                .iter()
-                .map(|error| error.id.as_deref().unwrap())
-                .collect();
-            ids.sort();
-            assert_eq!(ids, ["1.empty", "2.bytes", "3.text", "4.colon"]);
-            for error in &outcome.errors {
-                assert_eq!(error.code, Some(ErrorCode::MessageUnreadable));
-            }
-        }
-
-        assert!(second.unwrap().errors.is_empty());
     }
 }

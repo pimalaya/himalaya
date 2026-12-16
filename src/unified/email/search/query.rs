@@ -1,12 +1,16 @@
 //! # Search query
 //!
 //! Exposes [`SearchEmailsQuery`]: a pimdir SEARCH §8 query and its order,
-//! the query lowered to the filter the server translations read, the
-//! order to the sort chain the local sorts read.
+//! the query lowered to io-pim's filter the server translations read, the
+//! order to io-pim's sort.
 
 use anyhow::Result;
 use ariadne::{Config, Label, Report, ReportKind, Source};
 use chrono::{DateTime, FixedOffset, NaiveDate};
+use io_pim::mail::{
+    flag::PimFlag,
+    search::{PimSearchFilter, PimSearchSort, PimSearchSortKey, PimSearchText},
+};
 use io_pimdir::search::query::{
     PimdirQuery, PimdirQueryDate, PimdirQueryDateRange, PimdirQueryError, PimdirQueryErrorCode,
     PimdirQueryPredicate, PimdirQueryText, PimdirQueryTextField,
@@ -14,21 +18,7 @@ use io_pimdir::search::query::{
 use jiff::{Timestamp, tz::TimeZone};
 use pimalaya_cli::error::CodedError;
 
-use crate::{
-    error::ErrorCode,
-    unified::{
-        capability::SearchOption,
-        email::{
-            flag::Flag,
-            search::{
-                filter::query::{SearchEmailsFilterQuery, SearchEmailsFilterText},
-                sort::query::{
-                    SearchEmailsSorter, SearchEmailsSorterKind, SearchEmailsSorterOrder,
-                },
-            },
-        },
-    },
-};
+use crate::{error::ErrorCode, unified::capability::SearchOption};
 
 /// The orders an envelope search answers (pimdir SEARCH §8.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
@@ -70,16 +60,15 @@ impl SearchEmailsOrder {
 }
 
 /// A search query: which envelopes, and in which order.
-#[derive(Clone, Debug)]
 pub struct SearchEmailsQuery {
     /// The query as parsed, `None` for every envelope.
     pub query: Option<PimdirQuery>,
     /// The filter the server translations read, lowered from `query`.
-    pub filter: Option<SearchEmailsFilterQuery>,
+    pub filter: Option<PimSearchFilter>,
     /// The order asked, `None` for the backend's own.
     pub order: Option<SearchEmailsOrder>,
-    /// The sort chain the local sorts read, lowered from `order`.
-    pub sort: Option<Vec<SearchEmailsSorter>>,
+    /// The sort the bindings read, lowered from `order`.
+    pub sort: Option<PimSearchSort>,
     /// The instant relative dates count back from, Unix seconds.
     pub now: i64,
     /// The zone a date with no offset is read in.
@@ -109,26 +98,14 @@ impl SearchEmailsQuery {
             None => None,
         };
         let sort = order.and_then(|order| {
-            let (kind, order) = match order {
-                SearchEmailsOrder::NewestFirst => (
-                    SearchEmailsSorterKind::Date,
-                    SearchEmailsSorterOrder::Descending,
-                ),
-                SearchEmailsOrder::OldestFirst => (
-                    SearchEmailsSorterKind::Date,
-                    SearchEmailsSorterOrder::Ascending,
-                ),
-                SearchEmailsOrder::Title => (
-                    SearchEmailsSorterKind::Subject,
-                    SearchEmailsSorterOrder::Ascending,
-                ),
-                SearchEmailsOrder::Sender => (
-                    SearchEmailsSorterKind::From,
-                    SearchEmailsSorterOrder::Ascending,
-                ),
+            let (key, descending) = match order {
+                SearchEmailsOrder::NewestFirst => (PimSearchSortKey::Date, true),
+                SearchEmailsOrder::OldestFirst => (PimSearchSortKey::Date, false),
+                SearchEmailsOrder::Title => (PimSearchSortKey::Subject, false),
+                SearchEmailsOrder::Sender => (PimSearchSortKey::From, false),
                 SearchEmailsOrder::Relevance => return None,
             };
-            Some(vec![SearchEmailsSorter(kind, order)])
+            Some(PimSearchSort { key, descending })
         });
 
         Ok(Self {
@@ -218,8 +195,8 @@ fn refusal_report(query: &str, err: &PimdirQueryError) -> String {
 
 /// The filter a query lowers to, its every field one [`SearchOption`]
 /// names.
-fn lower(query: &PimdirQuery, now: i64, zone: &TimeZone) -> Result<SearchEmailsFilterQuery> {
-    use SearchEmailsFilterQuery as Q;
+fn lower(query: &PimdirQuery, now: i64, zone: &TimeZone) -> Result<PimSearchFilter> {
+    use PimSearchFilter as Q;
 
     let fold = |operands: &[PimdirQuery], join: fn(Box<Q>, Box<Q>) -> Q| -> Result<Q> {
         let mut lowered = operands.iter().map(|operand| lower(operand, now, zone));
@@ -252,7 +229,7 @@ fn lower(query: &PimdirQuery, now: i64, zone: &TimeZone) -> Result<SearchEmailsF
                     _ => Q::Address(text),
                 }
             }
-            PimdirQueryPredicate::Flag(flag) => Q::Flag(Flag::from_raw(flag.as_str())),
+            PimdirQueryPredicate::Flag(flag) => Q::Flag(PimFlag::from_raw(flag.as_str())),
             PimdirQueryPredicate::HasAttachment => Q::Attachment,
             PimdirQueryPredicate::Mid(id) => Q::MessageId(id.clone()),
             PimdirQueryPredicate::Date(range) => dates(range, now, zone)?,
@@ -267,8 +244,8 @@ fn lower(query: &PimdirQuery, now: i64, zone: &TimeZone) -> Result<SearchEmailsF
 }
 
 /// The text of a leaf, its prefix and phrase marks kept.
-fn leaf(text: &PimdirQueryText) -> SearchEmailsFilterText {
-    SearchEmailsFilterText {
+fn leaf(text: &PimdirQueryText) -> PimSearchText {
+    PimSearchText {
         text: text.text.clone(),
         phrase: text.phrase,
         prefix: text.prefix,
@@ -277,12 +254,8 @@ fn leaf(text: &PimdirQueryText) -> SearchEmailsFilterText {
 
 /// A date range as the clauses bounding it: a side a calendar point
 /// names as a day, the others as an instant.
-fn dates(
-    range: &PimdirQueryDateRange,
-    now: i64,
-    zone: &TimeZone,
-) -> Result<SearchEmailsFilterQuery> {
-    use SearchEmailsFilterQuery as Q;
+fn dates(range: &PimdirQueryDateRange, now: i64, zone: &TimeZone) -> Result<PimSearchFilter> {
+    use PimSearchFilter as Q;
 
     let (since, until) = range.bounds(now, zone);
     let calendar = |point: &Option<PimdirQueryDate>| {
@@ -343,14 +316,18 @@ fn dates(
 #[cfg(any(feature = "maildir", feature = "mbox"))]
 impl SearchEmailsQuery {
     /// Whether a message, its raw bytes and its flags, is a hit of the
-    /// query, as an index holding it answers (io-pimdir's `search::mail`).
-    pub fn matches(&self, raw: &[u8], flags: &std::collections::BTreeSet<Flag>) -> bool {
+    /// query, as an index holding it answers (io-pimdir's `search::mail`),
+    /// an IANA keyword read in its canonical spelling.
+    pub fn matches(&self, raw: &[u8], flags: &[PimFlag]) -> bool {
         let Some(query) = &self.query else {
             return true;
         };
         let flags = flags
             .iter()
-            .map(|flag| flag.canonical().to_owned())
+            .map(|flag| match flag.iana {
+                Some(iana) => PimFlag::from_iana(iana).raw,
+                None => flag.raw.clone(),
+            })
             .collect();
         let mail = io_pimdir::search::mail::PimdirMail::read(raw, flags);
         query

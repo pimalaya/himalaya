@@ -49,18 +49,17 @@
 //!
 //! ## Unified commands and backend selection
 //!
-//! The unified commands run over a [`unified::client`] `EmailClient`: the
-//! first configured storage backend `--backend` allows, local before
-//! network, plus SMTP for those that cannot send. Its resolver picks them
-//! and refuses a verb the backend does not serve before connecting.
+//! The unified commands run in [`pim`] over io-pim's contract: the first
+//! configured storage backend `--backend` allows, local before network,
+//! plus SMTP for those that cannot send. Its resolver picks them and
+//! refuses a verb the backend does not serve before connecting.
 //!
 //! The [`unified::capability`] tables also write each unified command's
 //! `--help` footer and filter the MCP tool list, so all three agree.
 //!
-//! Each unified method matches the active backend and calls its
-//! per-protocol adapter, which converts io-* results into the CLI's own
-//! [`unified::email`] types. The active [`account`] context is threaded as
-//! a sibling argument through every `execute` chain.
+//! Each command opens the account's storage as the binding of its
+//! backend, pimdir's in Himalaya, and converts the contract's answers
+//! into Himalaya's output.
 //!
 //! ## Protocol-specific commands
 //!

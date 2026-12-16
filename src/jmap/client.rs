@@ -29,11 +29,9 @@ use crate::{
         AccountConfig, Config,
         jmap::{JmapAuthConfig, JmapConfig},
     },
-    error::mailbox_not_found,
     net::{self, NetBackend},
     secret,
     server::parse_server,
-    unified::email::mailbox::MailboxIndex,
 };
 
 /// The size the read buffers start at, in octets.
@@ -45,7 +43,7 @@ const READ_BUFFER_SIZE: usize = 16 * 1024;
 /// body moves out as it is read and never needs it.
 const READ_BUFFER_LIMIT: usize = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
 
-/// A live JMAP session and the mailbox index it caches.
+/// A live JMAP session.
 pub struct JmapClient {
     /// The catalogue the commands run on.
     pub app: App<'static>,
@@ -53,9 +51,6 @@ pub struct JmapClient {
     pub state: JmapClientState,
     /// The `[jmap]` block the session was opened from.
     pub config: JmapConfig,
-    /// The mailboxes [`Self::resolve_mailbox_id`] maps names and roles
-    /// through, fetched once and cached for the client's lifetime.
-    mailbox_index: Option<MailboxIndex>,
 }
 
 impl JmapClient {
@@ -86,49 +81,8 @@ impl JmapClient {
         let mut state = JmapClientState::new(http_auth);
         state.http.alpn = config.alpn.clone();
 
-        Self {
-            app,
-            state,
-            config,
-            mailbox_index: None,
-        }
+        Self { app, state, config }
     }
-
-    /// Maps a mailbox id, name or role onto its opaque JMAP id.
-    ///
-    /// It lives here so every backend method stays a pure id consumer.
-    /// JMAP naming no mailbox natively, a value matching none is refused
-    /// here, the server only answering `invalidArguments` for it.
-    pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
-        resolve_listed(self.mailbox_index()?, mailbox)
-    }
-
-    /// Drops the cached mailboxes, so the next lookup sees a mailbox
-    /// created, renamed or deleted since.
-    pub fn forget_mailboxes(&mut self) {
-        self.mailbox_index = None;
-    }
-
-    fn mailbox_index(&mut self) -> Result<&MailboxIndex> {
-        if self.mailbox_index.is_none() {
-            let mailboxes = self.list_mailboxes(false)?.value;
-            self.mailbox_index = Some(MailboxIndex(mailboxes));
-        }
-
-        Ok(self.mailbox_index.get_or_insert_default())
-    }
-}
-
-/// The id `index` resolves `mailbox` to, `mailbox-not-found` unless a
-/// listed mailbox carries it.
-fn resolve_listed(index: &MailboxIndex, mailbox: &str) -> Result<String> {
-    let id = index.resolve(mailbox)?;
-
-    if !index.0.iter().any(|m| m.id == id) {
-        return Err(mailbox_not_found(format!("Mailbox `{mailbox}` not found")));
-    }
-
-    Ok(id)
 }
 
 impl JmapAuthConfig {
@@ -212,9 +166,7 @@ mod tests {
 
     use crate::{
         config::jmap::{JmapAuthConfig, JmapConfig},
-        error::ErrorCode,
-        jmap::client::{JmapClient, jmap_http_auth, parse_server_url, resolve_listed},
-        unified::email::mailbox::{Mailbox, MailboxIndex},
+        jmap::client::{JmapClient, jmap_http_auth, parse_server_url},
     };
 
     #[test]
@@ -337,24 +289,5 @@ mod tests {
 
         assert!(open(Vec::new()).state.http.alpn.is_empty());
         assert_eq!(open(vec![String::from("h2")]).state.http.alpn, ["h2"]);
-    }
-
-    /// A mailbox named by no id, name nor role is `mailbox-not-found`; one
-    /// listed resolves to its id.
-    #[test]
-    fn a_missing_mailbox_is_coded() {
-        let index = MailboxIndex(vec![Mailbox {
-            id: String::from("I"),
-            name: String::from("Inbox"),
-            role: None,
-            total: None,
-            unread: None,
-        }]);
-
-        assert_eq!(resolve_listed(&index, "Inbox").unwrap(), "I");
-
-        let err = resolve_listed(&index, "Nope").unwrap_err();
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MailboxNotFound), "{err}");
     }
 }

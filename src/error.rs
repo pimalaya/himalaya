@@ -271,13 +271,6 @@ pub fn mailbox_not_found(message: impl Into<String>) -> anyhow::Error {
     CodedError::new(ErrorCode::MailboxNotFound, message.into()).into()
 }
 
-/// The `mailbox-not-found` failure, worded `message`, the server's answer
-/// `cause` kept in `sources`.
-#[cfg(any(feature = "imap", feature = "msgraph"))]
-pub fn unknown_mailbox(message: String, cause: impl Into<Error>) -> Error {
-    with_code(cause.into(), |_| Some(ErrorCode::MailboxNotFound)).context(message)
-}
-
 /// The `mailbox-duplicate` failure of creating `name`, the store's answer
 /// `cause` kept in `sources`.
 #[cfg(feature = "pimdir")]

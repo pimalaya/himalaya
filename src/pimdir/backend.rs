@@ -22,6 +22,11 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
+use io_pim::mail::{
+    envelope::PimEnvelope,
+    flag::PimFlagIana,
+    search::{PimSearchFilter, PimSearchSort, PimSearchSortKey, pim_envelopes_sort},
+};
 use io_pimdir::{
     capability,
     client::{
@@ -56,6 +61,7 @@ use crate::{
     },
     pimdir::{
         client::{PimdirClient, handle},
+        pim::pim_envelope,
         queue::list::{PimdirQueueRefused, PimdirQueueRow},
         status::{
             PimdirMailboxStatus, PimdirParkedStatus, PimdirRefusedStatus, PimdirStatusOutput,
@@ -69,14 +75,7 @@ use crate::{
             flag::{Flag, FlagOp, IanaFlag},
             mailbox::{Mailbox, MailboxIndex, MailboxRole},
             outcome::Outcome,
-            search::{
-                filter::query::SearchEmailsFilterQuery,
-                query::SearchEmailsQuery,
-                sort::{
-                    eval::sort_envelopes,
-                    query::{SearchEmailsSorter, SearchEmailsSorterKind, SearchEmailsSorterOrder},
-                },
-            },
+            search::query::SearchEmailsQuery,
             submission::SubmissionEnvelope,
         },
     },
@@ -458,10 +457,10 @@ impl PimdirClient {
         page: Option<u32>,
         page_size: Option<u32>,
         _with_attachment: bool,
-    ) -> Result<EnvelopePage> {
+    ) -> Result<Searched> {
         let collection = self.hub_id(mailbox)?;
         let filter = query.and_then(|q| q.filter.as_ref());
-        let sort = query.and_then(|q| q.sort.as_deref());
+        let sort = query.and_then(|q| q.sort.as_ref());
 
         match self.search_pushed(&collection, query, filter, sort, page, page_size)? {
             Some(hits) => Ok(hits),
@@ -475,13 +474,13 @@ impl PimdirClient {
         &self,
         collection: &str,
         query: Option<&SearchEmailsQuery>,
-        filter: Option<&SearchEmailsFilterQuery>,
-        sort: Option<&[SearchEmailsSorter]>,
+        filter: Option<&PimSearchFilter>,
+        sort: Option<&PimSearchSort>,
         page: Option<u32>,
         page_size: Option<u32>,
-    ) -> Result<Option<EnvelopePage>> {
+    ) -> Result<Option<Searched>> {
         if page_size == Some(0) {
-            return Ok(Some(EnvelopePage::default()));
+            return Ok(Some((Vec::new(), false)));
         }
 
         let pushdown = filter.map(PimdirPushdown::of).unwrap_or_default();
@@ -499,7 +498,7 @@ impl PimdirClient {
             |left: Option<usize>| left.map_or(SCAN_BATCH, |left| left.clamp(WALK_MIN, SCAN_BATCH));
 
         let start = pushdown.before.as_deref().map(|key| (key, 0));
-        let mut hits: Vec<Envelope> = Vec::new();
+        let mut hits = Vec::new();
         let mut ordered = true;
         let mut failed = None;
         self.walk(collection, start, unread, batch(wanted), |item| {
@@ -512,7 +511,7 @@ impl PimdirClient {
             {
                 return ControlFlow::Break(());
             }
-            let envelope = envelope_from_item(&item);
+            let envelope = pim_envelope(envelope_from_item(&item));
             match self.matches(&item, query) {
                 Ok(true) => hits.push(envelope),
                 Ok(false) => {}
@@ -535,12 +534,10 @@ impl PimdirClient {
             warn!("a row of `{collection}` is not filed under its date, searching it whole");
             return Ok(None);
         }
-        sort_envelopes(&mut hits, sort);
+        pim_envelopes_sort(&mut hits, sort);
 
         let more = page_follows(hits.len() as u64, page, page_size);
-        let envelopes = paginate(hits, page, page_size);
-
-        Ok(Some(EnvelopePage { envelopes, more }))
+        Ok(Some((paginate(hits, page, page_size), more)))
     }
 
     /// [`Self::search_envelopes`] over every item of the mailbox, matched,
@@ -549,23 +546,21 @@ impl PimdirClient {
         &self,
         collection: &str,
         query: Option<&SearchEmailsQuery>,
-        sort: Option<&[SearchEmailsSorter]>,
+        sort: Option<&PimSearchSort>,
         page: Option<u32>,
         page_size: Option<u32>,
-    ) -> Result<EnvelopePage> {
-        let mut hits: Vec<Envelope> = Vec::new();
+    ) -> Result<Searched> {
+        let mut hits = Vec::new();
         for item in self.scan_items(collection)? {
-            let envelope = envelope_from_item(&item);
+            let envelope = pim_envelope(envelope_from_item(&item));
             if self.matches(&item, query)? {
                 hits.push(envelope);
             }
         }
-        sort_envelopes(&mut hits, sort);
+        pim_envelopes_sort(&mut hits, sort);
 
         let more = page_follows(hits.len() as u64, page, page_size);
-        let envelopes = paginate(hits, page, page_size);
-
-        Ok(EnvelopePage { envelopes, more })
+        Ok((paginate(hits, page, page_size), more))
     }
 
     /// Whether `item` is a hit of `query`, read from its body when a term
@@ -1838,7 +1833,7 @@ struct PimdirPushdown {
 }
 
 impl PimdirPushdown {
-    fn of(filter: &SearchEmailsFilterQuery) -> Self {
+    fn of(filter: &PimSearchFilter) -> Self {
         let mut pushdown = Self::default();
         pushdown.add(filter);
         pushdown
@@ -1846,8 +1841,8 @@ impl PimdirPushdown {
 
     /// Narrows the bounds by `clause`, never past what it matches: the
     /// filter still runs on every row the walk reads.
-    fn add(&mut self, clause: &SearchEmailsFilterQuery) {
-        use SearchEmailsFilterQuery as Q;
+    fn add(&mut self, clause: &PimSearchFilter) {
+        use PimSearchFilter as Q;
 
         match clause {
             Q::And(left, right) => {
@@ -1862,7 +1857,7 @@ impl PimdirPushdown {
             Q::BeforeDate(day) => self.lower(day_key(*day)),
             Q::Not(inner) => match inner.as_ref() {
                 Q::AfterDate(day) => self.lower(next_day_key(*day)),
-                Q::Flag(flag) if flag.iana() == Some(IanaFlag::Seen) => self.unread = true,
+                Q::Flag(flag) if flag.iana == Some(PimFlagIana::Seen) => self.unread = true,
                 _ => {}
             },
             _ => {}
@@ -1888,8 +1883,8 @@ impl PimdirPushdown {
 
 /// Whether a filter holds a body clause anywhere, which only a body read
 /// answers.
-fn reads_body(filter: &SearchEmailsFilterQuery) -> bool {
-    use SearchEmailsFilterQuery as Q;
+fn reads_body(filter: &PimSearchFilter) -> bool {
+    use PimSearchFilter as Q;
 
     match filter {
         Q::And(left, right) | Q::Or(left, right) => reads_body(left) || reads_body(right),
@@ -1912,18 +1907,14 @@ fn next_day_key(day: NaiveDate) -> Option<String> {
     day.succ_opt().and_then(day_key)
 }
 
-/// Whether a search order is the store's own (none, or `date desc` alone),
-/// the undated last and ties in the order read.
-fn is_store_order(sort: Option<&[SearchEmailsSorter]>) -> bool {
-    sort.is_none_or(|chain| {
-        chain.is_empty()
-            || chain
-                == [SearchEmailsSorter(
-                    SearchEmailsSorterKind::Date,
-                    SearchEmailsSorterOrder::Descending,
-                )]
-    })
+/// Whether a search order is the store's own (none, or `date desc`), the
+/// undated last and ties in the order read.
+fn is_store_order(sort: Option<&PimSearchSort>) -> bool {
+    sort.is_none_or(|sort| sort.key == PimSearchSortKey::Date && sort.descending)
 }
+
+/// A page of search hits, and whether a page follows.
+type Searched = (Vec<PimEnvelope>, bool);
 
 /// Whether a row's sort key is its summary date as `YYYY-MM-DDTHH:MM:SSZ`
 /// (empty when undated), which the search bounds and early stop rest on.
@@ -1978,6 +1969,11 @@ mod tests {
 
     use super::*;
     use crate::config::pimdir::PimdirConfig;
+
+    /// The ids of search hits, in their order.
+    fn ids(envelopes: &[PimEnvelope]) -> Vec<&str> {
+        Vec::from_iter(envelopes.iter().map(|envelope| envelope.id.as_str()))
+    }
 
     /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
     /// at 2026-11-21T12:00:00Z in UTC.
@@ -4007,7 +4003,7 @@ mod tests {
             for query in QUERIES {
                 let parsed = (!query.is_empty()).then(|| search_query(query));
                 let filter = parsed.as_ref().and_then(|q| q.filter.as_ref());
-                let sort = parsed.as_ref().and_then(|q| q.sort.as_deref());
+                let sort = parsed.as_ref().and_then(|q| q.sort.as_ref());
                 let scanned = client
                     .search_scanned(mailbox, parsed.as_ref(), sort, *page, *size)
                     .unwrap();
@@ -4019,17 +4015,16 @@ mod tests {
                     .search_envelopes(mailbox, parsed.as_ref(), *page, *size, false)
                     .unwrap();
                 assert_eq!(
-                    (pushed.more, searched.more),
-                    (scanned.more, scanned.more),
+                    (pushed.1, searched.1),
+                    (scanned.1, scanned.1),
                     "search `{query}` page {page:?} size {size:?}",
                 );
-                let scanned = serde_json::to_string(&scanned.envelopes).unwrap();
                 assert_eq!(
-                    serde_json::to_string(&pushed.envelopes).unwrap(),
-                    scanned,
+                    ids(&pushed.0),
+                    ids(&scanned.0),
                     "search `{query}` page {page:?} size {size:?}",
                 );
-                assert_eq!(serde_json::to_string(&searched.envelopes).unwrap(), scanned);
+                assert_eq!(ids(&searched.0), ids(&scanned.0));
             }
         }
     }
@@ -4041,10 +4036,9 @@ mod tests {
         assert_paged_reads_agree(&mut client, "imap/INBOX");
 
         let unread = search_query("not is:read");
-        let hits = client
+        let (hits, _) = client
             .search_envelopes("imap/INBOX", Some(&unread), None, None, false)
-            .unwrap()
-            .envelopes;
+            .unwrap();
         assert!(hits.len() > 50 && hits.len() < 250, "{}", hits.len());
         let undated = client
             .list_envelopes("imap/INBOX", None, None, false)
@@ -4239,7 +4233,7 @@ mod tests {
         for query in ["", "date:2026-05-12..", "not is:read sort:sender"] {
             let parsed = (!query.is_empty()).then(|| search_query(query));
             let filter = parsed.as_ref().and_then(|q| q.filter.as_ref());
-            let sort = parsed.as_ref().and_then(|q| q.sort.as_deref());
+            let sort = parsed.as_ref().and_then(|q| q.sort.as_ref());
             assert!(
                 client
                     .search_pushed("imap/INBOX", parsed.as_ref(), filter, sort, None, None)
@@ -4253,11 +4247,8 @@ mod tests {
             let searched = client
                 .search_envelopes("imap/INBOX", parsed.as_ref(), Some(1), Some(10), false)
                 .unwrap();
-            assert_eq!(searched.more, scanned.more);
-            assert_eq!(
-                serde_json::to_string(&searched.envelopes).unwrap(),
-                serde_json::to_string(&scanned.envelopes).unwrap(),
-            );
+            assert_eq!(searched.1, scanned.1);
+            assert_eq!(ids(&searched.0), ids(&scanned.0));
         }
     }
 
@@ -4341,12 +4332,12 @@ mod tests {
             let mut subjects: Vec<String> = client
                 .search_envelopes("imap/Sent", Some(&query), None, None, false)
                 .unwrap()
-                .envelopes
+                .0
                 .into_iter()
                 .map(|envelope| envelope.subject.unwrap_or_default())
                 .collect();
             let mut other: Vec<String> = scanned
-                .envelopes
+                .0
                 .into_iter()
                 .map(|e| e.subject.unwrap_or_default())
                 .collect();
@@ -4445,19 +4436,19 @@ mod tests {
             "subject:release sort:sender",
         ] {
             let parsed = search_query(query);
-            let sort = parsed.sort.as_deref();
+            let sort = parsed.sort.as_ref();
             let scanned = median(|| {
                 client
                     .search_scanned("imap/INBOX", Some(&parsed), sort, Some(1), Some(50))
                     .unwrap()
-                    .envelopes
+                    .0
                     .len()
             });
             let pushed = median(|| {
                 client
                     .search_envelopes("imap/INBOX", Some(&parsed), Some(1), Some(50), false)
                     .unwrap()
-                    .envelopes
+                    .0
                     .len()
             });
             eprintln!("envelope search -s 50 `{query}`: whole {scanned:?}, paged {pushed:?}");

@@ -1,12 +1,11 @@
 //! # mbox backend
 //!
-//! The mbox adapter of the unified client, glue over the
-//! [`MboxClient`] it runs on.
+//! The mbox writes of the raw `mbox` commands, glue over the
+//! [`MboxClient`] they run on.
 //!
 //! A mailbox is one mbox file and a message is addressed by its io-mbox
 //! content id, which no client's flag write changes. Every operation first
-//! syncs the index through [`crate::mbox::cache`], and a listing parses
-//! only the messages it has not seen before.
+//! syncs the index through [`crate::mbox::cache`].
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,71 +19,29 @@ use io_mbox::{
         MboxEntry,
         append::{MboxEntryAppendItem, MboxEntryAppendOptions},
         copy::MboxEntryCopyOptions,
-        get::{MboxEntryGetError, MboxEntryGetOptions},
+        get::MboxEntryGetError,
         r#move::MboxEntryMoveOptions,
         update::{MboxEntryUpdateEdit, MboxEntryUpdateError, MboxEntryUpdateOptions},
     },
-    flag::{MboxFlag, MboxFlags},
+    flag::MboxFlags,
     index::MboxIndex,
     path::MboxFsPath,
 };
 
 use crate::{
-    error::{ItemError, headerless_message, message_not_found, missing_message},
+    error::{ItemError, message_not_found, missing_message},
     mbox::{
         cache::MboxCache,
         client::{MboxClient, mbox_error, now},
     },
-    unified::email::{
-        envelope::{self, Envelope, EnvelopePage, page_follows},
-        flag::{Flag, IanaFlag},
-        outcome::Outcome,
-        search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
-    },
+    unified::email::outcome::Outcome,
 };
 
 /// The edits a write makes, by entry id, beside the error of each id it
 /// leaves out.
 type UpdatePlan = (BTreeMap<String, MboxEntryUpdateEdit>, Vec<ItemError>);
 
-/// The envelopes a read gave, each with its bytes when asked, beside the
-/// error of each message holding no header field.
-type ReadEnvelopes = (Vec<Envelope>, Vec<ItemError>);
-
-/// Whether a listing keeps an envelope, given the message's bytes when
-/// the listing reads them.
-type KeepEnvelope<'a> = dyn FnMut(&Envelope, Option<&[u8]>) -> bool + 'a;
-
 impl MboxClient {
-    /// Searches envelopes in `mailbox`: reads every message, then applies
-    /// the unified filter, sort and pagination client-side.
-    pub fn search_envelopes(
-        &mut self,
-        mailbox: &str,
-        query: Option<&SearchEmailsQuery>,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        _with_attachment: bool,
-    ) -> Result<Outcome<EnvelopePage>> {
-        let path = self.open_mbox(mailbox)?;
-        let searched = query.filter(|query| query.query.is_some());
-        let mut keep = |envelope: &Envelope, contents: Option<&[u8]>| match (searched, contents) {
-            (Some(query), Some(contents)) => query.matches(contents, &envelope.flags),
-            _ => true,
-        };
-        let (mut hits, errors) = self.envelopes(&path, searched.is_some(), &mut keep)?;
-
-        sort_envelopes(&mut hits, query.and_then(|q| q.sort.as_deref()));
-
-        let more = page_follows(hits.len() as u64, page, page_size);
-        let envelopes = paginate(hits, page, page_size);
-
-        Ok(Outcome {
-            value: EnvelopePage { envelopes, more },
-            errors: first_page(errors, page),
-        })
-    }
-
     /// Rewrites the flags of `ids` through `edit` in one locked rewrite; an
     /// unknown id fails the whole set before any write.
     pub fn edit_flags(
@@ -252,17 +209,6 @@ impl MboxClient {
         Ok((index, cache))
     }
 
-    /// Reads the message of `entry`, unquoted.
-    fn read(&mut self, path: &MboxFsPath, entry: &MboxEntry) -> Result<Vec<u8>, MboxClientError> {
-        let opts = MboxEntryGetOptions {
-            format: self.session.format,
-            scanner: self.session.scanner.clone(),
-            chunk_size: self.session.chunk_size,
-        };
-        let message = self.app.mbox_entry_get(path, entry, &opts)?;
-        Ok(message.contents)
-    }
-
     /// Applies `plan`'s edits to `path` under lock, caching the new index
     /// and returning how many were edited; no edit writes nothing.
     ///
@@ -315,77 +261,6 @@ impl MboxClient {
             value: count,
             errors,
         })
-    }
-
-    /// The envelopes `keep` keeps in file order, pseudo message aside,
-    /// beside the error of each message holding no header field.
-    ///
-    /// With `contents`, `keep` gets one message's bytes at a time. Flags
-    /// come from the fresh index; a stale one, rewritten by another client,
-    /// is rebuilt and the read starts over once.
-    fn envelopes(
-        &mut self,
-        path: &MboxFsPath,
-        contents: bool,
-        keep: &mut KeepEnvelope,
-    ) -> Result<ReadEnvelopes> {
-        match self.envelopes_once(path, contents, false, keep) {
-            Err(err) if err.downcast_ref().is_some_and(is_stale) => {
-                self.envelopes_once(path, contents, true, keep)
-            }
-            result => result,
-        }
-    }
-
-    /// One pass of [`Self::envelopes`], over the index rebuilt from
-    /// scratch when `rebuild`.
-    fn envelopes_once(
-        &mut self,
-        path: &MboxFsPath,
-        contents: bool,
-        rebuild: bool,
-        keep: &mut KeepEnvelope,
-    ) -> Result<ReadEnvelopes> {
-        let (index, mut cache) = self.index(path, rebuild)?;
-        let mut envelopes = Vec::new();
-        let mut errors = Vec::new();
-        let mut parsed = false;
-
-        for entry in index.messages() {
-            let cached = cache.envelopes.get(&entry.id).cloned();
-            let bytes = match (&cached, contents) {
-                (Some(_), false) => None,
-                _ => Some(self.read(path, entry)?),
-            };
-
-            let envelope = match cached {
-                Some(envelope) => envelope,
-                None => {
-                    let envelope = envelope_from(bytes.as_deref().unwrap_or_default());
-                    cache.envelopes.insert(entry.id.clone(), envelope.clone());
-                    parsed = true;
-                    envelope
-                }
-            };
-
-            let Some(mut envelope) = envelope else {
-                errors.push(headerless_message(&entry.id));
-                continue;
-            };
-
-            envelope.id = entry.id.clone();
-            envelope.flags = entry.flags.iter().filter_map(flag_from_mbox).collect();
-            if keep(&envelope, bytes.as_deref()) {
-                envelopes.push(envelope);
-            }
-        }
-
-        if parsed {
-            cache.index = Some(index);
-            cache.save(self.cache_dir.as_deref(), path);
-        }
-
-        Ok((envelopes, errors))
     }
 }
 
@@ -460,53 +335,6 @@ fn found<'a>(index: &'a MboxIndex, ids: &[&str]) -> (Vec<&'a MboxEntry>, Vec<Ite
     (found, errors)
 }
 
-/// Parses a message into an [`Envelope`], id and flags left for the index
-/// to fill; `None` for one holding no header field.
-fn envelope_from(contents: &[u8]) -> Option<Envelope> {
-    envelope::from_raw(contents, true)
-}
-
-/// Maps an [`MboxFlag`] to a unified [`Flag`]. `O` (old) has no unified
-/// counterpart.
-fn flag_from_mbox(flag: &MboxFlag) -> Option<Flag> {
-    let flag = match flag {
-        MboxFlag::Seen => Flag::from_iana(IanaFlag::Seen),
-        MboxFlag::Answered => Flag::from_iana(IanaFlag::Answered),
-        MboxFlag::Flagged => Flag::from_iana(IanaFlag::Flagged),
-        MboxFlag::Draft => Flag::from_iana(IanaFlag::Draft),
-        MboxFlag::Deleted => Flag::from_iana(IanaFlag::Deleted),
-        MboxFlag::Keyword(keyword) => Flag::from_raw(keyword.as_str()),
-        MboxFlag::Old => return None,
-    };
-    Some(flag)
-}
-
-/// `errors` on a listing's first page only, so a later page does not
-/// repeat them.
-fn first_page(errors: Vec<ItemError>, page: Option<u32>) -> Vec<ItemError> {
-    match page.unwrap_or(1) > 1 {
-        true => Vec::new(),
-        false => errors,
-    }
-}
-
-/// 1-indexed in-memory pagination; `page_size = None` returns the full
-/// slice; size 0 or a page past the end returns empty.
-fn paginate<T>(items: Vec<T>, page: Option<u32>, page_size: Option<u32>) -> Vec<T> {
-    let Some(size) = page_size else {
-        return items;
-    };
-    if size == 0 {
-        return Vec::new();
-    }
-    let page = page.unwrap_or(1).max(1);
-    let skip = ((page - 1) as usize).saturating_mul(size as usize);
-    if skip >= items.len() {
-        return Vec::new();
-    }
-    items.into_iter().skip(skip).take(size as usize).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use io_free::run::Run;
@@ -515,32 +343,6 @@ mod tests {
 
     use super::*;
     use crate::config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig};
-
-    /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
-    /// at 2026-11-21T12:00:00Z in UTC.
-    fn search_query(text: &str) -> SearchEmailsQuery {
-        use clap::ValueEnum;
-        use io_pimdir::search::query::PimdirQuery;
-        use jiff::tz::TimeZone;
-
-        use crate::unified::email::search::query::SearchEmailsOrder;
-
-        let (text, order) = match text
-            .rsplit_once(" sort:")
-            .or(text.strip_prefix("sort:").map(|o| ("", o)))
-        {
-            Some((text, order)) => (
-                text,
-                Some(SearchEmailsOrder::from_str(order, false).unwrap()),
-            ),
-            None => (text, None),
-        };
-        let query = match text.trim().is_empty() {
-            true => None,
-            false => Some(PimdirQuery::parse(text).unwrap()),
-        };
-        SearchEmailsQuery::new(query, order, 1_795_262_400, TimeZone::UTC).unwrap()
-    }
 
     const MESSAGE: &[u8] = b"From: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
 
@@ -575,44 +377,6 @@ mod tests {
         client
             .append(&path, MboxFlags::default(), raw.to_vec())
             .unwrap()
-    }
-
-    #[test]
-    fn envelopes_come_from_the_headers() {
-        let envelope = envelope_from(
-            b"Subject: Hi\r\nFrom: A <a@x.org>\r\nMessage-ID: <1@x>\r\nIn-Reply-To: <0@x>\r\n\r\nbody",
-        )
-        .unwrap();
-
-        assert_eq!(envelope.subject.as_deref(), Some("Hi"));
-        assert_eq!(envelope.from[0].email, "a@x.org");
-        assert_eq!(envelope.message_id.as_deref(), Some("1@x"));
-        assert_eq!(envelope.in_reply_to, ["0@x"]);
-        assert_eq!(envelope.has_attachment, Some(false));
-    }
-
-    #[test]
-    fn a_listing_rebuilds_a_stale_index_once() {
-        let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        let cache_dir = tempfile::tempdir().unwrap();
-        client.cache_dir = Some(cache_dir.path().to_path_buf());
-        create(&mut client, "A", None);
-        add(&mut client, "A", MESSAGE);
-        add(
-            &mut client,
-            "A",
-            b"From: b@x.org\nSubject: two\n\nbody two\n",
-        );
-
-        let path = client.resolve_mbox("A").unwrap();
-        let mut cache = MboxCache::load(client.cache_dir.as_deref(), &path);
-        let index = cache.index.as_mut().unwrap();
-        index.entries[0].len -= 1;
-        cache.save(client.cache_dir.as_deref(), &path);
-
-        let query = search_query("body:body");
-        let hits = client.search_envelopes("A", Some(&query), None, None, false);
-        assert_eq!(hits.unwrap().value.envelopes.len(), 2);
     }
 
     #[test]

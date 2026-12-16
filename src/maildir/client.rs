@@ -119,16 +119,6 @@ impl MaildirClient {
         )))
     }
 
-    /// The id of the Maildir `mailbox` names: its path on disk, as
-    /// `mailbox list` prints it.
-    ///
-    /// Two arguments naming one Maildir (by name, by path, with a
-    /// trailing slash) give one id, so a caller compares them.
-    pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        Ok(maildir.path().to_string())
-    }
-
     /// The name, relative to the root, of the Maildir argument `mailbox`,
     /// empty for the root itself.
     ///
@@ -280,6 +270,7 @@ mod tests {
         path::{Path, PathBuf},
     };
 
+    use anyhow::Result;
     use io_maildir::{client::MaildirRun, maildir::Maildir};
     use tempfile::tempdir;
 
@@ -301,6 +292,12 @@ mod tests {
         for subdir in ["cur", "new", "tmp"] {
             fs::create_dir_all(path.join(subdir)).unwrap();
         }
+    }
+
+    /// The id of the Maildir `mailbox` names: its path on disk.
+    fn id(client: &mut MaildirClient, mailbox: &str) -> Result<String> {
+        let maildir = client.resolve_maildir(Path::new(mailbox))?;
+        Ok(maildir.path().to_string())
     }
 
     #[test]
@@ -340,21 +337,16 @@ mod tests {
         let trash = root.join("Trash").to_string_lossy().into_owned();
         let spellings = ["Trash", "Trash/", "./Trash", &trash, &format!("{trash}/")];
         for spelling in spellings {
-            assert_eq!(
-                client.resolve_mailbox_id(spelling).unwrap(),
-                trash,
-                "{spelling}"
-            );
+            assert_eq!(id(&mut client, spelling).unwrap(), trash, "{spelling}");
         }
 
         let root_id = root.to_string_lossy().into_owned();
         for spelling in [".", "", "./", "INBOX", "inbox", &root_id] {
-            let id = client.resolve_mailbox_id(spelling).unwrap();
-            assert_eq!(id, root_id, "{spelling}");
+            assert_eq!(id(&mut client, spelling).unwrap(), root_id, "{spelling}");
         }
 
-        assert!(client.resolve_mailbox_id("../x").is_err());
-        assert!(client.resolve_mailbox_id("/elsewhere/Trash").is_err());
+        assert!(id(&mut client, "../x").is_err());
+        assert!(id(&mut client, "/elsewhere/Trash").is_err());
     }
 
     #[test]
@@ -409,8 +401,8 @@ mod tests {
         assert_eq!(names, ["INBOX", "Lists/rust", "Sent"]);
 
         let rust = root.join(".Lists.rust").to_string_lossy().into_owned();
-        assert_eq!(client.resolve_mailbox_id("Lists/rust").unwrap(), rust);
-        assert_eq!(client.resolve_mailbox_id(".Lists.rust").unwrap(), rust);
-        assert_eq!(client.resolve_mailbox_id(&rust).unwrap(), rust);
+        assert_eq!(id(&mut client, "Lists/rust").unwrap(), rust);
+        assert_eq!(id(&mut client, ".Lists.rust").unwrap(), rust);
+        assert_eq!(id(&mut client, &rust).unwrap(), rust);
     }
 }
