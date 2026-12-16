@@ -1,0 +1,68 @@
+---
+cairn: tasks
+change: rebuild-from-a-flat-yardstick
+---
+
+## 0. Clean start
+
+- [x] examples/flat.rs: mailbox list on IMAP or Maildir, 176 code lines, clippy clean, smoke-run on a scratch Maildir (2026-12-15)
+- [x] Restore to HEAD the slice edits, flat.rs and its `[[example]]` kept, clippy clean on the restored tree (2026-12-15)
+
+## 1. Contract
+
+- [x] (c) errors carry a code, no variant per error (owner, 2026-12-15)
+- [x] (c) code shape and what the error carries: `PimError { code, text }`, `#[repr(u16)]` codes, in flat.rs (2026-12-15)
+- [x] (a) `io` passed to each method (2026-12-15)
+- [x] (b) `async fn`, allow on a public trait (2026-12-15)
+- [x] (d) `Result<Vec<T>>`, partial success typed per capability (2026-12-15)
+
+## 2. Split along crate lines
+
+- [x] Contract, bindings and app split as crate-like modules in examples/flat, +32 lines of overhead (2026-12-15)
+- [x] Line budget per layer: a line only for a behaviour with its test (2026-12-15)
+
+## 3. Real behaviours, one test each
+
+- [x] Maildir root check, root named INBOX, unreadable folder as item error (2026-12-15)
+- [x] IMAP roles, STATUS counts (2026-12-15)
+- [x] Per-item errors (2026-12-15)
+- [x] Session loss and reopen, secret memo and forget (2026-12-15)
+- [x] TLS, STARTTLS, SASL from config (2026-12-15)
+- [x] Codes Himalaya prints: `mailbox-unreadable`, `mailbox-not-found`, the rest null (2026-12-15)
+
+## 4. Himalaya's mailbox list
+
+- [x] (e) no serde in libraries, app wrappers converted by hand (2026-12-15)
+- [x] (f) dispatch by hand, a storage enum (2026-12-15)
+- [x] (g) `app.run(|io| ...)` (2026-12-15)
+- [x] Byte for byte: 24 offline cases identical to the binary, five pinned in the example (2026-12-15)
+
+## 5. Widen
+
+- [x] envelope list: 51 of 54 cases identical, three differences for the owner (2026-12-15)
+- [x] message send: 55 of 59 cases identical, four differences for the owner (2026-12-15)
+- [ ] the rest by repetition
+
+## 6. Close the three commands, then try HTTP
+
+- [x] NOPERM and OVERQUOTA codes from every refused IMAP command (2026-12-15)
+- [x] Storage opened before the command, as Himalaya does (2026-12-15)
+- [x] IMAP success paths compared with the binary on a local Stalwart: 62 of 62 (2026-12-15)
+- [x] JMAP binding for the three commands, compared on a local Stalwart: 78 of 78 (2026-12-15)
+- [ ] Later change: mime-rs `decode_text` reads encoded words as Himalaya does
+
+## 7. Migrate into the libraries and Himalaya
+
+- [x] Nine repos reset onto their upstream, the catalogue commits dropped (2026-12-16)
+- [x] Path patches everywhere until the end, then git pins (2026-12-16)
+- [x] 0: the example transposed: io-pim contract, IMAP, Maildir, SMTP and JMAP bindings, Himalaya's three commands
+- [ ] 0b: mbox, pimdir and Gmail on the three commands
+- [ ] 0c: Graph on the three commands
+- [ ] 1: mailbox create, delete, rename
+- [ ] 2: flag add, remove, set
+- [ ] 3: message read, add, copy, move, delete; attachment list, download
+- [ ] 4: message write, reply, forward
+- [ ] 5: envelope search
+- [ ] 6: vacation get, set
+- [ ] Tests and parity at the end, then src/unified and examples/flat deleted
+- [ ] Git pins, relock, spec fold and log

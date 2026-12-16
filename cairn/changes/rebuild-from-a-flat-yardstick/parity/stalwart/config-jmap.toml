@@ -1,0 +1,58 @@
+# Himalaya accounts on the local Stalwart started by start.sh, JMAP over
+# plain HTTP. The password is a local test fixture, not a secret.
+
+[accounts.st-jmap]
+default = true
+email = "test@pimalaya.org"
+display-name = "Test User"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "P!malaya-test-2026"
+
+[accounts.st-copy]
+email = "test@pimalaya.org"
+display-name = "Test User"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "P!malaya-test-2026"
+message.send.save-copy = true
+
+[accounts.st-cmd]
+email = "test@pimalaya.org"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.cmd = "printf %s P!malaya-test-2026"
+
+[accounts.st-bad]
+email = "test@pimalaya.org"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "not-the-password"
+
+[accounts.st-bearer]
+email = "test@pimalaya.org"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.bearer.token.raw = "not-a-token"
+
+[accounts.st-header]
+email = "test@pimalaya.org"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.header.raw = "Basic dGVzdEBwaW1hbGF5YS5vcmc6UCFtYWxheWEtdGVzdC0yMDI2"
+
+[accounts.down]
+email = "test@pimalaya.org"
+jmap.server = "http://127.0.0.1:1/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "x"
+
+[accounts.scheme]
+email = "test@pimalaya.org"
+jmap.server = "ftp://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "x"
+
+[accounts.failing]
+email = "test@pimalaya.org"
+jmap.server = "http://127.0.0.1:1/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.cmd = "false"

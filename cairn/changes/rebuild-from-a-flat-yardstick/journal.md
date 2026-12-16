@@ -1,0 +1,146 @@
+---
+cairn: change
+id: rebuild-from-a-flat-yardstick
+part: journal
+---
+
+# Journal
+
+Code lines are prodcount.py's lexer (no blanks, no comments, doc comments excluded).
+
+## 2026-12-15, step 0
+
+Everything edited since the catalogue commit restored to HEAD in himalaya, io-pim, io-imap and io-maildir (owner grant); examples/flat.rs and its `[[example]]` kept. Baseline, Himalaya production Rust: master 36,259, coroutine-v2 HEAD (catalogue) 29,847.
+
+## 2026-12-15, step 1
+
+flat.rs: one `PimError { code, text }`, a `#[repr(u16)]` `PimErrorCode` with a kebab-case name, a `Result` alias; `anyhow` left only in `main`. 176 to 225 lines (+49, the error). Clippy clean, smoke run unchanged, the no-backend case prints `Error: unconfigured: no backend`.
+
+## 2026-12-15, step 2
+
+examples/flat/{main,pim,imap,maildir}.rs, each module standing for a crate (imap and maildir use only `crate::pim` and io-* crates). 225 to 257 lines: main 101, pim 65, imap 73, maildir 18. Overhead +32: imports +14, `mod` +3, the library `ImapConfig` +6 (ruling e), its hand conversion +5, a bound folded by rustfmt +3, the `allow` +1. Generic params, `pub` and inline bounds cost no line.
+
+- Trait generic over the vocabulary (`PimMailboxList<V>`): each binding puts its own bound on its impl, the contract names none; a generic method would force the union of every binding's bounds onto the trait.
+- The secret (`pim_secret`, bound `Yields<ProcessExec>`) sits in the contract: lazy inside the session opening, shared by every password binding.
+- Budget per layer, from here on: a line is added only for a behaviour with its test.
+
+## 2026-12-15, step 3a (Maildir)
+
+Root check first (`maildir_root_check`), the root named `INBOX` or `.` (a top-level inbox folder), role `inbox` on the inbox only, rows sorted by name, no counts, an unreadable folder an item error `mailbox-unreadable` "Cannot read the Maildir folder" with its source. Contract: `PimMailbox { id, name, role, total, unread }`, `PimMailboxRole` (io-pim's roles), `PimErrorCode::MailboxUnreadable = 6`, `PimError.source: Option<String>` (Himalaya prints `sources` in JSON item errors), `PimMailboxes { mailboxes, errors: Vec<(String, PimError)> }` as the partial success type (ruling d). Three tests on a real temp directory through a test-local `app! { fs: io_fs_std; }`, each seen failing when its behaviour is broken.
+
+Lines, production: 257 to 328 (main 106, pim 90, imap 80, maildir 52); tests 113. Reference for the same behaviours: io-maildir binding 68 (to 52 here), io-pim contract 260 (to 90 here, secret included).
+
+Left to step 4: Himalaya prints `code: null` for the missing root and other uncoded errors (codes `unsupported`, `unconfigured`, `secret`, `session`, `backend` map to null); exit 3 on a partial success.
+
+## 2026-12-15, step 3b (IMAP listing)
+
+`LIST "" "*"`, `\Noselect` rows left out, INBOX listed with id and name `Inbox` and role `inbox` (as the reference), other roles the first known special-use attribute (`\Subscribed` excluded, `spam` read as junk); with `counts`, `STATUS (MESSAGES UNSEEN)` per selectable mailbox; a refused STATUS an item error "Cannot count the messages" (`mailbox-not-found` on TRYCREATE or NONEXISTENT, else `mailbox-unreadable`, the command error as source); an undecodable STATUS or LIST line an item error, the LIST one without id; a STATUS failing without a server answer fails the listing. Contract: `counts: bool` on the method, `PimErrorCode::MailboxNotFound = 7`, item error id `Option<String>` (the reference prints errors without id), `PimMailboxRole::Other` dropped with `known(&str)` in place of `parse` (nothing produces or reads `Other` on mailbox list; back with a reader if a backend needs it). STATUS takes the LIST row's mailbox instead of reconverting the id, which removes the `MailboxInvalid` path. Seven hand-driven tests (copied `Hand` driver, test-local `vocab!`; dev-dependency `io-random` for `RandomBytes`), each seen failing when its behaviour is broken.
+
+Lines, production: 328 to 410 (imap 140, pim 109, main 109, maildir 52); tests 301. Reference: the IMAP listing 198 (100 here), contract additions 32 (19 here).
+
+## 2026-12-15, step 3c (IMAP session, secret, config)
+
+The session (io-imap `client::ImapSession`) is kept unless a stream failure lost it; a lost one is closed and opened again on the next call; a refused start closes its stream and forgets the refused secret; a unix socket skips SASL and never runs the secret command. Contract: `PimSasl` (anonymous, login, plain, oauthbearer, xoauth2, scram-sha-256) with `PimSaslUser { username, secret }` and `creds(io, host, port)` to io-sasl, shared by the future SMTP and Sieve bindings; `PimSecret { Raw, Command { argv, memo } }`, the memo a `Mutex<HashMap<argv, SecretString>>` shared by an account: a closed enum, not the reference's `PimSecret<V>` trait and macro. Library `ImapConfig { transport, session, sasl }`; the ID parameters resolved by the app into `session.auto_id`. Not reproduced: NOOP and LOGOUT (no Himalaya caller), lent sessions. Six hand-driven tests (kept session, lost and reopened, memo shared, refused secret forgotten, config on the wire, unix without SASL), each seen failing when broken.
+
+Lines, production: 410 to 639 (pim 210, imap 172, main 205, maildir 52); tests 498. Reference for the same behaviours: library 363 (165 here), app 275 (97 here, an interim TOML of the example's own that step 4 replaces with Himalaya's config types).
+
+Left to step 4: the NetView from `tls`/`proxy`, the read buffer bound, `parse_imap_server` texts, the secret error text, the source chain of session errors (`PimError.source`), Himalaya dropping the catalogue on a lost session versus the backend's own reopen.
+
+## 2026-12-15, step 4 (Himalaya's mailbox list)
+
+main.rs is now Himalaya's `mailbox list` on the rebuilt core: pimalaya-cli flags (`-c`, `-a`, `--json`, `--counts`), `himalaya::config` loaded as is and converted by hand into `MaildirStore` and the library `ImapConfig` (`parse_imap_server`, `from_url`, STARTTLS, SASL-IR, ALPN, the canned ID, `pim_sasl`), secrets resolved ahead as Himalaya does and put in the account memo, the NetView from `himalaya::net::view`, the read buffer bound per backend, role aliases rewritten on `PimMailbox` (Maildir spellings through `maildir_resolve`), app-side serde output types converted by hand, codes mapped (`mailbox-unreadable`, `mailbox-not-found`, the rest null), exit 3 on a partial success. Contract: `PimError.sources: Vec<String>` with `PimError::caused(code, &dyn Error)` (Himalaya prints the cause chain), `ROLES` table shared by `known` and `name`, `Unconfigured` removed (a storage enum refuses the empty account at build time).
+
+- (f) dispatch by hand: `enum Storage { Imap, Maildir }` and a four-line `match` per capability; a macro is re-measured at three capabilities.
+- (g) `app.run(|io| storage.mailbox_list(io, counts))`: one call site, an extension trait would add a trait and an impl per capability and remove no caller line.
+- A lost IMAP session is reopened by the backend (step 3c); Himalaya's rebuild of the whole catalogue when lost (src/cli.rs:241-248: config read again, secret commands run again, App rebuilt) is no longer needed.
+
+Parity: 24 offline cases (parity/parity.sh and parity/config.toml in this change; scratch paths) print the same bytes as the `himalaya` binary built with `rustls-ring,imap,maildir`, stdout, stderr and exit status: plain and JSON, counts, root `INBOX` and `.`, Maildir++, role aliases, a tab in a name, a missing root, an unreadable folder (exit 3), a missing unix socket, a bad scheme, a refused connection, a failing secret command, an empty account, an unknown account. Five tests in main.rs pin the decisive ones with the binary's bytes, each seen failing when broken (nine breaks). The IMAP rendering test follows list.rs's unit test format (no offline IMAP server).
+
+Lines, production: 639 to 782 (main 320, pim 231, imap 179, maildir 52); tests 702. Himalaya-side reference for the same command, reused modules excluded: about 562 (list.rs 78, catalogue parts, role aliases, `run_shared`), against main.rs 320.
+
+Not reproduced: `backend-not-built` for a backend left out of the build, `-b/--backend`, `--log-level`, the first-run welcome, capability refusals, subcommand aliases; NOPERM and OVERQUOTA codes (`permission-denied`, `quota-exceeded`) need a code set by the binding, the contract carrying text only; LIST failures carry no causes yet. Tests live in the example, not tests/.
+
+## 2026-12-15, step 5a (envelope list)
+
+Himalaya's `envelope list` on the core, IMAP and Maildir: `-p`, `-s` (0 for every message), `--page-token`, the `envelope.list` page size and date settings, IMAP's window counted back from EXISTS and Maildir's in-memory date order, the five printed columns (`-r` for recipients), plain and JSON output, `--has-attachment` (BODYSTRUCTURE on IMAP), Maildir dovecot keywords and the keywords header, `-m` through `Account::resolve_mailbox` and role aliases, an IMAP role resolved through LIST, a refused SELECT or an unknown Maildir name as `mailbox-not-found`, item errors (unreadable and headerless Maildir files on page 1, partial FETCH lines) and exit 3. `envelope list` takes no query (that is `envelope search`).
+
+Contract: `PimEnvelope`, `PimAddress`, `PimFlag { raw, iana }` with an 11-flag table, `PimEnvelopes { envelopes, more, total, errors }` (the partial success type), `PimEnvelopeList<V>`, `MessageUnreadable = 8`, and the header, flag and part rules both bindings share (io-pim's mail modules cut down to what the listing reads). Mailbox resolution folded into each binding's listing, no resolve trait. Dispatch by hand costs 8 lines for mailbox list and 17 for envelope list (rustfmt splits the five-argument arms). 16 tests, each seen failing when broken.
+
+Parity: 51 of 54 envelope cases and 24 of 24 mailbox cases identical (parity/parity-envelope.sh, store-envelope.sh, config-envelope.toml). The three differences, for the owner:
+- Malformed encoded words: mime-rs `decode_text` decodes `=?utf-8?Q?a b?=` (white space inside) and keeps `=?utf-8?Q?a=4?=` (truncated escape) literal; io-pim's own decoder does the reverse. Matching means copying io-pim's decoder (55 to 70 lines); mime-rs looks right.
+- An invalid `--page-token` on a failing IMAP account: Himalaya opens every backend before the command and prints the session error; the example validates the token first. The example's order looks better.
+- Not covered by a case: mime-rs trims IMAP ENVELOPE strings, io-pim does not.
+IMAP success paths rest on the hand-driven tests alone (no offline server).
+
+Lines, production: 782 to 1,598 (pim 378, imap 445, maildir 225, main 550); tests 1,169. Reference for the same behaviours: at most 1,313 (Himalaya 223, io-pim 653 with flag and header counted whole, io-imap 304, io-maildir 133).
+
+## 2026-12-15, step 5b (message send)
+
+Himalaya's `message send` on the core, with a new SMTP binding (examples/flat/smtp.rs, io-smtp only): envelope from From, To, Cc and Bcc (Bcc stripped from the data), one session per send then QUIT, `recipient-refused` with the server reply cleaned, a failed DATA closing the stream, a refused sign-in forgetting the secret, no SASL on a unix socket, envelopes SMTP cannot carry refused before any I/O; the copy filed by IMAP APPEND (APPENDUID, else UID SEARCH on the Message-ID, TRYCREATE as `mailbox-not-found`) or a Maildir write into `cur/`, flagged `\Seen`; `--save`, `--no-save`, `save-copy`, aliases; input from an argument, a file or stdin, CRLF normalized; the receipt, JSON, the unfiled copy as an item error with exit 3; `capability-missing` refusals; one secret resolver per account shared by IMAP and SMTP.
+
+Contract: `PimSubmit<V>`, `PimMessageAdd<V>`, `PimSent { Sent, Filed(id), Unfiled(PimError) }` with `pim_send` (send first, a failed copy never turns a sent message into a failure: ruling d), `MessageInvalid = 9`, `RecipientRefused = 10`; IMAP's role lookup became `resolve(io, mailbox)`, shared by envelope list and message add.
+
+- (f) re-measured at three capabilities: hand dispatch 8 + 18 + 14 = 40 lines, a `macro_rules! dispatch` 12 lines plus 7 for its three uses = 19; main.rs 741 to 720. Break-even at two capabilities, better with each one: the macro is in.
+- Lazy storage: an account whose IMAP is unreachable now sends, then reports the copy unfiled (exit 3), as Maildir does; Himalaya opens IMAP when it builds the catalogue and fails before sending. For the owner.
+
+Parity against a reference built with `rustls-ring,imap,smtp,maildir` and a local aiosmtpd sink on 127.0.0.1 (parity/parity-send.sh, store-send.sh; the Maildir unique name normalized): 55 of 59 identical. Differences: the two lazy-storage cases above, the empty-account text not listing `smtp` (kept so the reference without SMTP still matches), and Himalaya's own control-character wording on addresses. Mailbox list 24 of 24 and envelope list 51 of 54 (unchanged) still identical.
+
+Lines, production: 1,598 to 2,021 (main 720, pim 423, imap 478, maildir 255, smtp 145); tests 1,646. Reference for the same pieces: 1,080 (it also routes the pimdir queue, Graph and JMAP, which the example leaves out).
+
+Left out: the REPL stdin check, MCP paths, the pimdir queue, Graph and JMAP and Gmail submission, `-b`, `--log-level`, the SCRAM server-error forget, STARTTLS and TLS SMTP paths untested.
+
+## 2026-12-15, test fix and the run's end
+
+The app tests of `message send` used a hand-written loopback SMTP server, a fake under GUIDELINES tests-002; replaced by a hand driver on `AppVocab` (network asks answered by hand, file system asks served by the real io-fs-std host) and rendering tests on built values with the binary's bytes; production unchanged, nine breaks each caught. The wiring of `run` for `message send` (save-copy resolution, the `\Seen` flag, the storage chosen, the SMTP net profile) is covered by parity/parity-send.sh only.
+
+State: examples/flat holds mailbox list, envelope list and message send on IMAP, Maildir and SMTP; 2,021 production lines (main 720, pim 423, imap 478, maildir 255, smtp 145), 1,763 test lines, 52 tests, clippy clean; parity 24/24, 51/54, 55/59 against the binary. Against the reference for the same behaviours (HEAD's libraries and Himalaya parts): libraries about 1,300 for 2,625 (50%), app 720 for about 1,250 (58%).
+
+Projection, extrapolated from three commands and three backends (HTTP backends not tried, pimdir out of scope): Himalaya at about 25,500 production lines (master 36,259, HEAD 29,847), the family libraries gaining about 7,000 instead of 14,049; Himalaya's src diff with master about as large as HEAD's on deletions (19,679 of 69,640 raw lines, 28%) with about 4,000 to 5,000 added instead of 6,234.
+
+Not done in this run: "the rest by repetition" (the other commands, JMAP, Gmail, Graph, mbox, pimdir, Sieve). It waits on the owner's rulings on the seven parity differences and on the lazy storage opening.
+
+## 2026-12-15, owner rulings on the run's differences
+
+- The reference is Himalaya v3 (recent) unless its behaviour is a bug: the example aligns on the encoded-word decoder (Himalaya's own since v3, src/unified/message/header.rs on master, moved into io-pim by the catalogue commit; mime-rs `decode_text` differs on malformed words), on opening the storage before the send and on the session error before an invalid page token.
+- The empty-account text and the address control-character wording: to come.
+- `PimMailboxRole::Other` is not needed: the code system covers it.
+- NOPERM and OVERQUOTA: not lost by design; io-imap's pim error maps every refused command's response code, the example's binding only reads the STATUS and SELECT codes so far. One helper used wherever a `NO` becomes a `PimError`.
+- Encoded words (owner, later the same day): no copy of Himalaya's decoder into the contract; improve mime-rs's `decode_text` instead (adjacent words of one charset joined as bytes, the Windows-1252 fallback for raw 8-bit, malformed words as Himalaya reads them), as a separate change after this one. The two `-m Edge` parity differences stay until then.
+- NOPERM and OVERQUOTA: to do in this change.
+
+## 2026-12-15, closing the three commands
+
+- NOPERM and OVERQUOTA: one helper `refusal_code` in the IMAP binding, used wherever a tagged `NO`/`BAD` becomes a `PimError` (LIST, SELECT, STATUS, FETCH, APPEND, UID SEARCH): TRYCREATE or NONEXISTENT `mailbox-not-found`, NOPERM `permission-denied`, OVERQUOTA `quota-exceeded` (`PimErrorCode` 11 and 12, Himalaya's names). io-imap's second OVERQUOTA branch (`Code::Other("OVERQUOTA")`) is dead: imap-codec reads it as `Code::OverQuota`.
+- Storage opened before the command, as `Catalogue::new` does (src/unified/catalogue.rs:333-382): capability refusals first, then the IMAP session, then the command, `message send --no-save` included. `Storage::open` calls the binding's `session` (made `pub`, 7 lines; a contract `open` trait through `dispatch!` would be about 15).
+- Parity: 24 of 24, 52 of 54 (the two `-m Edge`, deferred to mime-rs), 57 of 59 (the empty-account text and the control-character wording, to come). 56 tests. Production 2,043 lines, tests 1,815.
+- A local Stalwart v0.16 container (scratch, `stalwart/` scripts: IMAP, SMTP and plain-HTTP JMAP on high ports, 19 seeded messages) runs both binaries on success paths; Himalaya's JMAP `mailbox list` order changes from one run to the next on the same data.
+
+## 2026-12-15, IMAP success paths on Stalwart
+
+62 of 62 cases identical between the binary and the example on the local Stalwart (parity/stalwart/: start, seed, stop, parity-imap.sh, config-imap.toml, msgs/): mailbox list with counts, envelope list across pages, page tokens, every mailbox and role name (nested `Archive/2024` included), `-r`, `--has-attachment`, missing mailboxes, a wrong password, and message send with and without the copy (`save-copy`, `--save Archive`, `--save sent`, `--no-save`, an unknown copy mailbox exit 3), a refused recipient and a half-refused send (both refuse it whole). Each send runs on a fresh seed and the script reads the store back with the reference. No normalization needed. One alignment: a STATUS refused with NOPERM stays `mailbox-unreadable` as io-imap's `imap_pim_status_refusal`; other commands keep `permission-denied`. Not covered by a server: NOPERM and OVERQUOTA (hand-driven tests only), STARTTLS and TLS (all cleartext).
+
+## 2026-12-15, JMAP, the first HTTP backend
+
+examples/flat/jmap.rs binds io-jmap for the three commands: the session (`jmap_session_get`, kept, a 401 forgets the secret, a failure closes the connection), header, bearer and basic auth on `PimSecret` (no SASL), mailboxes sorted by (sortOrder, name) and resolved by id, then name, then role with Himalaya's texts, Email/query chained to Email/get (sentAt descending, calculateTotal), submission (the submission capability checked, the configured or first identity, drafts and sent by config or role, upload then `jmap_email_send`), message add (upload then Email/import with lowercase IANA keywords, `alreadyExists` filed by Email/set), errors coded from the chain (403 or `forbidden` `permission-denied`, 429 or `rateLimit` `rate-limited`, `invalidRecipients` `recipient-refused`, `overQuota`).
+
+The contract held with two changes: `pim_send(submitter, copy)` became `pim_file(copy)` called after `submit` (JMAP is both submitter and storage, two `&mut` on one value), and `PimErrorCode::RateLimited = 13`. App side: `Storage::Jmap`, one more `dispatch!` arm, `open` reads the JMAP session, the HTTP read buffer bound, a JMAP account sends without SMTP. 13 hand-driven tests, each seen failing when broken; 69 tests in all.
+
+Parity on the local Stalwart (plain-HTTP JMAP): 78 of 78 identical, mailbox listings compared sorted (the only normalization). Earlier scripts unchanged: 24, 52 (+2 `-m Edge`), 57 (+2 known texts), 62.
+
+Lines, production: 2,046 to 2,591 (jmap 461, main 820, pim 425); tests 2,311. Reference: io-jmap's pim layer 1,109 for the same behaviours (461 here, 42%); io-pim's share used by every backend 1,334 against pim.rs 425.
+
+Reference bugs, for the owner (reproduced for parity, not fixed):
+- Himalaya's JMAP `mailbox list` order follows the server's Mailbox/get order, which Stalwart changes at each restart (a seeded hash, stable within one process); io-jmap keeps the order and Himalaya does not sort. The example sorts by (sortOrder, name) per RFC 8621 §2.1, flat, ignoring the tree.
+- With `save-copy` on JMAP, Himalaya files two copies in Sent: the sent email moved there by the submission's onSuccessUpdateEmail, and the imported copy. Fix: when the submitting storage files the copy, add the copy mailbox to the sent email (Email/set or onSuccessUpdateEmail) instead of importing it again.
+
+## 2026-12-15, where the run stops
+
+Not started: moving the example into the real crates. Done as planned (the contract into io-pim, the bindings in place of the libraries' `pim` modules, the app layer in place of Himalaya's catalogue), it breaks every command and backend still on the catalogue (about twenty commands; mbox, pimdir, Gmail, Graph, Sieve). Two paths for the owner: (1) port the rest into the example first, by repetition, with a parity script per command family, then swap Himalaya and the libraries in one go; (2) put the new contract beside the old one and move commands one by one, both living together until the catalogue is empty.
+
+## 2026-12-16, migration path
+
+The owner chose to migrate straight into the libraries and Himalaya, on their coroutine-v2 branches (io-pim on master), without a backup branch. The nine catalogue commits were dropped by a reset onto each upstream: io-pim af852be, io-imap 2c8b12b, io-jmap 020e5bb, io-maildir 86caeb9, io-mbox f79ea1b, io-smtp f1f9856, io-gmail f99a417, io-msgraph 69b522b, himalaya 673b7e8a (reachable from the reflogs only). Every crate is patched by path until the end, then pinned on git. Commits land as the slices go; tests and parity run at the end. The slices are listed in tasks.md section 7: each moves one command family onto the contract across every backend and deletes its part of src/unified.
+
+## 2026-12-16, slice 0
+
+The example went into io-pim (d3e4ba1), io-imap (f75711d), io-maildir (904f955), io-smtp (0948c92) and io-jmap (0ff6422), each binding behind a `pim` feature, and into Himalaya's src/pim.rs for the three commands. The modules kept their size (bindings within 6% of the example, the growth being docs and names); the helpers the example borrowed from the dropped catalogue commits came along: io-imap mailboxes.rs and messages (229 lines), io-maildir resolve.rs (185), io-jmap email submission send.rs (250). Open until slices 0b and 0c: mbox, pimdir, Gmail and Graph refuse the three commands. Changes to review at the end: the REPL and MCP open a storage per command instead of reusing the session's client; the JSON schemas of the three outputs carry roles and IANA flags as strings, not enums; compose, reply and forward send through Himalaya's own SMTP client and file the copy with message add.
