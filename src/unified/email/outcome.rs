@@ -35,14 +35,6 @@ impl<T> Outcome<T> {
         self
     }
 
-    /// Puts first the `errors` of the items left out before this outcome.
-    #[cfg(any(feature = "gmail", feature = "jmap", feature = "msgraph"))]
-    pub fn after(mut self, mut errors: Vec<ItemError>) -> Self {
-        errors.append(&mut self.errors);
-        self.errors = errors;
-        self
-    }
-
     /// Maps the value, the errors kept.
     #[cfg(backend)]
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Outcome<U> {

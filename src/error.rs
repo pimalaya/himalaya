@@ -302,25 +302,12 @@ pub fn message_not_found(message: impl Into<String>) -> anyhow::Error {
 pub type ItemError = pimalaya_cli::error::ItemError<ErrorCode>;
 
 /// The item error of the message `id` the mailbox does not hold.
-#[cfg(any(backend, feature = "smtp"))]
-#[cfg_attr(not(backend), allow(dead_code))]
+#[cfg(any(feature = "mbox", feature = "pimdir"))]
 pub fn missing_message(id: &str) -> ItemError {
     ItemError {
         id: Some(id.to_owned()),
         code: Some(ErrorCode::MessageNotFound),
         error: String::from("Message not found in the mailbox"),
-        sources: Vec::new(),
-    }
-}
-
-/// The item error of the message `id` a listing read but holding no
-/// header field, so no envelope to list.
-#[cfg(any(feature = "maildir", feature = "mbox"))]
-pub fn headerless_message(id: &str) -> ItemError {
-    ItemError {
-        id: Some(id.to_owned()),
-        code: Some(ErrorCode::MessageUnreadable),
-        error: String::from("Cannot parse the message: it holds no header field"),
         sources: Vec::new(),
     }
 }

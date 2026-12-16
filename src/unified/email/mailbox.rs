@@ -37,60 +37,13 @@ pub struct Mailbox {
     pub unread: Option<u64>,
 }
 
-/// The mailboxes of a backend minting opaque ids, which names and roles
-/// resolve through.
-#[cfg(any(
-    feature = "imap",
-    feature = "jmap",
-    feature = "gmail",
-    feature = "pimdir"
-))]
+/// The mailboxes of a pimdir store, which roles resolve through.
+#[cfg(feature = "pimdir")]
 #[derive(Clone, Debug, Default)]
 pub struct MailboxIndex(pub Vec<Mailbox>);
 
-#[cfg(any(
-    feature = "imap",
-    feature = "jmap",
-    feature = "gmail",
-    feature = "pimdir"
-))]
+#[cfg(feature = "pimdir")]
 impl MailboxIndex {
-    /// Maps a mailbox id, name or role onto its id.
-    ///
-    /// An id first, then a name, then a role, several matches erroring. An
-    /// unknown value goes back as is, for the backend to refuse or take as
-    /// a native name.
-    #[cfg(any(feature = "imap", feature = "jmap", feature = "gmail"))]
-    pub fn resolve(&self, mailbox: &str) -> Result<String> {
-        if self.0.iter().any(|m| m.id == mailbox) {
-            return Ok(mailbox.to_string());
-        }
-
-        let mut named = self.0.iter().filter(|m| m.name == mailbox);
-
-        if let Some(first) = named.next() {
-            let others: Vec<&str> = named.map(|m| m.id.as_str()).collect();
-
-            if !others.is_empty() {
-                bail!(
-                    "Several mailboxes are named `{mailbox}` ({}, {}): pass the mailbox id",
-                    first.id,
-                    others.join(", ")
-                );
-            }
-
-            return Ok(first.id.clone());
-        }
-
-        if let Some(role) = MailboxRole::known(mailbox)
-            && let Some(id) = self.with_role(&role)?
-        {
-            return Ok(id);
-        }
-
-        Ok(mailbox.to_string())
-    }
-
     /// The id of the mailbox carrying `role`, `None` when none does.
     ///
     /// Errors when several do, picking one silently being how messages
@@ -238,7 +191,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "imap", feature = "jmap", feature = "gmail"))]
+    #[cfg(feature = "pimdir")]
     fn index() -> MailboxIndex {
         let mailbox = |id: &str, name: &str, role: Option<MailboxRole>| Mailbox {
             id: id.to_string(),
@@ -256,22 +209,15 @@ mod tests {
         ])
     }
 
-    #[cfg(any(feature = "imap", feature = "jmap", feature = "gmail"))]
-    #[test]
-    fn index_resolves_ids_then_names_then_roles() {
-        let index = index();
-        assert_eq!(index.resolve("m2").unwrap(), "m2");
-        assert_eq!(index.resolve("Inbox").unwrap(), "m1");
-        assert_eq!(index.resolve("sent").unwrap(), "m2");
-        assert_eq!(index.resolve("SENT").unwrap(), "m2");
-        assert_eq!(index.resolve("drafts").unwrap(), "drafts");
-        assert_eq!(index.resolve("unknown").unwrap(), "unknown");
-    }
-
-    #[cfg(any(feature = "imap", feature = "jmap", feature = "gmail"))]
+    #[cfg(feature = "pimdir")]
     #[test]
     fn index_rejects_a_role_several_mailboxes_carry() {
-        let err = index().resolve("trash").unwrap_err().to_string();
+        let index = index();
+        assert_eq!(index.with_role(&MailboxRole::Sent).unwrap().unwrap(), "m2");
+        let err = index
+            .with_role(&MailboxRole::Trash)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("m3, m4"), "got: {err}");
     }
 

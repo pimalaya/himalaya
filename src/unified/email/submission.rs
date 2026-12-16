@@ -4,8 +4,7 @@
 //! headers: `From:` becomes the sender, and `To:`, `Cc:` and `Bcc:` the
 //! recipients.
 //!
-//! Every path that sends a raw message derives it here, so the SMTP
-//! transport and the pimdir queue cannot disagree on who receives it.
+//! The pimdir queue derives the envelope of a message it sends here.
 
 use std::iter;
 

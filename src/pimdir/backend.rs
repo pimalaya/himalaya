@@ -1,7 +1,8 @@
 //! # pimdir backend
 //!
-//! The pimdir adapter of the unified client, reading the
-//! store's index and blobs.
+//! The pimdir store the unified commands run over, through
+//! [`crate::pimdir::pim`], and the raw `pimdir` commands read: its index
+//! and blobs.
 //!
 //! Envelopes are built from the stored mail summary with no body read,
 //! so an item whose body is not local still lists and reads as not
@@ -375,23 +376,12 @@ impl PimdirClient {
     }
 
     /// Lists envelopes from `mailbox`, built from the stored summaries (no
-    /// body reads), in the store's newest-first order then paginated.
+    /// body reads), in the store's newest-first order then paginated,
+    /// beside the collection's live item count, a query rather than a
+    /// walk, which also says whether a page follows.
     ///
     /// With a page size, the store is read by keyset pages up to the end of
     /// the page asked for, never past it: page N of size S reads N × S items.
-    pub fn list_envelopes(
-        &mut self,
-        mailbox: &str,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        with_attachment: bool,
-    ) -> Result<Vec<Envelope>> {
-        self.list_envelopes_counted(mailbox, page, page_size, with_attachment)
-            .map(|(page, _)| page.envelopes)
-    }
-
-    /// Lists envelopes beside the collection's live item count, a query
-    /// rather than a walk, which also says whether a page follows.
     pub fn list_envelopes_counted(
         &mut self,
         mailbox: &str,
@@ -412,8 +402,8 @@ impl PimdirClient {
         Ok((EnvelopePage { envelopes, more }, Some(total)))
     }
 
-    /// The envelopes of `collection`, as [`Self::list_envelopes`] lists
-    /// them.
+    /// The envelopes of `collection`, as [`Self::list_envelopes_counted`]
+    /// lists them.
     fn list_collection_envelopes(
         &mut self,
         collection: &str,
@@ -1969,6 +1959,30 @@ mod tests {
 
     use super::*;
     use crate::config::pimdir::PimdirConfig;
+
+    /// The envelopes of a listing page, its count left out.
+    trait ListEnvelopes {
+        fn list_envelopes(
+            &mut self,
+            mailbox: &str,
+            page: Option<u32>,
+            page_size: Option<u32>,
+            with_attachment: bool,
+        ) -> Result<Vec<Envelope>>;
+    }
+
+    impl ListEnvelopes for PimdirClient {
+        fn list_envelopes(
+            &mut self,
+            mailbox: &str,
+            page: Option<u32>,
+            page_size: Option<u32>,
+            with_attachment: bool,
+        ) -> Result<Vec<Envelope>> {
+            self.list_envelopes_counted(mailbox, page, page_size, with_attachment)
+                .map(|(page, _)| page.envelopes)
+        }
+    }
 
     /// The ids of search hits, in their order.
     fn ids(envelopes: &[PimEnvelope]) -> Vec<&str> {

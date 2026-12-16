@@ -3,9 +3,8 @@
 //! The cross-protocol email domain types, the shapes the unified
 //! subcommands render.
 //!
-//! They were inlined from the retired io-email crate, the CLI owning its
-//! unified types and a per-backend dispatching client instead. The adapters
-//! producing them live in each protocol module's backend submodule.
+//! The unified commands ([`crate::pim`]) and the backend submodules of
+//! the raw commands and the pimdir store build them.
 
 pub mod address;
 pub mod envelope;
@@ -13,6 +12,6 @@ pub mod flag;
 pub mod mailbox;
 pub mod outcome;
 pub mod search;
-#[cfg(any(feature = "smtp", feature = "pimdir"))]
+#[cfg(feature = "pimdir")]
 pub mod submission;
 pub mod vacation;

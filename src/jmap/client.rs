@@ -49,8 +49,6 @@ pub struct JmapClient {
     pub app: App<'static>,
     /// The connections, one per origin, the credential and the session.
     pub state: JmapClientState,
-    /// The `[jmap]` block the session was opened from.
-    pub config: JmapConfig,
 }
 
 impl JmapClient {
@@ -79,9 +77,9 @@ impl JmapClient {
         app.buffers = ReadBuffers::new(READ_BUFFER_SIZE, READ_BUFFER_LIMIT);
 
         let mut state = JmapClientState::new(http_auth);
-        state.http.alpn = config.alpn.clone();
+        state.http.alpn = config.alpn;
 
-        Self { app, state, config }
+        Self { app, state }
     }
 }
 

@@ -67,13 +67,7 @@ pub struct EnvelopePage {
 
 /// Whether a page follows page `page` of `page_size` items in a listing
 /// holding `count`, never for an unpaged listing.
-#[cfg(any(
-    feature = "imap",
-    feature = "jmap",
-    feature = "maildir",
-    feature = "mbox",
-    feature = "pimdir"
-))]
+#[cfg(feature = "pimdir")]
 pub fn page_follows(count: u64, page: Option<u32>, page_size: Option<u32>) -> bool {
     let Some(size) = page_size.filter(|size| *size > 0) else {
         return false;

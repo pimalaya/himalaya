@@ -29,10 +29,3 @@ pub fn from_mime(list: &mime::value::address::MimeAddressList) -> Vec<Address> {
         })
         .collect()
 }
-
-/// The mailboxes of an address header's value, read by mime-rs as
-/// [`from_mime`] reads a parsed one.
-#[cfg(feature = "gmail")]
-pub fn parse(value: &[u8]) -> Vec<Address> {
-    from_mime(&mime::tree::field::address::parse_addresses(value))
-}

@@ -43,22 +43,6 @@ impl fmt::Display for FlagArg {
     }
 }
 
-#[cfg(feature = "maildir")]
-impl From<&FlagArg> for io_maildir::flag::MaildirFlag {
-    fn from(flag: &FlagArg) -> Self {
-        use io_maildir::flag::MaildirFlag;
-
-        match flag {
-            FlagArg::Seen => MaildirFlag::Seen,
-            FlagArg::Answered => MaildirFlag::Replied,
-            FlagArg::Flagged => MaildirFlag::Flagged,
-            FlagArg::Draft => MaildirFlag::Draft,
-            FlagArg::Important => MaildirFlag::Keyword("$Important".into()),
-            FlagArg::Junk => MaildirFlag::Keyword("$Junk".into()),
-        }
-    }
-}
-
 impl From<&FlagArg> for crate::unified::email::flag::Flag {
     fn from(flag: &FlagArg) -> Self {
         use crate::unified::email::flag::{Flag, IanaFlag};

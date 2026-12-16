@@ -36,17 +36,6 @@ pub enum SearchEmailsOrder {
 }
 
 impl SearchEmailsOrder {
-    /// The order's name in pimdir SEARCH §8.2.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NewestFirst => "newest-first",
-            Self::OldestFirst => "oldest-first",
-            Self::Title => "title",
-            Self::Sender => "sender",
-            Self::Relevance => "relevance",
-        }
-    }
-
     /// The option of `envelope.search` asking the order.
     pub fn option(self) -> SearchOption {
         match self {

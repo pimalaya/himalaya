@@ -73,14 +73,8 @@ pub fn registry() -> JsonSchemaRegistry {
         insert!("himalaya-mailbox-create", crate::pim::MailboxCreateOutput);
         insert!("himalaya-mailbox-rename", crate::pim::MailboxRenameOutput);
         insert!("himalaya-mailbox-delete", crate::pim::MailboxDeleteOutput);
-        insert!(
-            "himalaya-envelope-list",
-            crate::unified::envelope::list::EnvelopeListOutput
-        );
-        insert!(
-            "himalaya-envelope-search",
-            crate::unified::envelope::list::EnvelopeListOutput
-        );
+        insert!("himalaya-envelope-list", crate::pim::EnvelopeListOutput);
+        insert!("himalaya-envelope-search", crate::pim::EnvelopeListOutput);
         for (op, done) in [("add", "added"), ("set", "set"), ("remove", "removed")] {
             let key = format!("himalaya-flag-{op}");
             insert!(&key, crate::pim::FlagOutput);

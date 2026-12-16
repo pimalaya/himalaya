@@ -9,10 +9,11 @@
 //!
 //! ## Place in the stack
 //!
-//! The top of the Pimalaya stack: no protocol or storage logic of its own,
-//! a thin shell over the io-* libraries, every one but io-pimdir run on
-//! one catalogue ([`app`]). The library exists for himalaya-tui alone,
-//! pinned by git revision: no semver promise beyond the CLI and `--json`.
+//! The top of the Pimalaya stack: no protocol logic of its own, a thin
+//! shell over the io-* libraries, every one but io-pimdir run on one
+//! catalogue ([`app`]); the pimdir store glue is the one backend it holds.
+//! The library exists for himalaya-tui alone, pinned by git revision: no
+//! semver promise beyond the CLI and `--json`.
 //!
 //! ## Backends and plumbing
 //!
@@ -30,10 +31,11 @@
 //!
 //! ## Catalogue
 //!
-//! [`app`] declares Himalaya's `App` with io-free's `app!`. A client owns
-//! one, which owns the [`net`] settings of the backends it connects; its
-//! secrets are resolved before ([`secret`]). Commands call the libraries'
-//! extension traits on it.
+//! [`app`] declares Himalaya's `App` with io-free's `app!`, which owns the
+//! [`net`] settings of the backends it connects; their secrets are
+//! resolved before ([`secret`]). The unified commands run the io-pim
+//! bindings on it, the protocol-specific ones the libraries' extension
+//! traits.
 //!
 //! ## Command families
 //!
@@ -47,19 +49,24 @@
 //! what the unified API cannot model. The meta commands cover accounts,
 //! sessions (repl, mcp), completions, man pages and JSON Schemas.
 //!
-//! ## Unified commands and backend selection
+//! ## Unified commands
 //!
-//! The unified commands run in [`pim`] over io-pim's contract: the first
-//! configured storage backend `--backend` allows, local before network,
-//! plus SMTP for those that cannot send. Its resolver picks them and
-//! refuses a verb the backend does not serve before connecting.
+//! [`unified`] holds the unified commands' clap definitions, their outputs
+//! and their rendering; [`pim`] runs them over io-pim's contract.
 //!
-//! The [`unified::capability`] tables also write each unified command's
+//! Its resolver ([`unified::capability`]) picks the first configured
+//! storage backend `--backend` allows, local before network, plus SMTP
+//! for those that cannot send, and refuses a verb the backend does not
+//! serve before connecting. Its tables also write each unified command's
 //! `--help` footer and filter the MCP tool list, so all three agree.
 //!
-//! Each command opens the account's storage as the binding of its
-//! backend, pimdir's in Himalaya, and converts the contract's answers
-//! into Himalaya's output.
+//! The account's storage opens as a `Storage`, one binding per backend:
+//! each library's own, behind its `pim` cargo feature (io-imap, io-jmap,
+//! io-gmail, io-msgraph, io-maildir, io-mbox, io-smtp for sending), and
+//! pimdir's in Himalaya ([`pimdir::pim`]). The `dispatch!` macro hands
+//! each capability to the binding and reports the contract's errors as
+//! Himalaya's, pimdir's passed through; [`pim`] converts the answers into
+//! Himalaya's output.
 //!
 //! ## Protocol-specific commands
 //!
@@ -75,10 +82,11 @@
 //!
 //! ## Sessions
 //!
-//! Every command runs over a [`session`] `Session`, which builds a client on
-//! first use, keeps it, and drops it once a command failed on it or lost its
-//! connection. The [`repl`] and the [`mcp`] server keep one session across
-//! their calls, so each client connects once.
+//! Every command runs over a [`session`] `Session`, which opens the
+//! account for the unified commands and builds each protocol client on
+//! first use, keeps them, and drops one once a command failed on it or
+//! lost its connection. The [`repl`] and the [`mcp`] server keep one
+//! session across their calls, so each connects once.
 //!
 //! Both run on pimalaya-cli's shared core, which claims stdin, so a command
 //! reading its input there is refused under `stdin-taken`.
