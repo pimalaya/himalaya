@@ -3,49 +3,31 @@
 //! The Graph adapter of the unified client, glue over the
 //! io-msgraph client [`MsgraphClient`] wraps.
 //!
-//! Graph is folder-based, and a unified flag maps onto a scalar field of
-//! the message, `isRead` or the follow-up flag, or onto its categories.
-//! There is no `add_message`: a MIME message Graph creates stays a draft.
+//! Graph is folder-based, and a unified flag reads from a scalar field of
+//! the message, `isRead` or the follow-up flag, or from its categories.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    thread,
-    time::Duration,
-};
+use std::collections::BTreeSet;
 
-use anyhow::{Context, Error, Result};
+use anyhow::Result;
 use chrono::{DateTime, FixedOffset};
 use io_msgraph::v1::{
     client::MsgraphRun,
-    field::MsgraphField,
-    rest::{
-        batch::{MsgraphBatchRequest, MsgraphBatchResponse},
-        users::{
-            mail_folders::{MsgraphMailFolder, list::MsgraphMailFolderListParams},
-            messages::{
-                MsgraphFlagStatus, MsgraphFollowupFlag, MsgraphImportance, MsgraphMessage,
-                MsgraphRecipient,
-                list::{MsgraphMessageListParams, MsgraphMessageListResponse},
-            },
+    rest::users::{
+        mail_folders::{MsgraphMailFolder, list::MsgraphMailFolderListParams},
+        messages::{
+            MsgraphFlagStatus, MsgraphImportance, MsgraphMessage, MsgraphRecipient,
+            list::{MsgraphMessageListParams, MsgraphMessageListResponse},
         },
     },
-    send::{MsgraphSendError, path_segment, user_path},
 };
-use pimalaya_cli::sanitize;
-use serde_json::Value;
 
 use crate::{
-    error::{ErrorCode, ItemError, message_not_found, missing_message, unknown_message},
-    msgraph::{
-        client::{MsgraphClient, names_no_message, refusal_of},
-        search,
-    },
+    msgraph::{client::MsgraphClient, search},
     unified::email::{
         address::Address,
         envelope::{Envelope, EnvelopePage, normalize_message_id},
-        flag::{Flag, FlagOp, IanaFlag},
+        flag::{Flag, IanaFlag},
         mailbox::MailboxRole,
-        outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
 };
@@ -71,16 +53,6 @@ const MESSAGES_MAX_TOP: u32 = 1000;
 
 /// The levels of a nested folder's name are joined with it, as on Gmail.
 const FOLDER_DELIMITER: char = '/';
-
-/// The sub-requests one `$batch` holds: Graph runs them in parallel and
-/// throttles past four concurrent requests per mailbox.
-const BATCH_CONCURRENCY: usize = 4;
-
-/// How many times a throttled sub-request is sent again.
-const BATCH_RETRIES: usize = 3;
-
-/// The longest `Retry-After` honoured between two tries, in seconds.
-const BATCH_MAX_WAIT: u64 = 10;
 
 impl MsgraphClient {
     /// Appends the folders under `parent` (the top when `None`) to
@@ -135,106 +107,6 @@ impl MsgraphClient {
             };
             page = self.page_get(&next, None)?.response;
         }
-    }
-
-    /// Sends `requests` [`BATCH_CONCURRENCY`] at a time, retrying a 429, or
-    /// a 5xx to a safe method, after the delay Graph asks for.
-    ///
-    /// One response per request, one still failing after [`BATCH_RETRIES`]
-    /// tries keeping its last error status.
-    fn batch_all(
-        &mut self,
-        mut requests: Vec<MsgraphBatchRequest>,
-    ) -> Result<Vec<MsgraphBatchResponse>> {
-        let mut done = Vec::with_capacity(requests.len());
-
-        for attempt in 0..=BATCH_RETRIES {
-            let (mut answered, retry, wait) =
-                batch_round(&requests, attempt < BATCH_RETRIES, |chunk| {
-                    let batch = self.app.msgraph_batch(&mut self.session, chunk)?;
-                    Ok(batch.response.responses)
-                })?;
-            done.append(&mut answered);
-
-            if retry.is_empty() {
-                break;
-            }
-
-            thread::sleep(wait);
-            requests = retry;
-        }
-
-        Ok(done)
-    }
-
-    /// Keeps the ids of `ids` naming a message of the folder `mailbox`,
-    /// each once, in the given order, beside the error of each other one.
-    ///
-    /// Graph message ids are account-wide and its message endpoints take
-    /// no folder, so without this a command would act on a message of
-    /// another folder.
-    fn ids_in_folder<'a>(
-        &mut self,
-        mailbox: &str,
-        ids: &[&'a str],
-    ) -> Result<Outcome<Vec<&'a str>>> {
-        let user = user_path(&self.session.user_id)?;
-        let mut unique: Vec<&str> = Vec::with_capacity(ids.len());
-        let mut requests = Vec::with_capacity(ids.len());
-        let mut errors = Vec::new();
-
-        for id in ids {
-            if unique.contains(id) {
-                continue;
-            }
-
-            let Ok(segment) = path_segment(id) else {
-                errors.push(missing_message(id));
-                continue;
-            };
-
-            requests.push(MsgraphBatchRequest {
-                id: unique.len().to_string(),
-                method: "GET".into(),
-                url: format!("/{user}/messages/{segment}?$select=id,parentFolderId"),
-                ..Default::default()
-            });
-            unique.push(id);
-        }
-
-        if requests.is_empty() {
-            return Ok(Outcome {
-                value: Vec::new(),
-                errors,
-            });
-        }
-
-        let responses = self.batch_all(requests)?;
-        Ok(ids_found(&unique, responses, mailbox).after(errors))
-    }
-
-    /// Sends one `$batch` request per id, returning how many succeeded
-    /// beside each other one's error.
-    fn write_each(
-        &mut self,
-        ids: &[&str],
-        request: impl Fn(String) -> MsgraphBatchRequest,
-    ) -> Result<Outcome<usize>> {
-        let user = user_path(&self.session.user_id)?;
-        let mut requests = Vec::with_capacity(ids.len());
-
-        for (index, id) in ids.iter().enumerate() {
-            let mut sub = request(format!("/{user}/messages/{}", path_segment(id)?));
-            sub.id = index.to_string();
-            requests.push(sub);
-        }
-
-        if requests.is_empty() {
-            return Ok(Outcome::from(0));
-        }
-
-        let responses = self.batch_all(requests)?;
-        Ok(written(ids, responses))
     }
 
     /// Lists envelopes from the `mailbox` folder, page 1 the most recent,
@@ -354,80 +226,6 @@ impl MsgraphClient {
     fn messages_next_page(&mut self, link: &str) -> Result<MsgraphMessageListResponse> {
         Ok(self.page_get(link, None)?.response)
     }
-
-    /// Applies `flags` to the ids the folder `mailbox` holds, one PATCH
-    /// each, returning how many it patched beside each other id's error.
-    ///
-    /// An empty patch (`$Forwarded` has no Graph field) sends nothing, an
-    /// empty PATCH being a wasted request that could still fail.
-    pub fn store_flags(
-        &mut self,
-        mailbox: &str,
-        ids: &[&str],
-        flags: &[Flag],
-        op: FlagOp,
-    ) -> Result<Outcome<usize>> {
-        let found = self.ids_in_folder(mailbox, ids)?;
-        let patch = flag_patch(flags, op);
-
-        if patch == MsgraphMessage::default() {
-            return Ok(found.map(|ids| ids.len()));
-        }
-
-        let body = serde_json::to_value(&patch).context("Cannot serialize the message patch")?;
-        let patched = self.write_each(&found.value, |url| json_request("PATCH", url, &body))?;
-
-        Ok(patched.after(found.errors))
-    }
-
-    /// Fetches one message's raw RFC 5322 bytes via `$value`, once a plain
-    /// get found it in the folder `mailbox` and read its flags.
-    ///
-    /// The id names the message account-wide, so a message of another
-    /// folder is not found; `$value` carries no `parentFolderId` to check.
-    pub fn get_message(
-        &mut self,
-        mailbox: &str,
-        id: &str,
-        seen: bool,
-    ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        let select = "id,parentFolderId,isRead,isDraft,importance,flag,categories";
-        let message = self
-            .app
-            .msgraph_message_get(&mut self.session, id, Some(select), None)
-            .map_err(|err| read_error(id, err))?
-            .response;
-        let folder = message.parent_folder_id.as_deref();
-        if !in_folder(folder, mailbox) && !in_folder(folder, &self.resolve_mailbox_id(mailbox)?) {
-            return Err(not_in_folder(id, mailbox));
-        }
-
-        let raw = self
-            .app
-            .msgraph_message_get_raw(&mut self.session, id)
-            .map_err(|err| read_error(id, err))?
-            .response;
-        let mut flags = flags_from_message(&message);
-
-        if seen {
-            let seen = Flag::from_iana(IanaFlag::Seen);
-            flags.insert(seen.clone());
-            self.app.msgraph_message_update(
-                &mut self.session,
-                id,
-                &flag_patch(&[seen], FlagOp::Add),
-            )?;
-        }
-
-        Ok((raw, flags))
-    }
-
-    /// Sends a raw RFC 5322 message via `POST /sendMail` (MIME form);
-    /// Graph saves it to Sent Items.
-    pub fn send_message(&mut self, raw: &[u8]) -> Result<()> {
-        self.app.msgraph_mail_send_mime(&mut self.session, raw)?;
-        Ok(())
-    }
 }
 
 /// The well-known folder name carrying `role`, `None` for a role no
@@ -439,19 +237,6 @@ pub(super) fn well_known_name(role: &MailboxRole) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// The failure of a request reading the message `id`: `message-not-found`
-/// when Graph knows no such message, Graph's answer kept in `sources`.
-fn read_error(id: &str, err: MsgraphSendError) -> anyhow::Error {
-    let unknown = err
-        .api()
-        .is_some_and(|api| names_no_message(api.status, &api.code));
-
-    match unknown {
-        true => unknown_message(id, err),
-        false => err.into(),
-    }
-}
-
 /// Whether the folder at path `name` is the one sought at `path` (any
 /// without one), and whether its `children` lead to `path` and are walked.
 fn walk_step(path: Option<&str>, name: &str, children: u64) -> (bool, bool) {
@@ -460,17 +245,6 @@ fn walk_step(path: Option<&str>, name: &str, children: u64) -> (bool, bool) {
     let nested = children > 0 && path.is_none_or(|path| path.starts_with(&prefix));
 
     (named, nested)
-}
-
-/// Whether a message of the folder `parent_folder_id` is in `folder`.
-fn in_folder(parent_folder_id: Option<&str>, folder: &str) -> bool {
-    parent_folder_id == Some(folder)
-}
-
-/// The `message-not-found` of the message `id` read in the folder
-/// `mailbox` that does not hold it.
-fn not_in_folder(id: &str, mailbox: &str) -> Error {
-    message_not_found(format!("Message `{id}` not found in `{mailbox}`"))
 }
 
 /// The `$top` and `$skip` of page `page` (from 1) of `page_size` messages,
@@ -536,187 +310,6 @@ fn messages_past(
     }
 }
 
-/// One round of `$batch` calls over `requests`, [`BATCH_CONCURRENCY`] at a
-/// time through `send`: the responses kept, the requests to resend, the wait.
-///
-/// A part is resent only when `retry`, as [`is_retryable`] says, after the
-/// longest delay Graph asks (one second by default), at most
-/// [`BATCH_MAX_WAIT`].
-fn batch_round(
-    requests: &[MsgraphBatchRequest],
-    retry: bool,
-    mut send: impl FnMut(&[MsgraphBatchRequest]) -> Result<Vec<MsgraphBatchResponse>>,
-) -> Result<(
-    Vec<MsgraphBatchResponse>,
-    Vec<MsgraphBatchRequest>,
-    Duration,
-)> {
-    let mut done = Vec::with_capacity(requests.len());
-    let mut again = Vec::new();
-    let mut wait = 0;
-
-    for chunk in requests.chunks(BATCH_CONCURRENCY) {
-        for response in send(chunk)? {
-            let Some(request) = chunk.iter().find(|r| r.id == response.id) else {
-                continue;
-            };
-
-            if retry && is_retryable(&request.method, response.status) {
-                wait = wait.max(response.retry_after().unwrap_or(1));
-                again.push(request.clone());
-            } else {
-                done.push(response);
-            }
-        }
-    }
-
-    Ok((done, again, Duration::from_secs(wait.min(BATCH_MAX_WAIT))))
-}
-
-/// Keeps the ids whose response names a message of the folder `mailbox`,
-/// beside each other id's error, another folder's being not found.
-fn ids_found<'a>(
-    ids: &[&'a str],
-    responses: Vec<MsgraphBatchResponse>,
-    mailbox: &str,
-) -> Outcome<Vec<&'a str>> {
-    let mut outcome = Outcome::from(Vec::with_capacity(ids.len()));
-
-    for (id, response) in ids.iter().zip(answered(ids, responses)) {
-        let Some(response) = response else {
-            outcome.errors.push(unanswered(id));
-            continue;
-        };
-
-        if !(200..300).contains(&response.status) {
-            outcome.errors.push(part_error(id, response));
-            continue;
-        }
-
-        match response.parse::<MsgraphMessage>() {
-            Ok(message) if message.parent_folder_id.as_deref() == Some(mailbox) => {
-                outcome.value.push(*id);
-            }
-            Ok(_) => outcome.errors.push(missing_message(id)),
-            Err(err) => outcome.errors.push(ItemError {
-                id: Some(id.to_string()),
-                code: Some(ErrorCode::MessageUnreadable),
-                error: String::from("Cannot parse the Graph message"),
-                sources: vec![err.to_string()],
-            }),
-        }
-    }
-
-    outcome
-}
-
-/// Counts the ids of `ids` whose `$batch` response, answered under the
-/// id's index, is a success, beside the error of each other id.
-fn written(ids: &[&str], responses: Vec<MsgraphBatchResponse>) -> Outcome<usize> {
-    let mut outcome = Outcome::from(0);
-
-    for (id, response) in ids.iter().zip(answered(ids, responses)) {
-        match response {
-            None => outcome.errors.push(unanswered(id)),
-            Some(response) if (200..300).contains(&response.status) => outcome.value += 1,
-            Some(response) => outcome.errors.push(part_error(id, response)),
-        }
-    }
-
-    outcome
-}
-
-/// The `$batch` responses in the order of `ids`, each answered under its
-/// id's index, `None` for one the answer left out.
-fn answered(
-    ids: &[&str],
-    responses: Vec<MsgraphBatchResponse>,
-) -> Vec<Option<MsgraphBatchResponse>> {
-    let mut answered: Vec<_> = ids.iter().map(|_| None).collect();
-
-    for response in responses {
-        if let Some(slot) = response
-            .id
-            .parse::<usize>()
-            .ok()
-            .and_then(|i| answered.get_mut(i))
-        {
-            *slot = Some(response);
-        }
-    }
-
-    answered
-}
-
-/// The item error of the message `id` a `$batch` answer left out.
-fn unanswered(id: &str) -> ItemError {
-    ItemError {
-        id: Some(id.to_owned()),
-        code: None,
-        error: String::from("Graph batch answer holds no response for this message"),
-        sources: Vec::new(),
-    }
-}
-
-/// The item error of the message `id` a `$batch` part failed on, coded by
-/// its status and Graph's `error.code`, both kept in `sources`.
-///
-/// A 404, or a 400 Graph codes `ErrorInvalidIdMalformed`, is a message not
-/// found; any other 400 is a request Graph refused, no missing message.
-/// `ErrorQuotaExceeded` or a 507 is a quota refusal, whatever the status.
-fn part_error(id: &str, response: MsgraphBatchResponse) -> ItemError {
-    let status = response.status;
-    let (code, message) = match response.parse::<Value>() {
-        Err(MsgraphSendError::Api(err)) => (err.code, err.message),
-        _ => (String::new(), String::new()),
-    };
-
-    let item_code = match names_no_message(status, &code) {
-        true => Some(ErrorCode::MessageNotFound),
-        false => refusal_of(status, &code),
-    };
-
-    let mut sources = vec![format!("HTTP {status}")];
-    if !code.is_empty() {
-        sources.push(sanitize::text(&code).into_owned());
-    }
-
-    let error = match message.is_empty() {
-        true => format!("Graph refused the message with status {status}"),
-        false => format!("Graph refused the message: {}", sanitize::text(&message)),
-    };
-
-    ItemError {
-        id: Some(id.to_owned()),
-        code: item_code,
-        error,
-        sources,
-    }
-}
-
-/// A `$batch` request with a JSON body.
-fn json_request(method: &str, url: String, body: &Value) -> MsgraphBatchRequest {
-    MsgraphBatchRequest {
-        method: method.into(),
-        url,
-        headers: BTreeMap::from([("Content-Type".into(), "application/json".into())]),
-        body: Some(body.clone()),
-        ..Default::default()
-    }
-}
-
-/// Whether a `$batch` part answered `status` to `method` is worth sending
-/// again.
-///
-/// A throttled one is, whatever the method; one answered a transient server
-/// failure only for a safe method, since a write answered 5xx may have landed.
-fn is_retryable(method: &str, status: u16) -> bool {
-    let transient = matches!(status, 500 | 502 | 503 | 504);
-    let safe = matches!(method, "GET" | "HEAD" | "OPTIONS" | "TRACE");
-
-    status == 429 || (transient && safe)
-}
-
 /// Folds a Graph message into the unified [`Envelope`] shape. `size` is
 /// `None`, Graph's message resource carrying no raw size.
 ///
@@ -761,54 +354,6 @@ pub(crate) fn envelope_from(message: MsgraphMessage) -> Envelope {
     }
 }
 
-/// Builds the PATCH body applying `flags` under `op`: `Set` drives every
-/// flag field and replaces `categories`, `Add`/`Remove` touch those named.
-fn flag_patch(flags: &[Flag], op: FlagOp) -> MsgraphMessage {
-    let mut patch = MsgraphMessage::default();
-
-    match op {
-        FlagOp::Set => {
-            patch.is_read = Some(flags.iter().any(Flag::is_seen));
-            patch.flag = Some(followup(flags.iter().any(Flag::is_flagged)));
-            patch.importance = Some(importance(flags.iter().any(Flag::is_important)));
-            let categories = flags
-                .iter()
-                .filter(|flag| flag.iana().is_none())
-                .map(|flag| flag.raw().to_string())
-                .collect();
-            patch.categories = MsgraphField::Set(categories);
-        }
-        FlagOp::Add => {
-            for flag in flags {
-                if flag.is_seen() {
-                    patch.is_read = Some(true);
-                }
-                if flag.is_flagged() {
-                    patch.flag = Some(followup(true));
-                }
-                if flag.is_important() {
-                    patch.importance = Some(MsgraphImportance::High);
-                }
-            }
-        }
-        FlagOp::Remove => {
-            for flag in flags {
-                if flag.is_seen() {
-                    patch.is_read = Some(false);
-                }
-                if flag.is_flagged() {
-                    patch.flag = Some(followup(false));
-                }
-                if flag.is_important() {
-                    patch.importance = Some(MsgraphImportance::Normal);
-                }
-            }
-        }
-    }
-
-    patch
-}
-
 /// Derives the unified flag set from a Graph message's scalar fields and
 /// categories.
 fn flags_from_message(message: &MsgraphMessage) -> BTreeSet<Flag> {
@@ -844,27 +389,6 @@ fn address_from(recipient: MsgraphRecipient) -> Address {
     }
 }
 
-/// Maps the unified `\Flagged` onto a Graph follow-up flag.
-fn followup(flagged: bool) -> MsgraphFollowupFlag {
-    let flag_status = if flagged {
-        MsgraphFlagStatus::Flagged
-    } else {
-        MsgraphFlagStatus::NotFlagged
-    };
-    MsgraphFollowupFlag {
-        flag_status: Some(flag_status),
-    }
-}
-
-/// Maps the unified `$Important` onto a Graph importance.
-fn importance(important: bool) -> MsgraphImportance {
-    if important {
-        MsgraphImportance::High
-    } else {
-        MsgraphImportance::Normal
-    }
-}
-
 /// Parses the RFC 3339 timestamp Graph reports a date with.
 fn parse_rfc3339(raw: &str) -> Option<DateTime<FixedOffset>> {
     let trimmed = raw.trim();
@@ -876,33 +400,12 @@ fn parse_rfc3339(raw: &str) -> Option<DateTime<FixedOffset>> {
 
 #[cfg(test)]
 mod tests {
-    use io_msgraph::v1::rest::batch::{MsgraphBatchResponse, MsgraphBatchResponses};
     use serde_json::json;
 
     use crate::{
-        error::{ErrorCode, ItemError},
-        msgraph::backend::{envelope_from, flag_patch, ids_found, well_known_name, written},
-        unified::email::{
-            flag::{Flag, FlagOp, IanaFlag},
-            mailbox::MailboxRole,
-        },
+        msgraph::backend::{envelope_from, well_known_name},
+        unified::email::mailbox::MailboxRole,
     };
-
-    fn response(id: &str, status: u16, body: serde_json::Value) -> MsgraphBatchResponse {
-        MsgraphBatchResponse {
-            id: id.to_string(),
-            status,
-            body: Some(body),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_flag_set_clears_the_categories_it_does_not_name() {
-        let seen = Flag::from_iana(IanaFlag::Seen);
-        let patch = serde_json::to_value(flag_patch(&[seen], FlagOp::Set)).unwrap();
-        assert_eq!(patch["categories"], json!([]));
-    }
 
     /// Graph gives no size of the raw message, so an envelope prints it
     /// `null`, where it printed `0`, an empty message's size.
@@ -918,178 +421,6 @@ mod tests {
         assert_eq!(well_known_name(&MailboxRole::Trash), Some("deleteditems"));
         assert_eq!(well_known_name(&MailboxRole::Sent), Some("sentitems"));
         assert_eq!(well_known_name(&MailboxRole::All), None);
-    }
-
-    fn codes(errors: &[ItemError]) -> Vec<(Option<&str>, Option<ErrorCode>)> {
-        errors
-            .iter()
-            .map(|error| (error.id.as_deref(), error.code))
-            .collect()
-    }
-
-    /// Another folder's message, a 404 or a 400 `ErrorInvalidIdMalformed` is
-    /// not found; another 400 is refused, a missing part coded `null`.
-    #[test]
-    fn a_lookup_keeps_the_messages_of_the_folder() {
-        let ids = ["in", "elsewhere", "gone", "malformed", "refused", "lost"];
-        let responses = vec![
-            response("0", 200, json!({"id": "in", "parentFolderId": "trash"})),
-            response(
-                "1",
-                200,
-                json!({"id": "elsewhere", "parentFolderId": "inbox"}),
-            ),
-            response("2", 404, json!({"error": {"code": "ErrorItemNotFound"}})),
-            response(
-                "3",
-                400,
-                json!({"error": {"code": "ErrorInvalidIdMalformed"}}),
-            ),
-            response("4", 400, json!({"error": {"code": "BadRequest"}})),
-        ];
-
-        let outcome = ids_found(&ids, responses, "trash");
-
-        assert_eq!(outcome.value, ["in"]);
-        assert_eq!(
-            codes(&outcome.errors),
-            [
-                (Some("elsewhere"), Some(ErrorCode::MessageNotFound)),
-                (Some("gone"), Some(ErrorCode::MessageNotFound)),
-                (Some("malformed"), Some(ErrorCode::MessageNotFound)),
-                (Some("refused"), None),
-                (Some("lost"), None),
-            ]
-        );
-        assert_eq!(outcome.errors[3].sources, ["HTTP 400", "BadRequest"]);
-    }
-
-    /// Each part of a write is counted or coded on its own, the write
-    /// carrying on past a refused one.
-    #[test]
-    fn a_write_counts_each_part_on_its_own() {
-        let ids = ["a", "b", "c", "d", "e"];
-        let responses = vec![
-            response("0", 200, json!({"id": "a"})),
-            response("1", 403, json!({"error": {"code": "ErrorAccessDenied"}})),
-            response("2", 429, json!({"error": {"code": "ApplicationThrottled"}})),
-            response("3", 507, json!({"error": {"code": "ErrorQuotaExceeded"}})),
-        ];
-
-        let outcome = written(&ids, responses);
-
-        assert_eq!(outcome.value, 1);
-        assert_eq!(
-            codes(&outcome.errors),
-            [
-                (Some("b"), Some(ErrorCode::PermissionDenied)),
-                (Some("c"), Some(ErrorCode::RateLimited)),
-                (Some("d"), Some(ErrorCode::QuotaExceeded)),
-                (Some("e"), None),
-            ]
-        );
-    }
-
-    /// A quota refusal is read before the status: `ErrorQuotaExceeded` sent
-    /// as 403, and a 507 with any other code.
-    #[test]
-    fn a_quota_refusal_is_coded_whatever_its_status() {
-        let ids = ["a", "b", "c"];
-        let answer = json!({"responses": [
-            {
-                "id": "0",
-                "status": 403,
-                "headers": {"Content-Type": "application/json"},
-                "body": {"error": {"code": "ErrorQuotaExceeded", "message": "Full"}},
-            },
-            {
-                "id": "1",
-                "status": 507,
-                "body": {"error": {"code": "ErrorStorageFull", "message": "Full"}},
-            },
-            {
-                "id": "2",
-                "status": 403,
-                "body": {"error": {"code": "ErrorAccessDenied", "message": "No"}},
-            },
-        ]});
-        let answer: MsgraphBatchResponses = serde_json::from_value(answer).unwrap();
-
-        let outcome = written(&ids, answer.responses);
-
-        assert_eq!(
-            codes(&outcome.errors),
-            [
-                (Some("a"), Some(ErrorCode::QuotaExceeded)),
-                (Some("b"), Some(ErrorCode::QuotaExceeded)),
-                (Some("c"), Some(ErrorCode::PermissionDenied)),
-            ]
-        );
-    }
-}
-
-#[cfg(test)]
-mod batch_tests {
-    use io_msgraph::v1::rest::batch::{MsgraphBatchRequest, MsgraphBatchResponse};
-    use serde_json::{Value, json};
-
-    use crate::msgraph::backend::batch_round;
-
-    /// The answer `id` of a batch, `status` and `body`.
-    fn response(id: &str, status: u16, body: Value) -> MsgraphBatchResponse {
-        MsgraphBatchResponse {
-            id: id.into(),
-            status,
-            body: Some(body),
-            ..Default::default()
-        }
-    }
-
-    /// A 5xx batch part is resent only for a safe method (a write may have
-    /// landed), a throttled one after its delay, none in the last round.
-    #[test]
-    fn a_batch_resends_a_5xx_only_to_a_safe_method() {
-        let request = |id: &str, method: &str| MsgraphBatchRequest {
-            id: id.into(),
-            method: method.into(),
-            url: format!("/me/messages/{id}"),
-            ..Default::default()
-        };
-        let part = |id: &str, status: u16, wait: &str| {
-            let mut part = response(id, status, json!({"error": {"code": "Transient"}}));
-            part.headers.insert("Retry-After".into(), wait.into());
-            part
-        };
-        let requests = [
-            request("get", "GET"),
-            request("copy", "POST"),
-            request("delete", "DELETE"),
-            request("patch", "PATCH"),
-        ];
-        let mut sent = Vec::new();
-
-        let (done, again, wait) = batch_round(&requests, true, |chunk| {
-            sent.push(chunk.len());
-            Ok(vec![
-                part("get", 504, "2"),
-                part("copy", 504, "0"),
-                part("delete", 503, "0"),
-                part("patch", 429, "30"),
-            ])
-        })
-        .unwrap();
-
-        assert_eq!(sent, [4]);
-        let done: Vec<_> = done.iter().map(|r| (r.id.as_str(), r.status)).collect();
-        assert_eq!(done, [("copy", 504), ("delete", 503)]);
-        let again: Vec<&str> = again.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(again, ["get", "patch"]);
-        assert_eq!(wait.as_secs(), 10);
-
-        let (done, again, _) =
-            batch_round(&requests[..1], false, |_| Ok(vec![part("get", 504, "0")])).unwrap();
-        assert_eq!(done.len(), 1);
-        assert!(again.is_empty());
     }
 }
 
@@ -1179,49 +510,7 @@ mod page_tests {
 
 #[cfg(test)]
 mod read_tests {
-    use io_msgraph::v1::send::{MsgraphApiError, MsgraphSendError};
-
-    use crate::{
-        error::ErrorCode,
-        msgraph::backend::{in_folder, not_in_folder, read_error, walk_step},
-    };
-
-    /// Graph's answer `status` coded `code`.
-    fn refused(status: u16, code: &str) -> MsgraphSendError {
-        MsgraphSendError::from(MsgraphApiError {
-            status,
-            code: code.into(),
-            message: String::from("Refused"),
-            ..Default::default()
-        })
-    }
-
-    /// Another folder's message is `message-not-found` though Graph ids are
-    /// account-wide, as on IMAP and JMAP, the error naming the mailbox.
-    #[test]
-    fn a_read_of_a_message_another_folder_holds_is_not_found() {
-        assert!(in_folder(Some("I"), "I"));
-        assert!(!in_folder(Some("I"), "S"));
-        assert!(!in_folder(None, "I"));
-
-        let err = not_in_folder("m1", "sentitems");
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-        assert_eq!(err.to_string(), "Message `m1` not found in `sentitems`");
-    }
-
-    /// An id Graph knows no message by is `message-not-found`, another
-    /// refusal kept as it is.
-    #[test]
-    fn a_read_of_an_unknown_id_is_not_found() {
-        let err = read_error("m9", refused(404, "ErrorItemNotFound"));
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-
-        let err = read_error("m9", refused(500, "ErrorInternalServerError"));
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_ne!(code, Some(ErrorCode::MessageNotFound), "{err}");
-    }
+    use crate::msgraph::backend::walk_step;
 
     /// A path lists only the folders leading to it, never one off the path;
     /// without a path every folder is listed and walked.

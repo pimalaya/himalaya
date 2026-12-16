@@ -325,12 +325,6 @@ fn names_no_folder(err: &MsgraphSendError) -> bool {
     malformed || err.status() == Some(404) || matches!(err, MsgraphSendError::InvalidRequest(_))
 }
 
-/// Whether Graph's answer to a message request means no such message: an
-/// unknown id (404) or a malformed one (400 `ErrorInvalidIdMalformed`).
-pub(crate) fn names_no_message(status: u16, code: &str) -> bool {
-    status == 404 || (status == 400 && code == "ErrorInvalidIdMalformed")
-}
-
 /// The code of a Graph refusal in an error chain, as [`refusal_of`] reads
 /// it.
 pub(crate) fn refusal_code(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorCode> {

@@ -24,7 +24,7 @@ use io_mbox::{
         r#move::MboxEntryMoveOptions,
         update::{MboxEntryUpdateEdit, MboxEntryUpdateError, MboxEntryUpdateOptions},
     },
-    flag::{MboxFlag, MboxFlags, MboxKeyword},
+    flag::{MboxFlag, MboxFlags},
     index::MboxIndex,
     path::MboxFsPath,
 };
@@ -37,22 +37,11 @@ use crate::{
     },
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
-        flag::{Flag, FlagOp, IanaFlag},
+        flag::{Flag, IanaFlag},
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
 };
-
-/// The fields the store owns: the flag fields an append writes from its
-/// flags, and Thunderbird's, which a flag write keeps in step.
-const STORE_FIELDS: [&str; 6] = [
-    "Status",
-    "X-Status",
-    "X-Keywords",
-    "X-Mozilla-Status",
-    "X-Mozilla-Status2",
-    "X-Mozilla-Keys",
-];
 
 /// The edits a write makes, by entry id, beside the error of each id it
 /// leaves out.
@@ -96,54 +85,6 @@ impl MboxClient {
         })
     }
 
-    /// Adds, sets or removes `flags` on `ids` in one rewrite, returning how
-    /// many it found beside each unknown id's error; none found writes nothing.
-    ///
-    /// A set keeps the `O` (old) status, which no unified flag names, so a
-    /// read message never turns new again; a seen one is marked old too.
-    pub fn store_flags(
-        &mut self,
-        mailbox: &str,
-        ids: &[&str],
-        flags: &[Flag],
-        op: FlagOp,
-    ) -> Result<Outcome<usize>> {
-        let path = self.open_mbox(mailbox)?;
-        let flags = flags_to_mbox(flags)?;
-
-        let edit = |current: &MboxFlags| {
-            let mut next = current.clone();
-            match op {
-                FlagOp::Add => next.extend(flags.iter().cloned()),
-                FlagOp::Remove => {
-                    for flag in flags.iter() {
-                        next.remove(flag);
-                    }
-                }
-                FlagOp::Set => {
-                    next = flags.clone();
-                    if current.contains(&MboxFlag::Old) {
-                        next.insert(MboxFlag::Old);
-                    }
-                }
-            }
-            read_is_old(&mut next);
-            next
-        };
-
-        self.update(&path, |index| {
-            let (entries, errors) = found(index, ids);
-            let edits = entries
-                .into_iter()
-                .map(|entry| {
-                    let flags = MboxEntryUpdateEdit::Flags(edit(&entry.flags));
-                    (entry.id.clone(), flags)
-                })
-                .collect();
-            Ok((edits, errors))
-        })
-    }
-
     /// Rewrites the flags of `ids` through `edit` in one locked rewrite; an
     /// unknown id fails the whole set before any write.
     pub fn edit_flags(
@@ -165,50 +106,6 @@ impl MboxClient {
             Ok((edits, Vec::new()))
         })?;
         Ok(())
-    }
-
-    /// Reads one message's raw RFC 5322 bytes, unquoted and without the
-    /// fields the store owns or mboxcl `Content-Length`, and its flags.
-    ///
-    /// An index another client made stale is rebuilt and the read retried.
-    pub fn get_message(
-        &mut self,
-        mailbox: &str,
-        id: &str,
-        seen: bool,
-    ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        let path = self.open_mbox(mailbox)?;
-        let (index, _) = self.index(&path, false)?;
-        let flags_of = |entry: &MboxEntry| -> BTreeSet<Flag> {
-            entry.flags.iter().filter_map(flag_from_mbox).collect()
-        };
-
-        let entry = find(&index, id, &path)?;
-        let (contents, mut flags) = match self.read(&path, entry) {
-            Err(err) if is_stale(&err) => {
-                let (index, _) = self.index(&path, true)?;
-                let entry = find(&index, id, &path)?;
-                (self.read(&path, entry)?, flags_of(entry))
-            }
-            result => (result?, flags_of(entry)),
-        };
-        let contents = strip_store_fields(&contents, self.session.format.has_content_length());
-
-        if seen {
-            let seen = Flag::from_iana(IanaFlag::Seen);
-            flags.insert(seen.clone());
-            self.store_flags(mailbox, &[id], &[seen], FlagOp::Add)?;
-        }
-
-        Ok((contents, flags))
-    }
-
-    /// Appends `raw` to `mailbox` with `flags`, returning its id.
-    pub fn add_message(&mut self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
-        let path = self.open_mbox(mailbox)?;
-        let mut flags = flags_to_mbox(flags)?;
-        read_is_old(&mut flags);
-        self.append(&path, flags, raw)
     }
 
     /// Appends `raw` to the mbox at `path` with `flags` under lock,
@@ -563,76 +460,14 @@ fn found<'a>(index: &'a MboxIndex, ids: &[&str]) -> (Vec<&'a MboxEntry>, Vec<Ite
     (found, errors)
 }
 
-/// Strips the flag fields, and `Content-Length` when `content_length`
-/// (mboxcl, whose append writes its own), from a stored message.
-fn strip_store_fields(contents: &[u8], content_length: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(contents.len());
-    let mut dropping = false;
-    let mut lines = contents.split_inclusive(|b| *b == b'\n');
-
-    for line in lines.by_ref() {
-        if line == b"\n" || line == b"\r\n" {
-            out.extend_from_slice(line);
-            break;
-        }
-
-        if !matches!(line.first(), Some(b' ' | b'\t')) {
-            let name = line.split(|b| *b == b':').next().unwrap_or_default();
-            dropping = STORE_FIELDS
-                .iter()
-                .any(|field| name.eq_ignore_ascii_case(field.as_bytes()))
-                || (content_length && name.eq_ignore_ascii_case(b"Content-Length"));
-        }
-
-        if !dropping {
-            out.extend_from_slice(line);
-        }
-    }
-
-    for line in lines {
-        out.extend_from_slice(line);
-    }
-
-    out
-}
-
 /// Parses a message into an [`Envelope`], id and flags left for the index
 /// to fill; `None` for one holding no header field.
 fn envelope_from(contents: &[u8]) -> Option<Envelope> {
     envelope::from_raw(contents, true)
 }
 
-/// Maps a unified [`Flag`] to an [`MboxFlag`]; a flag with no `Status`
-/// or `X-Status` letter goes to `X-Keywords`.
-///
-/// A keyword `X-Keywords` would not give back is refused.
-fn flag_to_mbox(flag: &Flag) -> Result<MboxFlag> {
-    let flag = match flag.iana() {
-        Some(IanaFlag::Seen) => MboxFlag::Seen,
-        Some(IanaFlag::Answered) => MboxFlag::Answered,
-        Some(IanaFlag::Flagged) => MboxFlag::Flagged,
-        Some(IanaFlag::Draft) => MboxFlag::Draft,
-        Some(IanaFlag::Deleted) => MboxFlag::Deleted,
-        Some(_) | None => MboxFlag::Keyword(MboxKeyword::new(flag.raw())?),
-    };
-    Ok(flag)
-}
-
-/// Marks a seen message old too, as mutt writes `Status: RO`: GNU mail
-/// still lists a message whose `Status` lacks the `O` as new.
-fn read_is_old(flags: &mut MboxFlags) {
-    if flags.contains(&MboxFlag::Seen) {
-        flags.insert(MboxFlag::Old);
-    }
-}
-
-/// Shared flag slice to [`MboxFlags`].
-fn flags_to_mbox(flags: &[Flag]) -> Result<MboxFlags> {
-    flags.iter().map(flag_to_mbox).collect()
-}
-
-/// Maps an [`MboxFlag`] to a unified [`Flag`], the inverse of
-/// [`flag_to_mbox`]. `O` (old) has no unified counterpart.
+/// Maps an [`MboxFlag`] to a unified [`Flag`]. `O` (old) has no unified
+/// counterpart.
 fn flag_from_mbox(flag: &MboxFlag) -> Option<Flag> {
     let flag = match flag {
         MboxFlag::Seen => Flag::from_iana(IanaFlag::Seen),
@@ -734,106 +569,12 @@ mod tests {
         created.unwrap();
     }
 
-    /// Every envelope of `mailbox`.
-    fn listed(client: &mut MboxClient, mailbox: &str) -> Vec<Envelope> {
-        let listed = client.search_envelopes(mailbox, None, None, None, false);
-        listed.unwrap().value.envelopes
-    }
-
-    #[test]
-    fn unknown_and_repeated_ids_are_neither_acted_on_nor_counted() {
-        let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        create(&mut client, "A", None);
-        create(&mut client, "B", None);
-        let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
-        let flagged = [Flag::from_iana(IanaFlag::Flagged)];
-
-        let count = client.store_flags("A", &["nope"], &flagged, FlagOp::Add);
-        assert_eq!(count.unwrap().value, 0);
-        let count = client.store_flags("A", &[&id, "nope", &id], &flagged, FlagOp::Add);
-        assert_eq!(count.unwrap().value, 1);
-    }
-
-    #[test]
-    fn a_read_leaves_out_the_fields_the_store_writes() {
-        for format in [MboxFormatConfig::Mboxcl, MboxFormatConfig::Mboxcl2] {
-            let (_root, mut client) = client(format, false);
-            create(&mut client, "A", None);
-            let flags = [
-                Flag::from_iana(IanaFlag::Seen),
-                Flag::from_iana(IanaFlag::Flagged),
-                Flag::from_raw("work"),
-            ];
-            let id = client.add_message("A", &flags, MESSAGE.to_vec()).unwrap();
-
-            assert_eq!(client.get_message("A", &id, false).unwrap().0, MESSAGE);
-        }
-    }
-
-    #[test]
-    fn only_the_store_fields_are_stripped() {
-        let stored = b"Status: RO\nSubject: x\nX-Keywords: a\n  b\nContent-Length: 5\nLines: 1\n\nStatus: body\n";
-
-        assert_eq!(
-            strip_store_fields(stored, true),
-            b"Subject: x\nLines: 1\n\nStatus: body\n"
-        );
-        assert_eq!(
-            strip_store_fields(stored, false),
-            b"Subject: x\nContent-Length: 5\nLines: 1\n\nStatus: body\n"
-        );
-    }
-
-    #[test]
-    fn mbox_flags_round_trip_through_the_shared_flag() {
-        let flags = [
-            MboxFlag::Seen,
-            MboxFlag::Answered,
-            MboxFlag::Flagged,
-            MboxFlag::Draft,
-            MboxFlag::Deleted,
-            MboxFlag::Keyword(MboxKeyword::new("NonJunk").unwrap()),
-            MboxFlag::Keyword(MboxKeyword::new("$Junk").unwrap()),
-        ];
-
-        for flag in flags {
-            let unified = flag_from_mbox(&flag).unwrap();
-            assert_eq!(flag_to_mbox(&unified).unwrap(), flag);
-        }
-
-        assert_eq!(flag_from_mbox(&MboxFlag::Old), None);
-    }
-
-    #[test]
-    fn a_keyword_the_file_would_not_give_back_is_refused() {
-        let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        create(&mut client, "A", None);
-        let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
-
-        for keyword in ["two words", "a,b", "line\nbreak"] {
-            let flags = [Flag::from_raw(keyword)];
-            assert!(
-                client
-                    .store_flags("A", &[&id], &flags, FlagOp::Add)
-                    .is_err()
-            );
-            assert!(client.add_message("A", &flags, MESSAGE.to_vec()).is_err());
-        }
-
-        let envelopes = listed(&mut client, "A");
-        assert_eq!(envelopes.len(), 1);
-        assert!(envelopes[0].flags.is_empty());
-    }
-
-    #[test]
-    fn a_seen_message_is_old() {
-        let mut flags = MboxFlags::from_iter([MboxFlag::Seen]);
-        read_is_old(&mut flags);
-        assert!(flags.contains(&MboxFlag::Old));
-
-        let mut flags = MboxFlags::from_iter([MboxFlag::Flagged]);
-        read_is_old(&mut flags);
-        assert!(!flags.contains(&MboxFlag::Old));
+    /// Appends `raw` to the mbox `mailbox`, flagless, returning its id.
+    fn add(client: &mut MboxClient, mailbox: &str, raw: &[u8]) -> String {
+        let path = client.resolve_mbox(mailbox).unwrap();
+        client
+            .append(&path, MboxFlags::default(), raw.to_vec())
+            .unwrap()
     }
 
     #[test]
@@ -856,9 +597,12 @@ mod tests {
         let cache_dir = tempfile::tempdir().unwrap();
         client.cache_dir = Some(cache_dir.path().to_path_buf());
         create(&mut client, "A", None);
-        client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
-        let other = b"From: b@x.org\nSubject: two\n\nbody two\n";
-        client.add_message("A", &[], other.to_vec()).unwrap();
+        add(&mut client, "A", MESSAGE);
+        add(
+            &mut client,
+            "A",
+            b"From: b@x.org\nSubject: two\n\nbody two\n",
+        );
 
         let path = client.resolve_mbox("A").unwrap();
         let mut cache = MboxCache::load(client.cache_dir.as_deref(), &path);
@@ -872,41 +616,12 @@ mod tests {
     }
 
     #[test]
-    fn a_write_rebuilds_a_stale_index_once() {
-        let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        let cache_dir = tempfile::tempdir().unwrap();
-        client.cache_dir = Some(cache_dir.path().to_path_buf());
-        create(&mut client, "A", None);
-        let first = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
-        let other = b"From: b@x.org\nSubject: two\n\nbody two\n";
-        let second = client.add_message("A", &[], other.to_vec()).unwrap();
-        let path = client.resolve_mbox("A").unwrap();
-
-        let cache_dir = client.cache_dir.clone();
-        let move_an_entry = || {
-            let mut cache = MboxCache::load(cache_dir.as_deref(), &path);
-            let index = cache.index.as_mut().unwrap();
-            index.entries[0].len -= 1;
-            index.entries[1].offset -= 1;
-            cache.save(cache_dir.as_deref(), &path);
-        };
-
-        move_an_entry();
-        let flagged = [Flag::from_iana(IanaFlag::Flagged)];
-        let count = client.store_flags("A", &[&first, &second], &flagged, FlagOp::Add);
-        assert_eq!(count.unwrap().value, 2);
-
-        let envelopes = listed(&mut client, "A");
-        assert!(envelopes.iter().all(|envelope| envelope.flags.len() == 1));
-    }
-
-    #[test]
     fn copies_report_the_ids_they_get_in_the_target() {
         let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         create(&mut client, "A", None);
         create(&mut client, "B", None);
-        let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
-        client.add_message("B", &[], MESSAGE.to_vec()).unwrap();
+        let id = add(&mut client, "A", MESSAGE);
+        add(&mut client, "B", MESSAGE);
 
         let ids = client
             .copy_message_ids("A", "B", &[&id, &id])
@@ -918,22 +633,5 @@ mod tests {
             .unwrap()
             .value;
         assert_eq!(ids, [format!("{id}-3")]);
-    }
-
-    #[test]
-    fn a_read_leaves_out_the_thunderbird_fields() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        let stored = b"From - Mon Jan  1 00:00:00 2024\nX-Mozilla-Status: 0001\nX-Mozilla-Status2: 00000000\nX-Mozilla-Keys: $label1\nFrom: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
-        fs::write(root.path().join("T"), stored).unwrap();
-        let id = listed(&mut client, "T")[0].id.clone();
-
-        assert_eq!(client.get_message("T", &id, false).unwrap().0, MESSAGE);
-
-        let seen = [Flag::from_iana(IanaFlag::Seen)];
-        client
-            .store_flags("T", &[&id], &seen, FlagOp::Remove)
-            .unwrap();
-        let stored = fs::read_to_string(root.path().join("T")).unwrap();
-        assert!(stored.contains("X-Mozilla-Status: 0000\n"), "{stored}");
     }
 }

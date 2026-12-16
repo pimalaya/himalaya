@@ -304,14 +304,6 @@ pub fn message_not_found(message: impl Into<String>) -> anyhow::Error {
     CodedError::new(ErrorCode::MessageNotFound, message.into()).into()
 }
 
-/// The `message-not-found` failure of reading `id`, the server's answer
-/// `cause` kept in `sources`.
-#[cfg(any(feature = "gmail", feature = "msgraph"))]
-pub fn unknown_message(id: &str, cause: impl Into<Error>) -> Error {
-    with_code(cause.into(), |_| Some(ErrorCode::MessageNotFound))
-        .context(format!("Message `{id}` not found"))
-}
-
 /// The error of one item a command could not list or act on.
 #[cfg(any(backend, feature = "smtp"))]
 pub type ItemError = pimalaya_cli::error::ItemError<ErrorCode>;

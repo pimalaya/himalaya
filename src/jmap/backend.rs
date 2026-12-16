@@ -7,47 +7,34 @@
 //! having mapped human names up front with
 //! [`JmapClient::resolve_mailbox_id`], so nothing here resolves a name.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::Result;
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, TimeDelta};
-use io_free::run::Run;
 use io_jmap::{
     client::JmapRun,
     rfc8620::{filter::JmapFilter, get::JmapUnparsed},
     rfc8621::{
-        JMAP_MAIL_CAPABILITY,
         email::{
             JmapEmail, JmapEmailAddress, JmapEmailProperty,
-            get::{JmapEmailGetOptions, JmapEmailGetOutput},
-            import::{JmapEmailImportArgs, JmapEmailImportItemError, JmapEmailImportOutput},
             query::{
                 JmapEmailComparator, JmapEmailFilter, JmapEmailQueryOptions, JmapEmailQueryOutput,
                 JmapEmailSortProperty,
             },
-            set::{JmapEmailSetArgs, JmapEmailSetOutput},
         },
-        email_submission::{JMAP_SUBMISSION_CAPABILITY, JmapEmailSubmissionSetItemError},
-        identity::get::JmapIdentityGetOptions,
-        mailbox::{JmapMailbox, JmapMailboxRole, get::JmapMailboxGetOptions},
+        mailbox::{JmapMailbox, get::JmapMailboxGetOptions},
         vacation_response::{JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate},
     },
 };
-use pimalaya_cli::{error::CodedError, sanitize};
+use pimalaya_cli::sanitize;
 
 use crate::{
-    error::{ErrorCode, ItemError, message_not_found, missing_message},
-    jmap::{
-        client::JmapClient,
-        error::{format_set_error, set_error, set_item_error},
-        send::{JmapEmailSendParams, jmap_email_send},
-    },
+    error::{ErrorCode, ItemError},
+    jmap::client::JmapClient,
     unified::{
         capability,
         email::{
             address::Address,
             envelope::{Envelope, EnvelopePage, normalize_message_id, page_follows},
-            flag::{Flag, FlagOp, IanaFlag},
+            flag::{Flag, IanaFlag},
             mailbox::{Mailbox, MailboxRole},
             outcome::Outcome,
             search::{
@@ -184,203 +171,6 @@ impl JmapClient {
         })
     }
 
-    /// Applies `flags` (keywords) to the ids `mailbox` holds, returning how
-    /// many were updated beside each other id's error.
-    pub fn store_flags(
-        &mut self,
-        mailbox: &str,
-        ids: &[&str],
-        flags: &[Flag],
-        op: FlagOp,
-    ) -> Result<Outcome<usize>> {
-        let Outcome {
-            value: found,
-            errors,
-        } = self.emails_in(mailbox, ids)?;
-
-        let ids: Vec<&str> = found.keys().map(String::as_str).collect();
-        Ok(self.store_keywords(&ids, flags, op)?.after(errors))
-    }
-
-    /// Writes `flags` as keywords on `ids`, wherever the emails are.
-    fn store_keywords(
-        &mut self,
-        ids: &[&str],
-        flags: &[Flag],
-        op: FlagOp,
-    ) -> Result<Outcome<usize>> {
-        if ids.is_empty() {
-            return Ok(Outcome::from(0));
-        }
-
-        let mut args = JmapEmailSetArgs::default();
-
-        for id in ids {
-            match op {
-                FlagOp::Add => {
-                    for flag in flags {
-                        args.set_keyword(id.to_string(), keyword_from(flag));
-                    }
-                }
-                FlagOp::Remove => {
-                    for flag in flags {
-                        args.unset_keyword(id.to_string(), keyword_from(flag));
-                    }
-                }
-                FlagOp::Set => {
-                    let map = flags
-                        .iter()
-                        .map(|flag| (keyword_from(flag), true))
-                        .collect();
-                    args.replace_keywords(id.to_string(), map);
-                }
-            }
-        }
-
-        Ok(written(self.app.jmap_email_set(&mut self.state, args)?))
-    }
-
-    /// The emails of `ids` that `mailbox` holds, with their mailboxes,
-    /// beside each other id's error.
-    ///
-    /// JMAP ids are account-wide, so this scopes a write to the mailbox.
-    fn emails_in(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<EmailMailboxes>> {
-        if ids.is_empty() {
-            return Ok(Outcome::from(EmailMailboxes::new()));
-        }
-
-        let output = self.app.jmap_email_get(
-            &mut self.state,
-            ids.iter().map(ToString::to_string).collect(),
-            JmapEmailGetOptions {
-                properties: Some(vec![JmapEmailProperty::Id, JmapEmailProperty::MailboxIds]),
-                ..Default::default()
-            },
-        )?;
-
-        let found = held_by(output.emails, mailbox);
-        let errors = missing_from(ids, &found, output.unparsed);
-
-        Ok(Outcome {
-            value: found,
-            errors,
-        })
-    }
-
-    /// Fetches one message's raw RFC 5322 bytes and its flags.
-    ///
-    /// The id names the email account-wide, so an email `mailbox` does not
-    /// hold is not found, as on the backends of per-mailbox ids.
-    pub fn get_message(
-        &mut self,
-        mailbox: &str,
-        id: &str,
-        seen: bool,
-    ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        let output = self.app.jmap_email_get(
-            &mut self.state,
-            vec![id.to_string()],
-            JmapEmailGetOptions {
-                properties: Some(message_properties()),
-                ..Default::default()
-            },
-        )?;
-
-        let email = email_found(output, id)?;
-        if !holds(&email, mailbox) && !holds(&email, &self.resolve_mailbox_id(mailbox)?) {
-            return Err(not_held(id, mailbox));
-        }
-        let blob_id = email
-            .blob_id
-            .ok_or_else(|| anyhow!("Email/get response did not include a blobId"))?;
-        let keywords = email.keywords.unwrap_or_default().into_iter();
-        let mut flags: BTreeSet<Flag> = keywords
-            .filter_map(|(keyword, set)| set.then(|| Flag::from_raw(keyword)))
-            .collect();
-
-        let session = self
-            .state
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("JMAP session is missing"))?;
-        let account_id = account_id_of(session);
-        let url = session
-            .resolve_download_url(&account_id, &blob_id, "message.eml", "message/rfc822")
-            .context("Resolved JMAP download URL is invalid")?;
-
-        let raw = self.app.jmap_blob_download(&mut self.state, &url)?;
-
-        if seen {
-            let seen = Flag::from_iana(IanaFlag::Seen);
-            flags.insert(seen.clone());
-            self.store_keywords(&[id], &[seen], FlagOp::Add)?;
-        }
-
-        Ok((raw, flags))
-    }
-
-    /// Uploads `raw` then imports it into `mailbox` with the keywords,
-    /// returning the created email id when the server reports one.
-    ///
-    /// On `alreadyExists` (RFC 8621 section 4.8, a server forbidding
-    /// duplicates), the existing email is filed into `mailbox` with the
-    /// keywords and its id returned, the message landing as asked.
-    pub fn add_message(
-        &mut self,
-        mailbox: &str,
-        flags: &[Flag],
-        raw: Vec<u8>,
-    ) -> Result<Option<String>> {
-        let blob_id = self.upload(raw)?;
-
-        let mut mailbox_ids = BTreeMap::new();
-        mailbox_ids.insert(mailbox.to_string(), true);
-        let keywords = (!flags.is_empty()).then(|| {
-            flags
-                .iter()
-                .map(|flag| (keyword_from(flag), true))
-                .collect()
-        });
-
-        let mut imports = BTreeMap::new();
-        imports.insert(
-            CREATED.to_string(),
-            JmapEmailImportArgs {
-                blob_id,
-                mailbox_ids,
-                keywords,
-                received_at: None,
-            },
-        );
-
-        let existing_id = match imported(
-            self.app.jmap_email_import(&mut self.state, imports)?,
-            CREATED,
-        )? {
-            Imported::Created(id) => return Ok(id),
-            Imported::Existing(id) => id,
-        };
-
-        let mut args = JmapEmailSetArgs::default();
-        args.add_to_mailbox(existing_id.clone(), mailbox.to_string());
-        for flag in flags {
-            args.set_keyword(existing_id.clone(), keyword_from(flag));
-        }
-
-        let filed = written(self.app.jmap_email_set(&mut self.state, args)?);
-        if let Some(error) = filed.errors.first() {
-            bail!(
-                "JMAP server holds the message as `{existing_id}` but could not file it: {}",
-                error.error
-            );
-        }
-        if filed.value == 0 {
-            bail!("JMAP server holds the message as `{existing_id}` but could not file it");
-        }
-
-        Ok(Some(existing_id))
-    }
-
     /// Reads the auto-reply (`VacationResponse/get`), the default one
     /// when the server holds none.
     ///
@@ -440,151 +230,6 @@ impl JmapClient {
 
         Ok(())
     }
-
-    /// Queues a message for delivery: upload, then [`jmap_email_send`]
-    /// under the sending identity.
-    ///
-    /// A session lacking the submission capability is
-    /// `capability-missing` before upload.
-    pub fn send_message(&mut self, raw: Vec<u8>) -> Result<()> {
-        let submits = self.state.session.as_ref().is_some_and(|session| {
-            session
-                .capabilities
-                .contains_key(JMAP_SUBMISSION_CAPABILITY)
-        });
-
-        if !submits {
-            return Err(capability::missing(
-                "Cannot `submit` over jmap: the server does not advertise \
-                 `urn:ietf:params:jmap:submission`; send over SMTP with `--backend smtp`",
-            ));
-        }
-
-        let identity_id = self.resolve_identity_id()?;
-        let (drafts_id, sent_id) = self.resolve_send_mailbox_ids()?;
-
-        let blob_id = self.upload(raw)?;
-        let params = JmapEmailSendParams {
-            blob_id,
-            identity_id,
-            drafts_id,
-            sent_id,
-        };
-
-        let state = &mut self.state;
-        self.app.run(|io| jmap_email_send(io, state, params))
-    }
-
-    /// The configured `identity_id`, else the first `Identity/get` reports,
-    /// servers listing the primary identity first.
-    fn resolve_identity_id(&mut self) -> Result<String> {
-        if let Some(id) = self.config.identity_id.clone() {
-            return Ok(id);
-        }
-
-        let output = self
-            .app
-            .jmap_identity_get(&mut self.state, JmapIdentityGetOptions { ids: None })?;
-        output
-            .identities
-            .into_iter()
-            .next()
-            .map(|identity| identity.id)
-            .ok_or_else(|| {
-                anyhow!("JMAP send found no identity; set `identity_id` in the account config")
-            })
-    }
-
-    /// The drafts and sent mailboxes, configured or else found by role.
-    ///
-    /// Only drafts is required, a server without a sent mailbox leaving the
-    /// sent message where it was staged.
-    fn resolve_send_mailbox_ids(&mut self) -> Result<(String, Option<String>)> {
-        let mut drafts = self.config.drafts_mailbox_id.clone();
-        let mut sent = self.config.sent_mailbox_id.clone();
-
-        if drafts.is_none() || sent.is_none() {
-            let output = self.app.jmap_mailbox_get(
-                &mut self.state,
-                JmapMailboxGetOptions {
-                    ids: None,
-                    properties: None,
-                },
-            )?;
-
-            for mailbox in output.mailboxes {
-                match mailbox.role {
-                    Some(JmapMailboxRole::Drafts) if drafts.is_none() => drafts = mailbox.id,
-                    Some(JmapMailboxRole::Sent) if sent.is_none() => sent = mailbox.id,
-                    _ => {}
-                }
-            }
-        }
-
-        let drafts = drafts.ok_or_else(|| {
-            anyhow!(
-                "JMAP send found no `drafts`-role mailbox; \
-                 set `drafts_mailbox_id` in the account config"
-            )
-        })?;
-
-        Ok((drafts, sent))
-    }
-
-    /// Uploads `raw` as a `message/rfc822` blob, returning its blob id.
-    fn upload(&mut self, raw: Vec<u8>) -> Result<String> {
-        let session = self
-            .state
-            .session
-            .as_ref()
-            .ok_or_else(|| anyhow!("JMAP session is missing"))?;
-        let url = session
-            .resolve_upload_url(&account_id_of(session))
-            .context("Resolved JMAP upload URL is invalid")?;
-
-        Ok(self
-            .app
-            .jmap_blob_upload(&mut self.state, &url, "message/rfc822", raw)?
-            .blob_id)
-    }
-}
-
-/// The properties a message read asks of its email: the blob to
-/// download, the mailboxes holding it and its keywords.
-fn message_properties() -> Vec<JmapEmailProperty> {
-    vec![
-        JmapEmailProperty::BlobId,
-        JmapEmailProperty::MailboxIds,
-        JmapEmailProperty::Keywords,
-    ]
-}
-
-/// The one email an `Email/get` of `id` answered: unreadable when its
-/// object does not deserialize, `message-not-found` when it found none.
-fn email_found(output: JmapEmailGetOutput, id: &str) -> Result<JmapEmail> {
-    if let Some(email) = output.emails.into_iter().next() {
-        return Ok(email);
-    }
-
-    if !output.unparsed.is_empty() {
-        let message =
-            format!("Cannot read message `{id}`: its Email/get object does not deserialize");
-        return Err(CodedError::new(ErrorCode::MessageUnreadable, message).into());
-    }
-
-    Err(message_not_found(format!("Message `{id}` not found")))
-}
-
-/// Whether `mailbox`, an id, is among the mailboxes holding `email`.
-fn holds(email: &JmapEmail, mailbox: &str) -> bool {
-    let mailboxes = email.mailbox_ids.as_ref();
-    mailboxes.is_some_and(|ids| ids.get(mailbox).copied().unwrap_or(false))
-}
-
-/// The failure of a read of `id`, an email `mailbox` does not hold
-/// though JMAP ids are account-wide: `message-not-found` naming both.
-fn not_held(id: &str, mailbox: &str) -> anyhow::Error {
-    message_not_found(format!("Message `{id}` not found in `{mailbox}`"))
 }
 
 /// The `Email/query` of a listing of `mailbox`: the newest first, the
@@ -611,107 +256,6 @@ fn envelope_query(
     }
 }
 
-/// What an `Email/import` of one message gave.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Imported {
-    /// The email it created, with its id when the server named it.
-    Created(Option<String>),
-    /// The email holding the same bytes already, which a server forbidding
-    /// duplicates names on `alreadyExists` (RFC 8621 section 4.8).
-    Existing(String),
-}
-
-/// Reads the outcome of the import keyed `key`, failing on any refusal
-/// but `alreadyExists`.
-pub(crate) fn imported(mut output: JmapEmailImportOutput, key: &str) -> Result<Imported> {
-    match output.not_created.remove(key) {
-        None => output
-            .created
-            .remove(key)
-            .map(|email| Imported::Created(email.id))
-            .ok_or_else(|| anyhow!("Email/import did not create the imported email")),
-        Some(JmapEmailImportItemError::AlreadyExists { existing_id, .. }) => {
-            Ok(Imported::Existing(existing_id))
-        }
-        Some(err) => {
-            let message = format!("Import JMAP message error{}", format_set_error(&err));
-            Err(set_error(message, &err))
-        }
-    }
-}
-
-/// The failure of a refused submission, coded `recipient-refused` naming
-/// the addresses the server listed when it refused recipients.
-pub(crate) fn submission_error(err: &JmapEmailSubmissionSetItemError) -> anyhow::Error {
-    let JmapEmailSubmissionSetItemError::InvalidRecipients {
-        invalid_recipients, ..
-    } = err
-    else {
-        let message = format!("Submit JMAP message error{}", format_set_error(err));
-        return set_error(message, err);
-    };
-
-    let mut message = String::from("JMAP server refused the recipients");
-    if !invalid_recipients.is_empty() {
-        message.push(' ');
-        message.push_str(&sanitize::text(&invalid_recipients.join(", ")));
-    }
-    message.push_str(&format_set_error(err));
-
-    CodedError::new(ErrorCode::RecipientRefused, message).into()
-}
-
-/// The mailboxes holding each email, keyed by email id.
-type EmailMailboxes = BTreeMap<String, BTreeMap<String, bool>>;
-
-/// Keeps the emails `mailbox` holds, each with the mailboxes holding it.
-fn held_by(emails: Vec<JmapEmail>, mailbox: &str) -> EmailMailboxes {
-    emails
-        .into_iter()
-        .filter_map(|email| {
-            let mailboxes = email.mailbox_ids.unwrap_or_default();
-            if !mailboxes.get(mailbox).copied().unwrap_or(false) {
-                return None;
-            }
-            Some((email.id?, mailboxes))
-        })
-        .collect()
-}
-
-/// Counts the emails an `Email/set` updated or destroyed, beside the item
-/// error of each one it refused.
-fn written(output: JmapEmailSetOutput) -> Outcome<usize> {
-    let errors = output
-        .not_updated
-        .iter()
-        .chain(&output.not_destroyed)
-        .map(|(id, err)| set_item_error(id, err))
-        .collect();
-
-    Outcome {
-        value: output.updated.len() + output.destroyed.len(),
-        errors,
-    }
-}
-
-/// The error of each id of `ids` the mailbox does not hold, unreadable
-/// when its email is among the `objects` that did not deserialize.
-fn missing_from(
-    ids: &[&str],
-    found: &EmailMailboxes,
-    objects: Vec<JmapUnparsed>,
-) -> Vec<ItemError> {
-    let unreadable = unparsed(objects, ErrorCode::MessageUnreadable);
-
-    ids.iter()
-        .filter(|id| !found.contains_key(**id))
-        .map(|id| {
-            let error = unreadable.iter().find(|err| err.id.as_deref() == Some(id));
-            error.cloned().unwrap_or_else(|| missing_message(id))
-        })
-        .collect()
-}
-
 /// The item error of each id a get's server did not find, coded `code`.
 pub(crate) fn not_found_errors(ids: Vec<String>, code: ErrorCode) -> Vec<ItemError> {
     let error = |id| ItemError {
@@ -736,15 +280,6 @@ fn unparsed(objects: Vec<JmapUnparsed>, code: ErrorCode) -> Vec<ItemError> {
             sources: vec![sanitize::text(&object.error).into_owned()],
         })
         .collect()
-}
-
-/// Primary mail account id; empty when the session has none.
-fn account_id_of(session: &io_jmap::rfc8620::session::JmapSession) -> String {
-    session
-        .primary_accounts
-        .get(JMAP_MAIL_CAPABILITY)
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// Converts a JMAP mailbox into the unified [`Mailbox`] shape.
@@ -1173,12 +708,10 @@ fn earliest_start(date: NaiveDate) -> String {
     start.format("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-/// The creation id of a mailbox `Mailbox/set` creates, which its answer
-/// is keyed by.
-const CREATED: &str = "new";
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use chrono::DateTime;
     use clap::ValueEnum;
     use io_jmap::rfc8620::filter::JmapFilterOperatorKind;
@@ -1371,223 +904,6 @@ mod tests {
         assert!(query_page_follows(None, 2, 1, 2));
         assert!(!query_page_follows(None, 1, 1, 2));
         assert!(!query_page_follows(Some(5), 0, 1, 0));
-    }
-
-    fn set_output(updated: &[&str], not_updated: &[(&str, &str)]) -> JmapEmailSetOutput {
-        JmapEmailSetOutput {
-            new_state: String::new(),
-            created: BTreeMap::new(),
-            updated: updated.iter().map(|id| (id.to_string(), None)).collect(),
-            destroyed: Vec::new(),
-            not_created: BTreeMap::new(),
-            not_updated: not_updated
-                .iter()
-                .map(|(id, kind)| {
-                    let err = serde_json::from_value(json!({ "type": kind })).unwrap();
-                    (id.to_string(), err)
-                })
-                .collect(),
-            not_destroyed: BTreeMap::new(),
-        }
-    }
-
-    fn import_output(not_created: serde_json::Value) -> JmapEmailImportOutput {
-        JmapEmailImportOutput {
-            new_state: String::new(),
-            created: BTreeMap::new(),
-            not_created: BTreeMap::from([(
-                CREATED.to_string(),
-                serde_json::from_value(not_created).unwrap(),
-            )]),
-        }
-    }
-
-    #[test]
-    fn an_id_another_mailbox_holds_is_not_in_the_mailbox() {
-        let emails = vec![
-            email("E1", &["A"]),
-            email("E2", &["B"]),
-            email("E3", &["A", "B"]),
-        ];
-
-        let found = held_by(emails, "A");
-
-        assert_eq!(found.keys().collect::<Vec<_>>(), ["E1", "E3"]);
-    }
-
-    /// Each id a set refused is an item error coded by its type, read by
-    /// name, an unknown type kept in `sources`, beside what was written.
-    #[test]
-    fn a_refused_id_is_an_item_error_coded_by_its_type() {
-        let refused = [
-            ("E2", "notFound"),
-            ("E3", "forbidden"),
-            ("E4", "overQuota"),
-            ("E5", "rateLimit"),
-            ("E6", "tooManyKeywords"),
-        ];
-        let output = set_output(&["E1"], &refused);
-
-        let outcome = written(output);
-
-        assert_eq!(outcome.value, 1);
-        let codes: Vec<_> = outcome
-            .errors
-            .iter()
-            .map(|error| (error.id.as_deref(), error.code))
-            .collect();
-        assert_eq!(
-            codes,
-            [
-                (Some("E2"), Some(ErrorCode::MessageNotFound)),
-                (Some("E3"), Some(ErrorCode::PermissionDenied)),
-                (Some("E4"), Some(ErrorCode::QuotaExceeded)),
-                (Some("E5"), Some(ErrorCode::RateLimited)),
-                (Some("E6"), None),
-            ]
-        );
-        assert_eq!(outcome.errors[4].sources, ["tooManyKeywords"]);
-        assert_eq!(
-            outcome.errors[4].error,
-            "JMAP server refused the write: tooManyKeywords"
-        );
-    }
-
-    /// An id the mailbox does not hold is an item error, the ids it holds
-    /// left alone.
-    #[test]
-    fn an_id_the_mailbox_does_not_hold_is_not_found() {
-        let found = held_by(vec![email("E1", &["A"]), email("E2", &["B"])], "A");
-
-        let errors = missing_from(&["E1", "E2", "E9"], &found, Vec::new());
-
-        let ids: Vec<_> = errors.iter().map(|error| error.id.as_deref()).collect();
-        assert_eq!(ids, [Some("E2"), Some("E9")]);
-    }
-
-    /// An email the get could not deserialize is unreadable, not missing.
-    #[test]
-    fn an_email_that_does_not_deserialize_is_unreadable() {
-        let found = held_by(vec![email("E1", &["A"])], "A");
-        let unparsed = vec![JmapUnparsed {
-            id: Some(String::from("E2")),
-            error: String::from("invalid type: string \"x\", expected a map"),
-        }];
-
-        let errors = missing_from(&["E1", "E2", "E9"], &found, unparsed);
-
-        let codes: Vec<_> = errors
-            .iter()
-            .map(|error| (error.id.as_deref(), error.code))
-            .collect();
-        assert_eq!(
-            codes,
-            [
-                (Some("E2"), Some(ErrorCode::MessageUnreadable)),
-                (Some("E9"), Some(ErrorCode::MessageNotFound)),
-            ]
-        );
-    }
-
-    /// A submission refusing recipients fails coded `recipient-refused`,
-    /// naming the addresses the server listed.
-    #[test]
-    fn refused_recipients_are_coded_and_named() {
-        let err: JmapEmailSubmissionSetItemError = serde_json::from_value(json!({
-            "type": "invalidRecipients",
-            "invalidRecipients": ["a@example.org", "b@example.org"],
-        }))
-        .unwrap();
-
-        let err = submission_error(&err);
-
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::RecipientRefused));
-        let message = err.to_string();
-        assert!(
-            message.contains("a@example.org, b@example.org"),
-            "{message}"
-        );
-
-        let err: JmapEmailSubmissionSetItemError =
-            serde_json::from_value(json!({ "type": "forbiddenToSend" })).unwrap();
-        let err = submission_error(&err);
-        assert_eq!(pimalaya_cli::error::code_of::<ErrorCode>(&err), None);
-    }
-
-    #[test]
-    fn a_duplicate_import_names_the_existing_email() {
-        let output = import_output(json!({
-            "type": "alreadyExists",
-            "existingId": "E1",
-        }));
-
-        assert_eq!(
-            imported(output, CREATED).unwrap(),
-            Imported::Existing(String::from("E1"))
-        );
-    }
-
-    #[test]
-    fn an_import_refusal_names_its_type() {
-        let output = import_output(json!({
-            "type": "overQuota",
-            "description": "Mailbox full.",
-        }));
-
-        let err = imported(output, CREATED).unwrap_err().to_string();
-
-        assert_eq!(err, "Import JMAP message error: overQuota: Mailbox full");
-    }
-
-    /// An `Email/get` of an id the server does not find is `message-not-found`;
-    /// one whose object does not deserialize is unreadable.
-    #[test]
-    fn a_read_of_an_unknown_id_is_not_found() {
-        let output = JmapEmailGetOutput {
-            emails: Vec::new(),
-            unparsed: Vec::new(),
-            not_found: vec![String::from("E9")],
-            new_state: String::from("s"),
-        };
-        let err = email_found(output, "E9").unwrap_err();
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-
-        let output = JmapEmailGetOutput {
-            emails: Vec::new(),
-            unparsed: vec![JmapUnparsed {
-                id: Some(String::from("E9")),
-                error: String::from("invalid type"),
-            }],
-            not_found: Vec::new(),
-            new_state: String::from("s"),
-        };
-        let err = email_found(output, "E9").unwrap_err();
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MessageUnreadable), "{err}");
-    }
-
-    /// A read asks the blob, mailboxes and keywords; an email its mailbox does
-    /// not hold is `message-not-found` (ids are account-wide), as on IMAP.
-    #[test]
-    fn a_read_of_an_email_another_mailbox_holds_is_not_found() {
-        let properties = serde_json::to_value(message_properties()).unwrap();
-        assert_eq!(properties, json!(["blobId", "mailboxIds", "keywords"]));
-
-        let email: JmapEmail = serde_json::from_value(json!({
-            "id": "E1",
-            "blobId": "B1",
-            "mailboxIds": { "I": true },
-        }))
-        .unwrap();
-        assert!(holds(&email, "I"));
-        assert!(!holds(&email, "S"));
-
-        let err = not_held("E1", "sent");
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-        assert!(err.to_string().contains("`sent`"), "{err}");
     }
 
     /// A listing asks for the newest emails first rather than leave the

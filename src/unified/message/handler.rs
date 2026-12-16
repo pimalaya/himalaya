@@ -1,25 +1,17 @@
 //! # Message handler
 //!
-//! Where the MIME bytes a composer produced go: stdout, a mailbox, the
-//! send path, or a mailbox then the send path.
-//!
-//! [`route`] runs one of those and prints its receipt, which is what the
-//! composers want. A caller needing a richer line, `message
-//! add` naming the id it appended, calls [`apply`] and renders the
-//! [`Outcome`] itself.
+//! What became of the MIME bytes a composer produced or `message send` and
+//! `message add` took (stdout, a mailbox, the send path, or a mailbox then
+//! the send path), which [`crate::pim`] routes, and the receipt it prints.
 //!
 //! Under `--json`, a message neither saved nor sent comes out as a
 //! [`MessageTemplateOutput`] rather than raw bytes, so an editor can lay it
 //! out.
 
-use std::{
-    fmt,
-    io::{Write, stdout},
-};
+use std::fmt;
 
 use anyhow::{Error, Result};
 use chrono::{DateTime, FixedOffset};
-use log::debug;
 use mime::{
     header::marker::{BCC, CC, FROM, SUBJECT, TO},
     tree::cst::MimeCst,
@@ -30,22 +22,15 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
     error::{self, ItemError, partial_when, write_item_errors},
     unified::{
         attachment::list::attachments,
-        capability::Capability,
-        client::{EmailClient, SentCopy},
-        email::{
-            address::Address,
-            envelope,
-            flag::{Flag, IanaFlag},
-        },
+        email::{address::Address, envelope},
         message::part,
     },
 };
 
-/// What [`apply`] did with the bytes.
+/// What became of the bytes.
 pub enum Outcome {
     /// Neither saved nor sent, so written to stdout.
     Stdout,
@@ -64,120 +49,17 @@ pub enum Outcome {
     Unsaved(Error),
 }
 
-/// Sends the bytes, saves them, or both, printing nothing.
-///
-/// Both asked, the send goes first so a failed send leaves no copy; a save
-/// failing after it is [`Outcome::Unsaved`], the message having gone out.
-/// With neither, the bytes go to stdout.
-pub fn apply(
-    account: &Account,
-    client: &mut EmailClient,
-    raw: Vec<u8>,
-    flags: &[Flag],
-    save: Option<&str>,
-    send: bool,
-) -> Result<Outcome> {
-    if !send && save.is_none() {
-        let mut out = stdout().lock();
-        out.write_all(&raw)?;
-        return Ok(Outcome::Stdout);
+/// Prints a message neither saved nor sent: its decoded fields under
+/// `--json`, its bytes otherwise.
+pub fn print(printer: &mut impl Printer, raw: Vec<u8>) -> Result<()> {
+    if printer.is_json() {
+        return printer.out(MessageTemplateOutput::parse(&raw)?);
     }
 
-    let mailbox = save.map(|name| account.resolve_mailbox(name));
-
-    if send && client.files_sent_copy() {
-        if let Some(mailbox) = mailbox {
-            debug!("the backend files the sent copy itself, ignoring `{mailbox}`");
-        }
-        client.send_message(None, flags, &raw, false)?;
-        return Ok(Outcome::Saved {
-            id: None,
-            sent: true,
-        });
-    }
-
-    if mailbox.is_some() {
-        client.require(&[Capability::MessageAdd])?;
-    }
-
-    let copy = match send {
-        true => {
-            let sent = mailbox.or_else(|| account.mailbox_alias.get("sent").map(String::as_str));
-            client.send_message(sent, flags, &raw, mailbox.is_some())?
-        }
-        false => SentCopy::Owed,
-    };
-
-    let saved_id = match (mailbox, copy) {
-        (_, SentCopy::Unfiled(err)) => return Ok(Outcome::Unsaved(err)),
-        (Some(_), SentCopy::Filed(id)) => Some(id),
-        (Some(mailbox), SentCopy::Owed) if send => match client.add_message(mailbox, flags, raw) {
-            Ok(id) => Some(id),
-            Err(err) => {
-                let context = format!("Message sent, but saving a copy to {mailbox} failed");
-                return Ok(Outcome::Unsaved(err.context(context)));
-            }
-        },
-        (Some(mailbox), SentCopy::Owed) => Some(client.add_message(mailbox, flags, raw)?),
-        (None, _) => None,
-    };
-
-    Ok(match saved_id {
-        Some(id) => Outcome::Saved { id, sent: send },
-        None => Outcome::Sent,
+    printer.out_bytes(Bytes {
+        data: raw,
+        mime: "message/rfc822".into(),
     })
-}
-
-/// Runs [`route_unprinted`] and prints the receipt it hands back.
-pub fn route(
-    printer: &mut impl Printer,
-    account: &Account,
-    client: &mut EmailClient,
-    raw: Vec<u8>,
-    save: Option<&str>,
-    send: bool,
-) -> Result<()> {
-    match route_unprinted(printer, account, client, raw, save, send)? {
-        Some(output) => output.print(printer),
-        None => Ok(()),
-    }
-}
-
-/// Runs [`apply`] saving with `\Seen` and hands back its receipt, `None`
-/// when it printed the message.
-///
-/// A save failing after the send is an item error beside `sent`.
-pub fn route_unprinted(
-    printer: &mut impl Printer,
-    account: &Account,
-    client: &mut EmailClient,
-    raw: Vec<u8>,
-    save: Option<&str>,
-    send: bool,
-) -> Result<Option<MessageRouteOutput>> {
-    if !send && save.is_none() {
-        if printer.is_json() {
-            printer.out(MessageTemplateOutput::parse(&raw)?)?;
-            return Ok(None);
-        }
-
-        printer.out_bytes(Bytes {
-            data: raw,
-            mime: "message/rfc822".into(),
-        })?;
-        return Ok(None);
-    }
-
-    let queued = client.queues_writes();
-    let outcome = apply(
-        account,
-        client,
-        raw,
-        &[Flag::from_iana(IanaFlag::Seen)],
-        save,
-        send,
-    )?;
-    Ok(MessageRouteOutput::new(outcome, queued))
 }
 
 /// The receipt of a saved or sent message.

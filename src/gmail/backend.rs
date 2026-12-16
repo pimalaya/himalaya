@@ -8,43 +8,36 @@
 
 use std::{collections::BTreeSet, thread, time::Duration};
 
-use anyhow::{Error, Result, anyhow};
+use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
 use io_gmail::v1::{
     batch::{GmailBatchRequest, GmailBatchResponse, GmailBatchResponseError},
     client::GmailRun,
     rest::{
         labels::GmailLabel,
-        messages::{
-            GmailInternalDateSource, GmailMessage, GmailMessageFormat, decode_raw, encode_raw,
-            list::GmailMessageListParams,
-        },
+        messages::{GmailMessage, GmailMessageFormat, list::GmailMessageListParams},
     },
     send::GmailApiError,
 };
-use mime::header::marker::IN_REPLY_TO;
 use pimalaya_cli::sanitize;
-use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::de::DeserializeOwned;
 
 use crate::{
-    error::{ErrorCode, ItemError, message_not_found, missing_message, unknown_message},
+    error::{ErrorCode, ItemError},
     gmail::{
         client::{GmailClient, refusal_of},
         search,
     },
-    unified::{
-        email::{
-            address::{self, Address},
-            envelope::{
-                Envelope, EnvelopePage, normalize_message_id, parse_message_ids, parse_rfc2822_date,
-            },
-            flag::{Flag, FlagOp, IanaFlag},
-            mailbox::{Mailbox, MailboxRole},
-            outcome::Outcome,
-            search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
-            vacation::{Vacation, VacationPatch, date_from_millis},
+    unified::email::{
+        address::{self, Address},
+        envelope::{
+            Envelope, EnvelopePage, normalize_message_id, parse_message_ids, parse_rfc2822_date,
         },
-        message::header::parse_headers,
+        flag::{Flag, IanaFlag},
+        mailbox::{Mailbox, MailboxRole},
+        outcome::Outcome,
+        search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
+        vacation::{Vacation, VacationPatch, date_from_millis},
     },
 };
 
@@ -171,75 +164,6 @@ impl GmailClient {
         Ok(page_cut(ids, start, end))
     }
 
-    /// Applies `flags` via `messages.modify` to the ids the `mailbox` label
-    /// carries, returning how many it modified beside each id's error.
-    ///
-    /// An empty patch (`$Forwarded` has no label) sends nothing, an empty
-    /// `messages.modify` being a wasted request that could still fail.
-    pub fn store_flags(
-        &mut self,
-        mailbox: &str,
-        ids: &[&str],
-        flags: &[Flag],
-        op: FlagOp,
-    ) -> Result<Outcome<usize>> {
-        let (add, remove) = label_patch(flags, op);
-        let found = self.ids_in(mailbox, ids)?;
-
-        if add.is_empty() && remove.is_empty() {
-            return Ok(found.map(|ids| ids.len()));
-        }
-
-        let modified = self.modify_each(&found.value, &add, &remove)?;
-        Ok(modified.after(found.errors))
-    }
-
-    /// The ids of `ids` whose message carries the `mailbox` label, Gmail ids
-    /// being account-wide; any other id is an item error.
-    fn ids_in(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<Vec<String>>> {
-        let answers = self.messages_get_batch(ids, GmailMessageFormat::Minimal)?;
-        Ok(labelled(mailbox, ids, answers))
-    }
-
-    /// Adds and removes labels on each of `ids` through batched
-    /// `messages.modify`.
-    fn modify_each(
-        &mut self,
-        ids: &[String],
-        add: &[String],
-        remove: &[String],
-    ) -> Result<Outcome<usize>> {
-        let requests = ids
-            .iter()
-            .enumerate()
-            .map(|(i, id)| {
-                GmailBatchRequest::message_modify(i, &self.session.user_id, id, add, remove)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        self.write_each(ids, &requests)
-    }
-
-    /// Sends `requests`, one write per message of `ids`, returning how
-    /// many Gmail wrote beside the error of each message it did not.
-    fn write_each(
-        &mut self,
-        ids: &[String],
-        requests: &[GmailBatchRequest],
-    ) -> Result<Outcome<usize>> {
-        let answers = self.batch_each::<IgnoredAny>(requests)?;
-        let mut outcome = Outcome::from(0);
-
-        for (id, answer) in ids.iter().zip(answers) {
-            match answer {
-                Ok(_) => outcome.value += 1,
-                Err(err) => outcome.errors.push(batch_item_error(id, &err)),
-            }
-        }
-
-        Ok(outcome)
-    }
-
     /// Reads the messages of `ids` in `format` through batched
     /// `messages.get`, one answer per id in the order given.
     fn messages_get_batch(
@@ -265,75 +189,6 @@ impl GmailClient {
         requests: &[GmailBatchRequest],
     ) -> Result<Vec<Result<T, GmailBatchResponseError>>> {
         batch_all(requests, |batch| Ok(self.batch(batch)?))
-    }
-
-    /// Fetches one message's raw RFC 5322 bytes (format=RAW) with the flags
-    /// its labels carry.
-    ///
-    /// The id names the message account-wide, so a message not carrying the
-    /// `mailbox` label is not found, as on the backends of per-mailbox ids.
-    pub fn get_message(
-        &mut self,
-        mailbox: &str,
-        id: &str,
-        seen: bool,
-    ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        let message =
-            match self
-                .app
-                .gmail_message_get(&mut self.session, id, GmailMessageFormat::Raw, &[])
-            {
-                Ok(message) => message,
-                Err(err) if err.api().is_some_and(is_unknown_id) => {
-                    return Err(unknown_message(id, err));
-                }
-                Err(err) => return Err(err.into()),
-            };
-        if !holds_label(&message.label_ids, mailbox)
-            && !holds_label(&message.label_ids, &self.resolve_mailbox_id(mailbox)?)
-        {
-            return Err(not_in_label(id, mailbox));
-        }
-        let raw = message
-            .raw
-            .ok_or_else(|| anyhow!("Gmail message has no raw payload"))?;
-        let raw = decode_raw(&raw)
-            .map_err(|err| anyhow!("Gmail raw message could not be decoded: {err}"))?;
-        let mut flags = flags_from_labels(&message.label_ids);
-
-        if seen {
-            let seen = Flag::from_iana(IanaFlag::Seen);
-            flags.insert(seen.clone());
-            let (add, remove) = label_patch(&[seen], FlagOp::Add);
-            self.app
-                .gmail_message_modify(&mut self.session, id, &add, &remove)?;
-        }
-
-        Ok((raw, flags))
-    }
-
-    /// Appends a raw message under the `mailbox` label through
-    /// `messages.insert`, returning the id Gmail assigned.
-    ///
-    /// The flags become labels (unseen is `UNREAD`) and its own `Date:`
-    /// dates it, as IMAP `APPEND`; it is filed without sending or filters,
-    /// in the thread of the message it answers.
-    pub fn add_message(&mut self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
-        let (mut label_ids, _) = label_patch(flags, FlagOp::Set);
-        label_ids.insert(0, mailbox.to_string());
-
-        let message = GmailMessage {
-            thread_id: self.reply_thread_id(&raw)?,
-            raw: Some(encode_raw(&raw)),
-            label_ids,
-            ..Default::default()
-        };
-        let source = Some(GmailInternalDateSource::DateHeader);
-
-        Ok(self
-            .app
-            .gmail_message_insert(&mut self.session, &message, source, false)?
-            .id)
     }
 
     /// Reads the auto-reply (`settings.getVacation`), its window in UTC.
@@ -381,78 +236,6 @@ impl GmailClient {
 
         self.get_vacation()
     }
-
-    /// Sends a raw message via `messages.send`, which also stores it in Sent,
-    /// in the thread it answers, returning the sent message's id.
-    pub fn send_message(&mut self, raw: &[u8]) -> Result<String> {
-        let message = GmailMessage {
-            thread_id: self.reply_thread_id(raw)?,
-            raw: Some(encode_raw(raw)),
-            ..Default::default()
-        };
-        Ok(self.app.gmail_message_send(&mut self.session, &message)?.id)
-    }
-
-    /// Files the sent message `id` under the `mailbox` label with `flags`,
-    /// in place of a second copy: Gmail already files it under `SENT`.
-    pub fn file_sent(&mut self, id: &str, mailbox: &str, flags: &[Flag]) -> Result<()> {
-        let (mut add, remove) = label_patch(flags, FlagOp::Add);
-        if mailbox != SENT {
-            add.push(mailbox.to_string());
-        }
-
-        if !add.is_empty() || !remove.is_empty() {
-            self.app
-                .gmail_message_modify(&mut self.session, id, &add, &remove)?;
-        }
-
-        Ok(())
-    }
-
-    /// The thread of the first `In-Reply-To:` parent of `raw` the account
-    /// holds, found by `rfc822msgid:`, `None` when none is.
-    ///
-    /// Gmail threads a message given its `threadId` only, headers alone
-    /// starting a new thread.
-    fn reply_thread_id(&mut self, raw: &[u8]) -> Result<Option<String>> {
-        for parent in reply_parents(raw) {
-            let q = format!("rfc822msgid:{parent}");
-            let params = GmailMessageListParams {
-                q: Some(&q),
-                max_results: Some(1),
-                include_spam_trash: true,
-                ..Default::default()
-            };
-
-            let messages = self
-                .app
-                .gmail_message_list(&mut self.session, &params)?
-                .messages;
-            if let Some(thread_id) = messages.into_iter().find_map(|m| m.thread_id) {
-                return Ok(Some(thread_id));
-            }
-        }
-
-        Ok(None)
-    }
-}
-
-/// The `In-Reply-To:` ids of `raw` a Gmail query can carry, one holding a
-/// space, quote, brace or parenthesis skipped rather than read as operator.
-fn reply_parents(raw: &[u8]) -> Vec<String> {
-    let message = parse_headers(raw);
-
-    message
-        .root
-        .header::<IN_REPLY_TO>()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|id| normalize_message_id(id))
-        .filter(|id| {
-            id.chars()
-                .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '{' | '}' | '(' | ')'))
-        })
-        .collect()
 }
 
 /// The first `wanted` ids of a listing, fewer when it ends first.
@@ -503,17 +286,6 @@ fn page_cut(mut ids: Vec<String>, start: usize, end: usize) -> (Vec<String>, boo
     let more = ids.len() > end;
     ids.truncate(end);
     (ids.split_off(start.min(ids.len())), more)
-}
-
-/// Whether a message carrying `label_ids` carries the label `label`.
-fn holds_label(label_ids: &[String], label: &str) -> bool {
-    label_ids.iter().any(|held| held == label)
-}
-
-/// The `message-not-found` of the message `id` read in the `mailbox` label
-/// it does not carry.
-fn not_in_label(id: &str, mailbox: &str) -> Error {
-    message_not_found(format!("Message `{id}` not found in `{mailbox}`"))
 }
 
 /// Whether listing `mailbox` requires `includeSpamTrash`: Gmail hides
@@ -613,31 +385,6 @@ fn listed(
         match answer {
             Ok(message) => outcome.value.push(envelope_from(message)),
             Err(err) if err.is_not_found() => continue,
-            Err(err) => outcome.errors.push(batch_item_error(id, &err)),
-        }
-    }
-
-    outcome
-}
-
-/// The ids of `ids` whose message in `answers` carries the `mailbox` label,
-/// beside each other one's error.
-fn labelled(
-    mailbox: &str,
-    ids: &[&str],
-    answers: Vec<Result<GmailMessage, GmailBatchResponseError>>,
-) -> Outcome<Vec<String>> {
-    let mut outcome = Outcome::from(Vec::with_capacity(ids.len()));
-
-    for (id, answer) in ids.iter().zip(answers) {
-        match answer {
-            Ok(message) if message.label_ids.iter().any(|label| label == mailbox) => {
-                outcome.value.push(id.to_string());
-            }
-            Ok(_) => outcome.errors.push(missing_message(id)),
-            Err(GmailBatchResponseError::Api(err)) if is_unknown_id(&err) => {
-                outcome.errors.push(missing_message(id));
-            }
             Err(err) => outcome.errors.push(batch_item_error(id, &err)),
         }
     }
@@ -774,99 +521,6 @@ fn flags_from_labels(label_ids: &[String]) -> BTreeSet<Flag> {
     flags
 }
 
-/// Translates a flag-store operation into Gmail `(addLabelIds,
-/// removeLabelIds)`.
-///
-/// `\Seen` maps to the absence of `UNREAD`, so its polarity is inverted;
-/// custom keywords pass through as label ids. `\Draft` is dropped like
-/// flags Gmail lacks, Gmail refusing `DRAFT` from a client in either list.
-fn label_patch(flags: &[Flag], op: FlagOp) -> (Vec<String>, Vec<String>) {
-    let mut add = Vec::new();
-    let mut remove = Vec::new();
-
-    match op {
-        FlagOp::Add => {
-            for flag in flags {
-                if let Some((label, inverted)) = label_of(flag) {
-                    if inverted { &mut remove } else { &mut add }.push(label);
-                }
-            }
-        }
-        FlagOp::Remove => {
-            for flag in flags {
-                if let Some((label, inverted)) = label_of(flag) {
-                    if inverted { &mut add } else { &mut remove }.push(label);
-                }
-            }
-        }
-        FlagOp::Set => {
-            target(
-                flags.iter().any(Flag::is_seen),
-                UNREAD,
-                true,
-                &mut add,
-                &mut remove,
-            );
-            target(
-                flags.iter().any(Flag::is_flagged),
-                STARRED,
-                false,
-                &mut add,
-                &mut remove,
-            );
-            target(
-                flags.iter().any(Flag::is_important),
-                IMPORTANT,
-                false,
-                &mut add,
-                &mut remove,
-            );
-            target(
-                flags.iter().any(Flag::is_junk),
-                SPAM,
-                false,
-                &mut add,
-                &mut remove,
-            );
-
-            for flag in flags {
-                if flag.iana().is_none() {
-                    add.push(flag.raw().to_string());
-                }
-            }
-        }
-    }
-
-    (add, remove)
-}
-
-/// Maps a unified flag to its Gmail `(label, inverted)` pair, or `None`
-/// when Gmail has no equivalent and the flag should be dropped.
-fn label_of(flag: &Flag) -> Option<(String, bool)> {
-    match flag.iana() {
-        Some(IanaFlag::Seen) => Some((UNREAD.into(), true)),
-        Some(IanaFlag::Flagged) => Some((STARRED.into(), false)),
-        Some(IanaFlag::Important) => Some((IMPORTANT.into(), false)),
-        Some(IanaFlag::Draft) => Some((DRAFT.into(), false)),
-        Some(IanaFlag::Junk) => Some((SPAM.into(), false)),
-        Some(_) => None,
-        None => Some((flag.raw().to_string(), false)),
-    }
-}
-
-/// Pushes `label` onto `add` or `remove` so its final presence matches
-/// `wanted`, honouring the inverted polarity of `UNREAD`.
-fn target(
-    wanted: bool,
-    label: &str,
-    inverted: bool,
-    add: &mut Vec<String>,
-    remove: &mut Vec<String>,
-) {
-    let present = wanted ^ inverted;
-    if present { add } else { remove }.push(label.into());
-}
-
 /// Parses an RFC 5322 address-list header value into unified addresses,
 /// as every other backend reads one.
 fn parse_addresses(raw: &str) -> Vec<Address> {
@@ -885,11 +539,7 @@ mod tests {
 
     use crate::{
         error::{ErrorCode, ItemError},
-        gmail::backend::{
-            batch_all, batch_item_error, is_unknown_id, label_patch, labelled, listed,
-            parse_addresses, reply_parents,
-        },
-        unified::email::flag::{Flag, FlagOp, IanaFlag},
+        gmail::backend::{batch_all, batch_item_error, is_unknown_id, listed, parse_addresses},
     };
 
     /// A quoted comma names one address, groups flatten and an empty one
@@ -1081,49 +731,6 @@ mod tests {
         );
     }
 
-    /// An id Gmail does not know, or whose message lacks the label, is not
-    /// found; a 403 throttle is a rate limit, not a refusal.
-    #[test]
-    fn a_lookup_keeps_the_ids_carrying_the_label() {
-        let ids = ["in", "elsewhere", "unknown", "malformed", "throttled"];
-        let answers = vec![
-            Ok(message("in", &["Label_1"])),
-            Ok(message("elsewhere", &["INBOX"])),
-            Err(refused(404, "notFound")),
-            Err(GmailBatchResponseError::Api(api_error(
-                400,
-                "Invalid id value",
-            ))),
-            Err(refused(403, "userRateLimitExceeded")),
-        ];
-
-        let outcome = labelled("Label_1", &ids, answers);
-
-        assert_eq!(outcome.value, ["in"]);
-        assert_eq!(
-            codes(&outcome.errors),
-            [
-                (Some("elsewhere"), Some(ErrorCode::MessageNotFound)),
-                (Some("unknown"), Some(ErrorCode::MessageNotFound)),
-                (Some("malformed"), Some(ErrorCode::MessageNotFound)),
-                (Some("throttled"), Some(ErrorCode::RateLimited)),
-            ]
-        );
-        assert_eq!(
-            outcome.errors[3].sources,
-            ["HTTP 403", "userRateLimitExceeded"]
-        );
-    }
-
-    #[test]
-    fn a_flag_set_leaves_the_draft_label_alone() {
-        let flagged = Flag::from_iana(IanaFlag::Flagged);
-        let (add, remove) = label_patch(&[flagged], FlagOp::Set);
-
-        assert_eq!(add, ["UNREAD", "STARRED"]);
-        assert_eq!(remove, ["IMPORTANT", "SPAM"]);
-    }
-
     #[test]
     fn unknown_ids_are_told_from_other_failures() {
         assert!(is_unknown_id(&api_error(
@@ -1134,21 +741,11 @@ mod tests {
         assert!(!is_unknown_id(&api_error(400, "Invalid label: DRAFT")));
         assert!(!is_unknown_id(&api_error(403, "Forbidden")));
     }
-
-    #[test]
-    fn a_reply_names_the_parents_a_query_can_carry() {
-        let raw = b"In-Reply-To: <a@x.org> <{d}@x.org> <e@x.org>\r\n\r\nbody\r\n";
-        assert_eq!(reply_parents(raw), ["a@x.org", "e@x.org"]);
-        assert!(reply_parents(b"Subject: hi\r\n\r\nbody\r\n").is_empty());
-    }
 }
 
 #[cfg(test)]
 mod script_tests {
-    use crate::{
-        error::ErrorCode,
-        gmail::backend::{holds_label, list_ids, not_in_label, page_cut, page_window},
-    };
+    use crate::gmail::backend::{list_ids, page_cut, page_window};
 
     /// The ids of a listing as a closure answers them: each call's
     /// arguments recorded, `pages` served in order, `[]` past them.
@@ -1237,19 +834,5 @@ mod script_tests {
 
         assert_eq!(ids.len(), 501);
         assert_eq!(asked, [(500, None), (1, Some("T".into()))]);
-    }
-
-    /// A message not carrying the read's label is `message-not-found`
-    /// though Gmail ids are account-wide, the error naming the mailbox.
-    #[test]
-    fn a_read_of_a_message_another_label_holds_is_not_found() {
-        let inbox = ids(&["INBOX", "UNREAD"]);
-        assert!(holds_label(&inbox, "INBOX"));
-        assert!(!holds_label(&inbox, "SENT"));
-
-        let err = not_in_label("m1", "sent");
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
-        assert_eq!(err.to_string(), "Message `m1` not found in `sent`");
     }
 }

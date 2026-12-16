@@ -152,18 +152,6 @@ impl Flag {
     pub fn is_flagged(&self) -> bool {
         matches!(self.iana, Some(IanaFlag::Flagged))
     }
-
-    /// Whether this is `$Junk`.
-    #[cfg(feature = "gmail")]
-    pub fn is_junk(&self) -> bool {
-        matches!(self.iana, Some(IanaFlag::Junk))
-    }
-
-    /// Whether this is `$Important`.
-    #[cfg(any(feature = "gmail", feature = "msgraph"))]
-    pub fn is_important(&self) -> bool {
-        matches!(self.iana, Some(IanaFlag::Important))
-    }
 }
 
 impl PartialEq for Flag {
@@ -333,7 +321,5 @@ mod tests {
     fn predicates_match_iana_only() {
         assert!(Flag::from_iana(IanaFlag::Seen).is_seen());
         assert!(!Flag::from_raw("seen-ish").is_seen());
-        #[cfg(feature = "gmail")]
-        assert!(Flag::from_iana(IanaFlag::Junk).is_junk());
     }
 }

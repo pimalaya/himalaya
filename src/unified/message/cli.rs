@@ -7,10 +7,9 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    pim::Opened,
     unified::{
         capability::{self, Capability},
-        client::EmailClient,
         message::{
             add::MessageAddCommand, compose::MessageComposeCommand, copy::MessageCopyCommand,
             delete::MessageDeleteCommand, forward::MessageForwardCommand, mv::MessageMoveCommand,
@@ -101,18 +100,13 @@ impl MessageCommand {
         }
     }
 
-    /// Runs the subcommand against the active account's client.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
+    /// Runs the subcommand over the account opened for it.
+    pub fn execute(self, printer: &mut impl Printer, opened: &mut Opened) -> Result<()> {
         match self {
-            Self::Compose(cmd) => cmd.execute(printer, account, client),
-            Self::Forward(cmd) => cmd.execute(printer, account, client),
+            Self::Compose(cmd) => cmd.execute(printer, opened),
+            Self::Forward(cmd) => cmd.execute(printer, opened),
             Self::Parse(cmd) => cmd.execute(printer),
-            Self::Reply(cmd) => cmd.execute(printer, account, client),
+            Self::Reply(cmd) => cmd.execute(printer, opened),
             Self::Add(_)
             | Self::Copy(_)
             | Self::Delete(_)

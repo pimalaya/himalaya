@@ -2,8 +2,9 @@
 //!
 //! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
 //! `envelope list`, `flag add`, `flag remove`, `flag set`, `message read`,
-//! `message send`, `message add`, `message copy`, `message move`,
-//! `message delete`, `attachment list` and `attachment download` over
+//! `message compose`, `message reply`, `message forward`, `message send`,
+//! `message add`, `message copy`, `message move`, `message delete`,
+//! `attachment list` and `attachment download` over
 //! io-pim's contract: the account's storage opened as one of the backends
 //! the libraries bind (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and
 //! pimdir in Himalaya) before the command, its secrets resolved ahead, the
@@ -96,7 +97,8 @@ use crate::{
     account::context::Account,
     app::{App, AppVocab},
     cli::resolve_account,
-    error::{ErrorCode, ItemError, coded, page_token_invalid, partial_when, write_item_errors},
+    config::{AccountConfig, sasl::SaslConfig},
+    error::{ErrorCode, ItemError, page_token_invalid, partial_when, write_item_errors},
     listing::counts,
     session::{Session, SessionAccount},
     unified::{
@@ -115,8 +117,9 @@ use crate::{
         },
         message::{
             add::MessageAddCommand,
+            cli::MessageCommand,
             delete::MessageDeleteCommand,
-            handler::{MessageRouteOutput, Outcome as MessageOutcome},
+            handler::{self, MessageRouteOutput, Outcome as MessageOutcome},
             read::MessageReadCommand,
             send::MessageSendCommand,
         },
@@ -131,12 +134,6 @@ use crate::{
     config::jmap::{JmapAuthConfig, JmapConfig},
     jmap::client::parse_server_url,
 };
-#[cfg(network)]
-use crate::{
-    config::sasl::SaslConfig,
-    net::{self, NetBackend},
-    secret,
-};
 #[cfg(feature = "smtp")]
 use crate::{
     config::smtp::SmtpConfig,
@@ -144,6 +141,11 @@ use crate::{
 };
 #[cfg(feature = "mbox")]
 use crate::{mbox::client::mbox_session, mcp};
+#[cfg(network)]
+use crate::{
+    net::{self, NetBackend},
+    secret,
+};
 
 /// The size each read buffer starts at, in octets.
 const BUFFER_SIZE: usize = 16 * 1024;
@@ -199,17 +201,12 @@ impl Storage {
 
     /// Tells a storage queuing its sends for a sync engine (pimdir) the
     /// mailbox it queues the next one under and whether it carries the
-    /// copy; whether it queues.
-    fn queue(&mut self, _outbox: Option<&str>, _copy: bool) -> bool {
-        match *self {
-            #[cfg(feature = "pimdir")]
-            Self::Pimdir(ref mut pimdir) => {
-                pimdir.outbox = _outbox.map(String::from);
-                pimdir.copy = _copy;
-                true
-            }
-            #[allow(unreachable_patterns)]
-            _ => false,
+    /// copy.
+    fn queue(&mut self, _outbox: Option<&str>, _copy: bool) {
+        #[cfg(feature = "pimdir")]
+        if let Self::Pimdir(pimdir) = self {
+            pimdir.outbox = _outbox.map(String::from);
+            pimdir.copy = _copy;
         }
     }
 
@@ -651,73 +648,6 @@ impl fmt::Display for EnvelopeListOutput {
     }
 }
 
-/// The `message send` receipt: the copy's id and whether one was saved,
-/// whether the message was sent or queued for a sync engine to send, and
-/// the failure of a copy saved after the send; its schema v3's
-/// [`MessageRouteOutput`] one.
-#[derive(Serialize)]
-pub struct SendOutput {
-    /// The id of the saved copy, `null` when not saved or not returned by
-    /// the backend.
-    pub id: Option<String>,
-    /// Whether a copy was saved to a mailbox.
-    pub saved: bool,
-    /// Whether the message was sent, `false` while a sync engine has its
-    /// send queued.
-    pub sent: bool,
-    /// Whether a sync engine applies the write later rather than now.
-    pub queued: bool,
-    /// What failed after the message went out (its copy): the command then
-    /// exits 3, and sending again would send twice.
-    pub errors: Vec<ItemError>,
-}
-
-impl SendOutput {
-    /// The receipt of a sent message, `filed` its copy asked in `mailbox`,
-    /// `None` when not asked, its writes `queued` for a sync engine.
-    fn new(filed: Option<Result<Option<String>>>, mailbox: Option<&str>, queued: bool) -> Self {
-        let (id, saved, errors) = match filed {
-            None => (None, false, Vec::new()),
-            Some(Ok(id)) => (id, true, Vec::new()),
-            Some(Err(err)) => {
-                let mailbox = mailbox.unwrap_or_default();
-                let text = format!("Message sent, but saving a copy to {mailbox} failed");
-                let error = ItemError::new(None, &coded(err.context(text)));
-                (None, false, vec![error])
-            }
-        };
-
-        Self {
-            id,
-            saved,
-            sent: !queued,
-            queued,
-            errors,
-        }
-    }
-}
-
-impl fmt::Display for SendOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.queued {
-            let what = if self.saved {
-                "saving and sending"
-            } else {
-                "sending"
-            };
-            writeln!(f, "Message queued for {what}")?;
-            return write_item_errors(f, &self.errors);
-        }
-
-        let done = if self.saved { "saved and sent" } else { "sent" };
-        match &self.id {
-            Some(id) => writeln!(f, "Message {id} successfully {done}")?,
-            None => writeln!(f, "Message successfully {done}")?,
-        }
-        write_item_errors(f, &self.errors)
-    }
-}
-
 /// The `message copy` and `message move` output: how many messages were
 /// copied or moved.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -841,6 +771,75 @@ impl Opened {
             Some(Storage::Imap(imap)) => imap.session.as_ref().is_some_and(ImapSession::is_lost),
             _ => false,
         }
+    }
+
+    /// The merged settings of the account.
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
+    /// The backends the account resolved to.
+    pub fn resolution(&self) -> &Resolution {
+        &self.resolution
+    }
+
+    /// Opens the storage, when the account has one, before the command.
+    fn connect(&mut self) -> Result<()> {
+        if let Some(storage) = &mut self.storage {
+            self.app.run(|io| storage.open(io)).map_err(report)?;
+        }
+        Ok(())
+    }
+
+    /// The raw message `id` of `mailbox`, the source of a reply or a
+    /// forward, left unseen.
+    pub fn message_get(&mut self, mailbox: &str, id: &str) -> Result<Vec<u8>> {
+        let storage = stored(&mut self.storage)?;
+        let message = self
+            .app
+            .run(|io| storage.message_get(io, mailbox, id, false));
+        Ok(message?.raw)
+    }
+
+    /// Adds the keyword `flag` to the message `id` of `mailbox`: the error
+    /// of the message when not flagged.
+    pub fn flag_add(
+        &mut self,
+        mailbox: &str,
+        id: &str,
+        flag: PimFlagIana,
+    ) -> Result<Vec<ItemError>> {
+        let storage = stored(&mut self.storage)?;
+        let (ids, flags, op) = ([id], [PimFlag::from_iana(flag)], PimFlagOp::Add);
+        let written = self
+            .app
+            .run(|io| storage.flag_write(io, mailbox, &ids, &flags, op))?;
+        Ok(sorted_errors(written.errors, &ids))
+    }
+
+    /// Prints a composed message, or saves it in `save` (or where
+    /// `message.send.save-copy` puts a sent one, unless `no_save`) flagged
+    /// seen, sends it, or both, as [`route`] does: the receipt, `None` once
+    /// printed.
+    pub fn route(
+        &mut self,
+        printer: &mut impl Printer,
+        message: Vec<u8>,
+        save: Option<&str>,
+        no_save: bool,
+        send: bool,
+    ) -> Result<Option<MessageRouteOutput>> {
+        let save = self
+            .account
+            .resolve_save(save, no_save, send)
+            .map(String::from);
+        if !send && save.is_none() {
+            handler::print(printer, message)?;
+            return Ok(None);
+        }
+
+        let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
+        route(self, &message, &flags, save.as_deref(), send)
     }
 }
 
@@ -1066,77 +1065,48 @@ pub fn message_send(
         capabilities.insert(0, Capability::SubmitCopy);
     }
     kept(session, &capabilities, cmd.no_save, |opened| {
-        let sender = opened.resolution.sender;
-
-        if let Some(storage) = &mut opened.storage {
-            opened.app.run(|io| storage.open(io)).map_err(report)?;
-        }
-
+        opened.connect()?;
         let message = cmd.message.parse()?;
-        let account = &opened.account;
-        let save = account.resolve_save(cmd.save.as_deref(), cmd.no_save, true);
-        let mut mailbox = save.map(|mailbox| account.resolve_mailbox(mailbox).to_string());
-        if sender == Some(Backend::Msgraph) {
-            mailbox.get_or_insert_with(|| String::from("sent"));
-        } else if mailbox.is_some() {
-            opened.resolution.require(&[Capability::MessageAdd])?;
-        }
-
+        let save = opened
+            .account
+            .resolve_save(cmd.save.as_deref(), cmd.no_save, true);
+        let save = save.map(String::from);
         let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
-        let mailbox = mailbox.as_deref();
-        let (filed, queued) = deliver(opened, mailbox, &message, &flags)?;
-        let output = SendOutput::new(filed, mailbox, queued);
-        printer.out(&output)?;
-        partial_when(&output.errors)
+        let routed = route(opened, &message, &flags, save.as_deref(), true)?;
+        routed.map_or(Ok(()), |output| output.print(printer))
     })
 }
 
 /// Adds a raw message to a mailbox, its alias resolved, with the flags
 /// asked; with `--send`, sends it first and files it there as `message
-/// send --save` does, a backend filing its sent messages itself (Graph)
-/// keeping its own copy.
+/// send --save` does.
 pub fn message_add(
     printer: &mut impl Printer,
     session: &mut Session,
     cmd: MessageAddCommand,
 ) -> Result<()> {
     kept(session, &cmd.capabilities(), false, |opened| {
-        if let Some(storage) = &mut opened.storage {
-            opened.app.run(|io| storage.open(io)).map_err(report)?;
-        }
-
+        opened.connect()?;
         let message = cmd.message.parse()?;
-        let mailbox = opened.account.resolve_mailbox(&cmd.mailbox).to_string();
         let flags = Vec::from_iter(cmd.flag.iter().map(PimFlag::from));
-        let queued = opened.storage.as_ref().is_some_and(Storage::queues);
+        let routed = route(opened, &message, &flags, Some(&cmd.mailbox), cmd.send)?;
+        routed.map_or(Ok(()), |output| output.print(printer))
+    })
+}
 
-        let outcome = if !cmd.send {
-            let storage = stored(&mut opened.storage)?;
-            let added = opened
-                .app
-                .run(|io| storage.message_add(io, &mailbox, &message, &flags));
-            MessageOutcome::Saved {
-                id: added?,
-                sent: false,
-            }
-        } else {
-            if opened.resolution.sender != Some(Backend::Msgraph) {
-                opened.resolution.require(&[Capability::MessageAdd])?;
-            }
-            match deliver(opened, Some(&mailbox), &message, &flags)?.0 {
-                Some(Ok(id)) => MessageOutcome::Saved { id, sent: true },
-                Some(Err(err)) => {
-                    let text = format!("Message sent, but saving a copy to {mailbox} failed");
-                    MessageOutcome::Unsaved(err.context(text))
-                }
-                None => MessageOutcome::Sent,
-            }
-        };
-
-        match MessageRouteOutput::new(outcome, queued) {
-            Some(output) => output.print(printer),
-            None => Ok(()),
-        }
+/// Builds a message from the flags of `message compose`, `reply` or
+/// `forward`, a reply or a forward reading its source first, then prints,
+/// saves or sends it; a sent reply flags its source answered, a sent
+/// forward its source forwarded.
+pub fn message_compose(
+    printer: &mut impl Printer,
+    session: &mut Session,
+    cmd: MessageCommand,
+) -> Result<()> {
+    let (capabilities, no_copy) = (cmd.capabilities(), cmd.keeps_no_copy());
+    kept(session, &capabilities, no_copy, |opened| {
+        opened.connect()?;
+        cmd.execute(printer, opened)
     })
 }
 
@@ -1279,23 +1249,66 @@ pub fn attachment(
     })
 }
 
+/// Saves `message` with `flags` in `save`, its alias resolved, sends it,
+/// or both, as v3's handler did: the send first, a sender filing every
+/// copy itself (Graph) keeping its own whatever is asked, a copy failing
+/// after the send an item error; the receipt, `None` with neither.
+fn route(
+    opened: &mut Opened,
+    message: &[u8],
+    flags: &[PimFlag],
+    save: Option<&str>,
+    send: bool,
+) -> Result<Option<MessageRouteOutput>> {
+    let mut mailbox = save.map(|mailbox| opened.account.resolve_mailbox(mailbox).to_string());
+    if send && opened.resolution.sender == Some(Backend::Msgraph) {
+        mailbox.get_or_insert_with(|| String::from("sent"));
+    } else if mailbox.is_some() {
+        opened.resolution.require(&[Capability::MessageAdd])?;
+    }
+
+    let outcome = match mailbox.as_deref() {
+        None if !send => MessageOutcome::Stdout,
+        Some(mailbox) if !send => {
+            let storage = stored(&mut opened.storage)?;
+            let added = opened
+                .app
+                .run(|io| storage.message_add(io, mailbox, message, flags));
+            MessageOutcome::Saved {
+                id: added?,
+                sent: false,
+            }
+        }
+        mailbox => match deliver(opened, mailbox, message, flags)? {
+            Some(Ok(id)) => MessageOutcome::Saved { id, sent: true },
+            Some(Err(err)) => {
+                let mailbox = mailbox.unwrap_or_default();
+                let text = format!("Message sent, but saving a copy to {mailbox} failed");
+                MessageOutcome::Unsaved(err.context(text))
+            }
+            None => MessageOutcome::Sent,
+        },
+    };
+
+    let queued = opened.storage.as_ref().is_some_and(Storage::queues);
+    Ok(MessageRouteOutput::new(outcome, queued))
+}
+
 /// Sends `message` through the sender, then files its copy in `mailbox`
 /// with `flags` when given, a storage queuing its sends (pimdir) told the
-/// mailbox first: the filing, `None` when no copy is asked, and whether
-/// the storage queues.
+/// mailbox first: the filing, `None` when no copy is asked.
 fn deliver(
     opened: &mut Opened,
     mailbox: Option<&str>,
     message: &[u8],
     flags: &[PimFlag],
-) -> Result<(Option<Result<Option<String>>>, bool)> {
+) -> Result<Option<Result<Option<String>>>> {
     let sent = opened.account.mailbox_alias.get("sent");
     let outbox = mailbox.or(sent.map(String::as_str));
     let copy = mailbox.is_some();
-    let queued = opened
-        .storage
-        .as_mut()
-        .is_some_and(|s| s.queue(outbox, copy));
+    if let Some(storage) = &mut opened.storage {
+        storage.queue(outbox, copy);
+    }
 
     #[cfg(feature = "smtp")]
     let smtp = opened.smtp.clone();
@@ -1318,7 +1331,7 @@ fn deliver(
     };
 
     let storage = opened.storage.as_mut();
-    let sent = opened.app.run(|io| {
+    opened.app.run(|io| {
         send(
             io,
             #[cfg(feature = "smtp")]
@@ -1328,8 +1341,7 @@ fn deliver(
             message,
             flags,
         )
-    });
-    Ok((sent?, queued))
+    })
 }
 
 /// Submits `message` through `smtp` when given, else through the storage
@@ -1405,6 +1417,7 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         resolution.require_no_copy()?;
     }
 
+    let logins = logins(&account_config);
     #[cfg(network)]
     let (mut resolver, memo) = (SecretResolver::new(), Arc::default());
     #[cfg(feature = "smtp")]
@@ -1488,7 +1501,10 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
     };
 
     app.buffers = ReadBuffers::new(BUFFER_SIZE, limit);
-    let account = Account::from(config).merge(Account::from(account_config));
+    let account = Account {
+        logins,
+        ..Account::from(config).merge(Account::from(account_config))
+    };
 
     Ok(Opened {
         name,
@@ -1504,6 +1520,34 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         #[cfg(network)]
         memo,
     })
+}
+
+/// The addresses the account logs in as, each once: the IMAP and SMTP SASL
+/// user names holding an `@` (for PLAIN the acted-as identity too).
+fn logins(account_config: &AccountConfig) -> Vec<String> {
+    let blocks = [
+        account_config.imap.as_ref().and_then(|c| c.sasl.as_ref()),
+        account_config.smtp.as_ref().and_then(|c| c.sasl.as_ref()),
+    ];
+    let mut logins: Vec<String> = Vec::new();
+
+    for sasl in blocks.into_iter().flatten() {
+        let names = match sasl {
+            SaslConfig::Anonymous(_) => vec![],
+            SaslConfig::Login(config) => vec![Some(&config.username)],
+            SaslConfig::Plain(config) => vec![Some(&config.authcid), config.authzid.as_ref()],
+            SaslConfig::Oauthbearer(config) => vec![Some(&config.username)],
+            SaslConfig::Xoauth2(config) => vec![Some(&config.username)],
+            SaslConfig::ScramSha256(config) => vec![Some(&config.username)],
+        };
+        for name in names.into_iter().flatten() {
+            if name.contains('@') && !logins.contains(name) {
+                logins.push(name.clone());
+            }
+        }
+    }
+
+    logins
 }
 
 /// The storage of an account the resolver gave one, which it refused
@@ -1789,4 +1833,38 @@ pub fn report(err: PimError) -> anyhow::Error {
     let innermost = anyhow!(chain.next().unwrap_or_default());
     let err = chain.fold(innermost, |err, text| err.context(text));
     with_code(err, move |_| code)
+}
+
+#[cfg(test)]
+mod tests {
+    use pimalaya_config::toml::TomlConfig;
+
+    use crate::config::Config;
+
+    /// An account's logins are its IMAP and SMTP SASL user names reading
+    /// as addresses, each once.
+    #[test]
+    fn the_logins_are_the_sasl_names_holding_an_address() {
+        let toml = "[accounts.icloud]\n\
+                    imap.server = \"imap.example.org\"\n\
+                    imap.sasl.plain.username = \"me@example.org\"\n\
+                    imap.sasl.plain.password.raw = \"x\"\n\
+                    imap.sasl.plain.authzid = \"shared@example.org\"\n\
+                    smtp.server = \"smtp.example.org\"\n\
+                    smtp.sasl.login.username = \"me@example.org\"\n\
+                    smtp.sasl.login.password.raw = \"x\"\n\
+                    [accounts.local]\n\
+                    imap.server = \"imap.example.org\"\n\
+                    imap.sasl.login.username = \"me\"\n\
+                    imap.sasl.login.password.raw = \"x\"\n";
+
+        let mut config: Config = toml::from_str(toml).unwrap();
+        let (_, icloud) = config.take_account(Some("icloud")).unwrap();
+        assert_eq!(
+            super::logins(&icloud),
+            ["me@example.org", "shared@example.org"]
+        );
+        let (_, local) = config.take_account(Some("local")).unwrap();
+        assert!(super::logins(&local).is_empty());
+    }
 }

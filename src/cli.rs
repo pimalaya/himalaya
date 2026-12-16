@@ -205,35 +205,25 @@ pub fn welcome<'a>(
 /// first when the account does not serve what it reaches.
 ///
 /// Checked before connecting, so a refusal costs no connection or kept
-/// client; no transport at all is left to the client's error. `no_copy` is
-/// `--no-save`, which a transport filing every sent message refuses.
+/// client; no transport at all is left to the client's error.
 #[cfg(any(backend, feature = "smtp"))]
 fn run_shared<P: Printer>(
     printer: &mut P,
     session: &mut Session,
     capabilities: Vec<Capability>,
-    no_copy: bool,
     command: impl FnOnce(&mut P, &mut Account, &mut EmailClient) -> Result<()>,
 ) -> Result<()> {
     let account = session.account;
     let backend = account.backend;
 
-    let require = |resolution: &Resolution| {
-        resolution.require(&capabilities)?;
-        match no_copy {
-            true => resolution.require_no_copy(),
-            false => Ok(()),
-        }
-    };
-
     if let Some((_, client)) = &session.email {
-        require(client.resolution())?;
+        client.resolution().require(&capabilities)?;
     }
 
     let build = |config, name: String, account_config| {
         let resolution = Resolution::of(&name, &account_config, backend);
         if resolution.storage.is_some() || resolution.sender.is_some() {
-            require(&resolution)?;
+            resolution.require(&capabilities)?;
         }
         EmailClient::new(config, &name, account_config, backend)
     };
@@ -342,7 +332,6 @@ impl Command {
                 printer,
                 session,
                 cmd.capabilities(printer.is_json())?,
-                false,
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(any(backend, feature = "smtp"))]
@@ -352,13 +341,7 @@ impl Command {
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Read(cmd)) => pim::message_read(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Message(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(),
-                cmd.keeps_no_copy(),
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
+            Self::Message(cmd) => pim::message_compose(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Attachment(cmd) => pim::attachment(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]

@@ -13,7 +13,6 @@ pub mod mailbox;
 pub mod query;
 pub mod raw;
 pub mod request;
-pub mod send;
 pub mod set;
 pub mod submission;
 pub mod thread;

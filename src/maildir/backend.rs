@@ -6,17 +6,14 @@
 //! Each method takes and returns the CLI's own [`crate::unified::email`]
 //! types, so the work here is converting between those and io-maildir's.
 
-use std::{
-    collections::{BTreeSet, HashSet},
-    path::Path,
-};
+use std::{collections::HashSet, path::Path};
 
 use crate::{
-    error::{ErrorCode, ItemError, headerless_message, message_not_found, missing_message},
+    error::{ErrorCode, ItemError, headerless_message, message_not_found},
     maildir::client::MaildirClient,
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
-        flag::{Flag, FlagOp, IanaFlag},
+        flag::{Flag, IanaFlag},
         mailbox::{Mailbox, MailboxRole},
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
@@ -24,13 +21,10 @@ use crate::{
 };
 use anyhow::Result;
 use io_maildir::{
-    client::{MaildirRun, error::MaildirClientError},
-    entry::{
-        MaildirEntry, MaildirFullEntry, MaildirUnique, get::MaildirEntryGetError,
-        locate::MaildirEntryLocateError, read::MaildirUnreadableEntry,
-    },
-    flag::{MaildirFlag, MaildirFlags},
-    maildir::{Maildir, MaildirSubdir},
+    client::MaildirRun,
+    entry::{MaildirEntry, MaildirFullEntry, read::MaildirUnreadableEntry},
+    flag::MaildirFlag,
+    maildir::Maildir,
 };
 
 /// The most message files a Maildir listing holds read at once.
@@ -186,91 +180,6 @@ impl MaildirClient {
         Ok(unreadable)
     }
 
-    /// Adds, sets, or removes `flags` on the messages of `ids` the Maildir
-    /// holds, returning how many it found beside the unknown ids.
-    pub fn store_flags(
-        &mut self,
-        mailbox: &str,
-        ids: &[&str],
-        flags: &[Flag],
-        op: FlagOp,
-    ) -> Result<Outcome<usize>> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let maildir_flags = flags_to_maildir(flags);
-        let (found, errors) = self.found(&maildir, ids)?;
-
-        for id in &found {
-            let session = &self.session;
-            let unique = MaildirUnique::draw();
-
-            match op {
-                FlagOp::Add => {
-                    self.app
-                        .maildir_flags_add(session, &maildir, id, &maildir_flags, unique)?
-                }
-                FlagOp::Set => {
-                    self.app
-                        .maildir_flags_set(session, &maildir, id, &maildir_flags, unique)?
-                }
-                FlagOp::Remove => {
-                    self.app
-                        .maildir_flags_remove(session, &maildir, id, &maildir_flags)?
-                }
-            }
-        }
-
-        Ok(Outcome {
-            value: found.len(),
-            errors,
-        })
-    }
-
-    /// Reads one message's raw RFC 5322 bytes and its flags from
-    /// `mailbox`.
-    pub fn get_message(
-        &mut self,
-        mailbox: &str,
-        id: &str,
-        seen: bool,
-    ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let entry = match self.app.maildir_entry_get(&self.session, &maildir, id) {
-            Ok(entry) => entry,
-            Err(MaildirClientError::EntryGet(MaildirEntryGetError::Locate(
-                MaildirEntryLocateError::NotFound(_),
-            ))) => {
-                let maildir = self.mailbox_name(&maildir);
-                return Err(message_not_found(format!(
-                    "Message `{id}` not found in Maildir `{maildir}`"
-                )));
-            }
-            Err(err) => return Err(err.into()),
-        };
-        let raw = entry.contents().to_vec();
-        let mut flags: BTreeSet<Flag> = entry.flags().iter().map(flag_from_maildir).collect();
-
-        if seen {
-            let seen = Flag::from_iana(IanaFlag::Seen);
-            flags.insert(seen.clone());
-            self.store_flags(mailbox, &[id], &[seen], FlagOp::Add)?;
-        }
-
-        Ok((raw, flags))
-    }
-
-    /// Stores `raw` under `mailbox`'s `cur/` with `flags`, returning the
-    /// assigned Maildir id.
-    pub fn add_message(&mut self, mailbox: &str, flags: &[Flag], raw: Vec<u8>) -> Result<String> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let maildir_flags = flags_to_maildir(flags);
-        let (session, unique) = (&self.session, MaildirUnique::draw());
-        let subdir = MaildirSubdir::Cur;
-        let stored =
-            self.app
-                .maildir_entry_store(session, &maildir, subdir, &maildir_flags, raw, unique)?;
-        Ok(stored.id)
-    }
-
     /// The path of `maildir` relative to the root, empty for the root,
     /// which io-maildir resolves names by.
     pub fn relative_name(&self, maildir: &Maildir) -> String {
@@ -279,18 +188,6 @@ impl MaildirClient {
             .relative(maildir.path())
             .map(|name| name.to_string())
             .unwrap_or_default()
-    }
-
-    /// The ids of `ids` `maildir` holds, each entry once, every id checked
-    /// before the first write, beside the error of each unknown one.
-    fn found<'a>(
-        &mut self,
-        maildir: &Maildir,
-        ids: &[&'a str],
-    ) -> Result<(Vec<&'a str>, Vec<ItemError>)> {
-        let (found, missing) = self.locate_all(maildir, ids)?;
-        let errors = missing.into_iter().map(missing_message).collect();
-        Ok((found, errors))
     }
 
     /// The ids of `ids`, each entry once, all checked before any write: one
@@ -357,27 +254,7 @@ fn envelope_from_entry(entry: &MaildirFullEntry) -> Option<Envelope> {
     })
 }
 
-/// Maps a unified [`Flag`] to a [`MaildirFlag`]; non-IANA keywords go
-/// through [`MaildirFlag::Keyword`] for the dovecot-keywords sidecar.
-fn flag_to_maildir(flag: &Flag) -> MaildirFlag {
-    match flag.iana() {
-        Some(IanaFlag::Seen) => MaildirFlag::Seen,
-        Some(IanaFlag::Answered) => MaildirFlag::Replied,
-        Some(IanaFlag::Flagged) => MaildirFlag::Flagged,
-        Some(IanaFlag::Draft) => MaildirFlag::Draft,
-        Some(IanaFlag::Deleted) => MaildirFlag::Trashed,
-        Some(IanaFlag::Forwarded) => MaildirFlag::Passed,
-        Some(_) | None => MaildirFlag::Keyword(flag.raw().to_string()),
-    }
-}
-
-/// Shared flag slice to [`MaildirFlags`].
-fn flags_to_maildir(flags: &[Flag]) -> MaildirFlags {
-    flags.iter().map(flag_to_maildir).collect()
-}
-
-/// Maps a [`MaildirFlag`] to a unified [`Flag`]; the inverse of
-/// [`flag_to_maildir`].
+/// Maps a [`MaildirFlag`] to a unified [`Flag`].
 fn flag_from_maildir(flag: &MaildirFlag) -> Flag {
     match flag {
         MaildirFlag::Seen => Flag::from_iana(IanaFlag::Seen),
@@ -452,41 +329,25 @@ mod tests {
         }
     }
 
+    /// Writes the message file `name` in the Maildir `A` under `root`,
+    /// returning its id.
+    fn add(root: &Path, name: &str, contents: &[u8]) -> String {
+        fs::write(root.join("A/cur").join(name), contents).unwrap();
+        name.to_string()
+    }
+
     /// A client over a fresh store holding the Maildir `A` with one
     /// message, returning its id.
     fn fixture() -> (tempfile::TempDir, MaildirClient, String) {
         let dir = tempdir().unwrap();
-        let mut client = MaildirClient::new(MaildirConfig {
+        let client = MaildirClient::new(MaildirConfig {
             root: dir.path().to_path_buf(),
             keywords: Default::default(),
             layout: Default::default(),
         });
         maildir(dir.path(), "A");
-        let id = client
-            .add_message("A", &[], b"Subject: Hi\r\n\r\nbody".to_vec())
-            .unwrap();
+        let id = add(dir.path(), "0.hi", b"Subject: Hi\r\n\r\nbody");
         (dir, client, id)
-    }
-
-    #[test]
-    fn unknown_ids_are_item_errors_before_any_write_and_repeats_count_once() {
-        let (dir, mut client, id) = fixture();
-        maildir(dir.path(), "B");
-        let flagged = [Flag::from_iana(IanaFlag::Flagged)];
-        let missing = |outcome: &Outcome<usize>| -> Vec<Option<String>> {
-            outcome
-                .errors
-                .iter()
-                .map(|error| error.id.clone())
-                .collect()
-        };
-
-        let stored = client
-            .store_flags("A", &[&id, "nope", &id], &flagged, FlagOp::Add)
-            .unwrap();
-        assert_eq!(stored.value, 1);
-        assert_eq!(missing(&stored), [Some(String::from("nope"))]);
-        assert_eq!(stored.errors[0].code, Some(ErrorCode::MessageNotFound));
     }
 
     #[test]
@@ -515,10 +376,8 @@ mod tests {
 
     #[test]
     fn a_page_counts_the_whole_mailbox() {
-        let (_dir, mut client, _) = fixture();
-        client
-            .add_message("A", &[], b"Subject: Two\r\n\r\nbody".to_vec())
-            .unwrap();
+        let (dir, mut client, _) = fixture();
+        add(dir.path(), "1.two", b"Subject: Two\r\n\r\nbody");
 
         let (page, total) = client
             .list_envelopes_counted("A", Some(1), Some(1), false)
@@ -555,15 +414,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let (dir, mut client, _) = fixture();
-        let locked = client
-            .add_message("A", &[], b"Subject: Locked\r\n\r\nbody".to_vec())
-            .unwrap();
-        let path = fs::read_dir(dir.path().join("A/cur"))
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| path.to_string_lossy().contains(&locked))
-            .unwrap();
+        let locked = add(dir.path(), "1.locked", b"Subject: Locked\r\n\r\nbody");
+        let path = dir.path().join("A/cur").join(&locked);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
 
         if fs::read(&path).is_ok() {
@@ -617,23 +469,6 @@ mod tests {
         let id = error.id.as_deref().unwrap();
         assert!(id.ends_with("Locked"), "{id}");
         assert_eq!(error.code, Some(ErrorCode::MailboxUnreadable));
-    }
-
-    #[test]
-    fn maildir_flags_round_trip_through_the_shared_flag() {
-        let flags = [
-            MaildirFlag::Seen,
-            MaildirFlag::Replied,
-            MaildirFlag::Flagged,
-            MaildirFlag::Draft,
-            MaildirFlag::Trashed,
-            MaildirFlag::Passed,
-            MaildirFlag::keyword("NonJunk"),
-        ];
-
-        for flag in flags {
-            assert_eq!(flag_to_maildir(&flag_from_maildir(&flag)), flag);
-        }
     }
 
     #[test]

@@ -221,12 +221,6 @@ pub fn format_set_error<E: JmapSetError>(err: &E) -> String {
     sanitize::text(&msg).into_owned()
 }
 
-/// The item error of the email `id` a set refused, coded by its type
-/// (RFC 8620 §5.3, RFC 8621 §4.6), the type kept in `sources`.
-pub fn set_item_error(id: &str, err: &JmapEmailSetItemError) -> ItemError {
-    item_error(id, err, Some(ErrorCode::MessageNotFound))
-}
-
 /// The item error of the object `id` a set refused, coded by its type, a
 /// `notFound` by `not_found`, the type kept in `sources`.
 pub fn item_error<E: JmapSetError>(id: &str, err: &E, not_found: Option<ErrorCode>) -> ItemError {

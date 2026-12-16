@@ -1,8 +1,7 @@
 //! # Email client
 //!
-//! The cross-protocol client every unified subcommand runs over: one
-//! storage backend, plus an SMTP transport for the backends that cannot
-//! send.
+//! The cross-protocol client the unified subcommands not yet on the PIM
+//! contract run over: one storage backend.
 //!
 //! The storage backend is the one [`Resolution`] picks: the first
 //! configured one `--backend` allows, local before network. Each method
@@ -14,11 +13,7 @@
 
 #![cfg_attr(not(backend), allow(unused_variables))]
 
-use std::collections::BTreeSet;
-
-use anyhow::{Result, anyhow, bail};
-#[cfg(feature = "smtp")]
-use io_smtp::client::SmtpRun;
+use anyhow::{Result, anyhow};
 use pimalaya_config::secret::SecretResolver;
 
 #[cfg(feature = "gmail")]
@@ -37,50 +32,20 @@ use crate::msgraph::client::MsgraphClient;
 use crate::pimdir::client::PimdirClient;
 use crate::{
     account::context::Account,
-    config::{AccountConfig, Config, sasl::SaslConfig},
+    config::{AccountConfig, Config},
     unified::{
         backend::Backend,
-        capability::{Capability, Resolution},
-        email::{
-            envelope::EnvelopePage,
-            flag::{Flag, FlagOp},
-            outcome::Outcome,
-            search::query::SearchEmailsQuery,
-        },
+        capability::Resolution,
+        email::{envelope::EnvelopePage, outcome::Outcome, search::query::SearchEmailsQuery},
     },
 };
-#[cfg(feature = "smtp")]
-use crate::{config::smtp::SmtpConfig, smtp::client::SmtpClient};
 
-/// What a send did with the copy it was asked to file.
-#[cfg_attr(not(any(feature = "gmail", feature = "pimdir")), allow(dead_code))]
-pub enum SentCopy {
-    /// Not filed: the caller saves it.
-    Owed,
-    /// Filed by the backend as part of the send, under the id it reported.
-    Filed(Option<String>),
-    /// Not filed, the backend failing to file it after the message went
-    /// out.
-    #[cfg_attr(not(feature = "gmail"), allow(dead_code))]
-    Unfiled(anyhow::Error),
-}
-
-/// The client every unified subcommand runs over.
+/// The client the unified subcommands not yet on the PIM contract run
+/// over.
 pub struct EmailClient {
     /// The transports the account's verbs resolve to.
     resolution: Resolution,
     storage: Option<BackendClient>,
-    /// The SMTP transport, `None` when none is configured or `--backend`
-    /// excludes it.
-    ///
-    /// Connected for each send and closed after it, so a read-only command
-    /// opens no SMTP connection, and a session never sends over one a
-    /// server dropped while idle.
-    #[cfg(feature = "smtp")]
-    smtp: Option<Box<SmtpConfig>>,
-    /// The credentials of the run, so a send reuses those the storage ran.
-    #[cfg(feature = "smtp")]
-    resolver: SecretResolver,
 }
 
 /// The active storage backend, one of the compiled-in per-protocol
@@ -105,9 +70,6 @@ enum BackendClient {
 impl EmailClient {
     /// Opens the connections of the active account, bailing when nothing
     /// usable is configured.
-    ///
-    /// SMTP is kept as configuration, unconnected, so a read-only command
-    /// opens no SMTP connection.
     pub fn new(
         config: Config,
         name: &str,
@@ -115,18 +77,12 @@ impl EmailClient {
         backend: Backend,
     ) -> Result<(Account, Self)> {
         let resolution = Resolution::of(name, &account_config, backend);
-        let logins = logins(&account_config);
         let mut resolver = SecretResolver::new();
         let storage = open_storage(&mut account_config, resolution.storage, &mut resolver)?;
 
         #[cfg(feature = "smtp")]
-        let smtp = match (backend.allows_smtp(), account_config.smtp.take()) {
-            (true, Some(config)) => Some(Box::new(config)),
-            _ => None,
-        };
-
-        #[cfg(feature = "smtp")]
-        let has_transport = storage.is_some() || smtp.is_some();
+        let has_transport =
+            storage.is_some() || (backend.allows_smtp() && account_config.smtp.is_some());
         #[cfg(not(feature = "smtp"))]
         let has_transport = storage.is_some();
         if !has_transport {
@@ -141,7 +97,6 @@ impl EmailClient {
 
         let account = Account {
             name: Some(name.to_string()),
-            logins,
             ..Account::from(config).merge(Account::from(account_config))
         };
 
@@ -150,10 +105,6 @@ impl EmailClient {
             Self {
                 resolution,
                 storage,
-                #[cfg(feature = "smtp")]
-                smtp,
-                #[cfg(feature = "smtp")]
-                resolver,
             },
         ))
     }
@@ -199,218 +150,13 @@ impl EmailClient {
                 .search_envelopes(mailbox, query, page, page_size, with_attachment)
                 .map(Outcome::from),
             #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
-        }
-    }
-
-    /// Adds, sets or removes flags on a set of messages, returning how
-    /// many of them were found beside the error of each one not acted on.
-    pub fn store_flags(
-        &mut self,
-        mailbox: &str,
-        ids: &[&str],
-        flags: &[Flag],
-        op: FlagOp,
-    ) -> Result<Outcome<usize>> {
-        let capabilities: Vec<Capability> = flags.iter().filter_map(Flag::capability).collect();
-        self.require(&capabilities)?;
-
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        let mailbox = mailbox.as_str();
-        let outcome: Outcome<_> = match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client.store_flags(mailbox, ids, flags, op),
-            #[cfg(not(backend))]
             _ => Err(anyhow!("No storage backend is configured for this account")),
-        }?;
-
-        Ok(outcome.sorted_by(ids))
-    }
-
-    /// Fetches one message's raw RFC 5322 bytes and its flags, marking
-    /// it seen when asked.
-    ///
-    /// IMAP folds the flag into the fetch, the others issue an update. JMAP,
-    /// Gmail and Graph resolve the mailbox only when the message is not
-    /// where it was named.
-    pub fn get_message(
-        &mut self,
-        mailbox: &str,
-        id: &str,
-        seen: bool,
-    ) -> Result<(Vec<u8>, BTreeSet<Flag>)> {
-        match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.get_message(mailbox, id, seen),
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client.get_message(mailbox, id, seen),
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client.get_message(mailbox, id, seen),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(client) => client.get_message(mailbox, id, seen),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client.get_message(mailbox, id, seen),
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => client.get_message(mailbox, id, seen),
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client.get_message(mailbox, id, seen),
-            #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
         }
-    }
-
-    /// Adds a raw message with `flags`, refusing one the backend cannot
-    /// keep: the new id, absent when an IMAP or JMAP server omits it.
-    #[cfg_attr(
-        not(any(
-            feature = "imap",
-            feature = "jmap",
-            feature = "gmail",
-            feature = "maildir",
-            feature = "mbox",
-            feature = "pimdir"
-        )),
-        allow(unused_variables)
-    )]
-    pub fn add_message(
-        &mut self,
-        mailbox: &str,
-        flags: &[Flag],
-        raw: Vec<u8>,
-    ) -> Result<Option<String>> {
-        let mut capabilities = vec![Capability::MessageAdd];
-        capabilities.extend(flags.iter().filter_map(Flag::capability));
-        self.require(&capabilities)?;
-
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        let mailbox = mailbox.as_str();
-        match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.add_message(mailbox, flags, raw),
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client.add_message(mailbox, flags, raw),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client.add_message(mailbox, flags, raw).map(Some),
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => client.add_message(mailbox, flags, raw).map(Some),
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client
-                .add_message(mailbox, flags, raw)
-                .map(|staged| Some(staged.link_id)),
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client.add_message(mailbox, flags, raw).map(Some),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(_) => bail!("Microsoft Graph does not support adding messages"),
-            #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
-        }
-    }
-
-    /// Refuses the first of `capabilities` the account does not serve,
-    /// before anything is sent.
-    pub fn require(&self, capabilities: &[Capability]) -> Result<()> {
-        self.resolution.require(capabilities)
     }
 
     /// The account the client runs for and the backends it resolved to.
     pub fn resolution(&self) -> &Resolution {
         &self.resolution
-    }
-
-    /// Whether the backend queues writes for a sync engine, so a
-    /// confirmation says queued rather than done.
-    pub fn queues_writes(&self) -> bool {
-        #[cfg(feature = "pimdir")]
-        if let Some(BackendClient::Pimdir(_)) = &self.storage {
-            return true;
-        }
-        false
-    }
-
-    /// Whether the backend files every sent message itself, whatever is
-    /// asked: Graph's `sendMail` saves to Sent Items.
-    pub fn files_sent_copy(&self) -> bool {
-        #[cfg(feature = "msgraph")]
-        if let Some(BackendClient::Msgraph(_)) = &self.storage {
-            return true;
-        }
-        false
-    }
-
-    /// Sends a raw message through the storage backend when it can send,
-    /// and through the SMTP transport otherwise.
-    ///
-    /// `copy` files it in the sent `mailbox` with `flags`. pimdir and Gmail
-    /// file it themselves ([`SentCopy::Filed`]), Gmail labelling its `SENT`
-    /// copy rather than insert a second, different one; others leave it.
-    #[cfg_attr(not(feature = "gmail"), allow(unused_variables))]
-    pub fn send_message(
-        &mut self,
-        mailbox: Option<&str>,
-        flags: &[Flag],
-        raw: &[u8],
-        copy: bool,
-    ) -> Result<SentCopy> {
-        match &mut self.storage {
-            #[cfg(feature = "jmap")]
-            Some(BackendClient::Jmap(client)) => {
-                return client.send_message(raw.to_vec()).map(|()| SentCopy::Owed);
-            }
-            #[cfg(feature = "gmail")]
-            Some(BackendClient::Gmail(client)) => {
-                let id = client.send_message(raw)?;
-                let Some(mailbox) = mailbox.filter(|_| copy) else {
-                    return Ok(SentCopy::Owed);
-                };
-
-                let context = || format!("Message sent, but saving a copy to {mailbox} failed");
-                let filed = client
-                    .resolve_mailbox_id(mailbox)
-                    .and_then(|label| client.file_sent(&id, &label, flags));
-
-                return Ok(match filed {
-                    Ok(()) => SentCopy::Filed(Some(id)),
-                    Err(err) => SentCopy::Unfiled(err.context(context())),
-                });
-            }
-            #[cfg(feature = "msgraph")]
-            Some(BackendClient::Msgraph(client)) => {
-                return client.send_message(raw).map(|()| SentCopy::Filed(None));
-            }
-            #[cfg(feature = "pimdir")]
-            Some(BackendClient::Pimdir(client)) => {
-                let sent = client.send_message(mailbox, raw.to_vec(), copy)?;
-                return Ok(match sent.carried {
-                    true => SentCopy::Filed(None),
-                    false => SentCopy::Owed,
-                });
-            }
-            _ => {}
-        }
-
-        #[cfg(feature = "smtp")]
-        if let Some(config) = self.smtp.as_deref().cloned() {
-            let mut smtp = SmtpClient::new(config, &mut self.resolver)?;
-            smtp.send_message(raw.to_vec())?;
-            let _ = smtp.app.smtp_quit(&mut smtp.session);
-            return Ok(SentCopy::Owed);
-        }
-
-        bail!(
-            "No send-capable backend (JMAP/Gmail/Graph/pimdir) or SMTP is configured for this account"
-        )
     }
 
     /// Maps a human mailbox name onto the backend-native id every
@@ -535,179 +281,4 @@ fn open_storage(
     };
 
     Ok(client)
-}
-
-/// The addresses the account logs in as, each once: the IMAP and SMTP SASL
-/// user names holding an `@` (for PLAIN the acted-as identity too).
-fn logins(account_config: &AccountConfig) -> Vec<String> {
-    let blocks = [
-        account_config.imap.as_ref().and_then(|c| c.sasl.as_ref()),
-        account_config.smtp.as_ref().and_then(|c| c.sasl.as_ref()),
-    ];
-    let mut logins: Vec<String> = Vec::new();
-
-    for sasl in blocks.into_iter().flatten() {
-        let names = match sasl {
-            SaslConfig::Anonymous(_) => vec![],
-            SaslConfig::Login(config) => vec![Some(&config.username)],
-            SaslConfig::Plain(config) => vec![Some(&config.authcid), config.authzid.as_ref()],
-            SaslConfig::Oauthbearer(config) => vec![Some(&config.username)],
-            SaslConfig::Xoauth2(config) => vec![Some(&config.username)],
-            SaslConfig::ScramSha256(config) => vec![Some(&config.username)],
-        };
-        for name in names.into_iter().flatten() {
-            if name.contains('@') && !logins.contains(name) {
-                logins.push(name.clone());
-            }
-        }
-    }
-
-    logins
-}
-
-#[cfg(test)]
-mod logins_tests {
-    use pimalaya_config::toml::TomlConfig;
-
-    use crate::config::Config;
-
-    /// An account's logins are its IMAP and SMTP SASL user names reading
-    /// as addresses, each once.
-    #[test]
-    fn the_logins_are_the_sasl_names_holding_an_address() {
-        let toml = "[accounts.icloud]\n\
-                    imap.server = \"imap.example.org\"\n\
-                    imap.sasl.plain.username = \"me@example.org\"\n\
-                    imap.sasl.plain.password.raw = \"x\"\n\
-                    imap.sasl.plain.authzid = \"shared@example.org\"\n\
-                    smtp.server = \"smtp.example.org\"\n\
-                    smtp.sasl.login.username = \"me@example.org\"\n\
-                    smtp.sasl.login.password.raw = \"x\"\n\
-                    [accounts.local]\n\
-                    imap.server = \"imap.example.org\"\n\
-                    imap.sasl.login.username = \"me\"\n\
-                    imap.sasl.login.password.raw = \"x\"\n";
-
-        let mut config: Config = toml::from_str(toml).unwrap();
-        let (_, icloud) = config.take_account(Some("icloud")).unwrap();
-        assert_eq!(
-            super::logins(&icloud),
-            ["me@example.org", "shared@example.org"]
-        );
-        let (_, local) = config.take_account(Some("local")).unwrap();
-        assert!(super::logins(&local).is_empty());
-    }
-}
-
-#[cfg(all(test, feature = "imap", feature = "smtp"))]
-mod tests {
-    use std::{
-        fs,
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
-        thread,
-    };
-
-    use super::*;
-
-    /// Serves one IMAP session that accepts any credential.
-    fn serve_imap() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            write!(out, "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] hi\r\n").unwrap();
-
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let tag = line.split(' ').next().unwrap_or_default().to_owned();
-                let reply = match line.split(' ').nth(1).map(str::trim) {
-                    Some("CAPABILITY") => {
-                        format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n")
-                    }
-                    Some("LOGOUT") => format!("* BYE bye\r\n{tag} OK done\r\n"),
-                    _ => format!("{tag} OK done\r\n"),
-                };
-
-                line.clear();
-                if out.write_all(reply.as_bytes()).is_err() {
-                    break;
-                }
-            }
-        });
-
-        format!("imap://{addr}")
-    }
-
-    #[test]
-    fn a_send_reuses_the_credential_the_storage_resolved() {
-        let dir = tempfile::tempdir().unwrap();
-        let runs = dir.path().join("runs");
-        let command = format!("echo run >> '{}'; echo secret", runs.display());
-
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-
-        let account_config: AccountConfig = toml::from_str(&format!(
-            "imap.server = \"{imap}\"\n\
-             imap.sasl.plain.username = \"alice\"\n\
-             imap.sasl.plain.password.command = \"{command}\"\n\
-             smtp.server = \"smtp://{closed}\"\n\
-             smtp.sasl.plain.username = \"alice\"\n\
-             smtp.sasl.plain.password.command = \"{command}\"\n",
-            imap = serve_imap(),
-        ))
-        .unwrap();
-
-        let (_, mut client) =
-            EmailClient::new(Config::default(), "alice", account_config, Backend::Auto).unwrap();
-
-        let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-        assert!(client.send_message(None, &[], &raw, false).is_err());
-        assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n");
-    }
-
-    #[test]
-    fn a_send_whose_credential_command_fails_says_so_as_the_resolver_does() {
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-
-        for (command, reason) in [
-            ("printf SECRET_%s MARKER; echo locked >&2; exit 3", "locked"),
-            (
-                "printf SECRET_%s MARKER; exit 3",
-                "/bin/sh failed with exit status: 3",
-            ),
-        ] {
-            let account_config: AccountConfig = toml::from_str(&format!(
-                "imap.server = \"{imap}\"\n\
-                 smtp.server = \"smtp://{closed}\"\n\
-                 smtp.sasl.plain.username = \"alice\"\n\
-                 smtp.sasl.plain.password.command = \"{command}\"\n",
-                imap = serve_imap(),
-            ))
-            .unwrap();
-
-            let (_, mut client) =
-                EmailClient::new(Config::default(), "alice", account_config, Backend::Auto)
-                    .unwrap();
-
-            let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-            let Err(err) = client.send_message(None, &[], &raw, false) else {
-                panic!("send succeeded");
-            };
-
-            let expected =
-                format!("Secret command error: {reason}, run `{command}` yourself to see why");
-            assert_eq!(err.to_string(), expected);
-            assert!(!format!("{err:#}").contains("SECRET_MARKER"), "{err:#}");
-        }
-    }
 }
