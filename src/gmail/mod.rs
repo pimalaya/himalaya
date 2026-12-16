@@ -1,10 +1,9 @@
 //! # Gmail
 //!
 //! The `gmail` command family, one subcommand group per Gmail REST
-//! resource, plus the adapter serving the unified commands over Gmail.
+//! resource.
 
 pub mod attachments;
-pub mod backend;
 pub mod cli;
 pub mod client;
 pub mod drafts;

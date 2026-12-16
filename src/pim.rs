@@ -1,18 +1,20 @@
 //! # PIM
 //!
 //! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
-//! `envelope list`, `envelope search`, `flag add`, `flag remove`, `flag set`, `message read`,
-//! `message compose`, `message reply`, `message forward`, `message send`,
-//! `message add`, `message copy`, `message move`, `message delete`,
-//! `attachment list` and `attachment download` over
-//! io-pim's contract: the account's storage opened as one of the backends
-//! the libraries bind (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and
-//! pimdir in Himalaya) before the command, its secrets resolved ahead, the
+//! `envelope list`, `envelope search`, `flag add`, `flag remove`,
+//! `flag set`, `message read`, `message compose`, `message reply`,
+//! `message forward`, `message send`, `message add`, `message copy`,
+//! `message move`, `message delete`, `attachment list`,
+//! `attachment download`, `vacation get` and `vacation set` over io-pim's
+//! contract: the account's storage opened as one of the backends the
+//! libraries bind (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in
+//! Himalaya) before the command, its secrets resolved ahead, the
 //! configuration converted by hand, and the contract's answers converted
 //! into Himalaya's output.
 //!
 //! The storage a command reaches is the one [`Resolution`] picks, so
-//! `--backend` and the refusals stay the unified commands'.
+//! `--backend` and the refusals stay the unified commands'; the auto-reply
+//! reaches the backend keeping it, which may not store the mail.
 
 use std::{fmt, iter};
 #[cfg(network)]
@@ -48,6 +50,8 @@ use io_msgraph::pim::{MsgraphPimBackend, MsgraphPimConfig};
 use io_net::connect::NetProfile;
 #[cfg(feature = "smtp")]
 use io_net_std::NetProfileAddError;
+#[cfg(any(feature = "jmap", feature = "gmail"))]
+use io_pim::mail::vacation::{PimVacationGet, PimVacationSet};
 use io_pim::{
     error::{self as pim, PimError, PimErrorCode},
     mail::{
@@ -61,6 +65,7 @@ use io_pim::{
             PimMessageGet, PimMessageMove, PimMessagesDeleted, PimMessagesDone, PimSubmit,
         },
         search::{PimEnvelopeSearch, PimSearch},
+        vacation::{PimVacation, PimVacationPatch},
     },
 };
 #[cfg(network)]
@@ -129,6 +134,7 @@ use crate::{
             read::MessageReadCommand,
             send::MessageSendCommand,
         },
+        vacation::{cli::VacationCommand, get::VacationGetOutput, set::VacationSetOutput},
     },
 };
 #[cfg(feature = "imap")]
@@ -344,6 +350,37 @@ impl Storage {
             }
         };
         searched.map_err(report)
+    }
+
+    /// Reads the auto-reply, or changes what `patch` names then reads it,
+    /// on a backend keeping one (JMAP, Gmail), refused on the others; the
+    /// contract's errors reported as Himalaya's.
+    #[cfg_attr(
+        not(any(feature = "jmap", feature = "gmail")),
+        allow(unused_variables, unreachable_code)
+    )]
+    async fn vacation(
+        &mut self,
+        io: Io<AppVocab>,
+        account: &str,
+        patch: Option<PimVacationPatch>,
+    ) -> Result<PimVacation> {
+        let vacation: pim::Result<PimVacation> = match (self, patch) {
+            #[cfg(feature = "jmap")]
+            (Self::Jmap(jmap), None) => jmap.vacation_get(io).await,
+            #[cfg(feature = "jmap")]
+            (Self::Jmap(jmap), Some(patch)) => jmap.vacation_set(io, patch).await,
+            #[cfg(feature = "gmail")]
+            (Self::Gmail(gmail), None) => gmail.vacation_get(io).await,
+            #[cfg(feature = "gmail")]
+            (Self::Gmail(gmail), Some(patch)) => gmail.vacation_set(io, patch).await,
+            #[allow(unreachable_patterns)]
+            _ => {
+                let text = "cannot `vacation`: this build keeps no client for it";
+                return Err(capability::missing(format!("Account `{account}` {text}")));
+            }
+        };
+        vacation.map_err(report)
     }
 }
 
@@ -1394,6 +1431,50 @@ pub fn attachment(
     })
 }
 
+/// Reads the auto-reply, or changes it then reads it, over the first
+/// configured backend `--backend` allows that keeps one, whatever backend
+/// stores the mail: refused before anything opens, then kept by the
+/// session for the `vacation` commands after it, dropped once one fails.
+pub fn vacation(
+    printer: &mut impl Printer,
+    session: &mut Session,
+    cmd: VacationCommand,
+) -> Result<()> {
+    let account = session.account;
+    let (_, name, account_config) = resolve_account(account.config_paths, account.name)?;
+    let resolution = Resolution::of(&name, &account_config, account.backend);
+    let capabilities = [Capability::Vacation];
+    resolution.require(&capabilities)?;
+
+    let opened = match &mut session.vacation {
+        Some(opened) => opened,
+        slot => slot.insert(open(account, &capabilities, false)?),
+    };
+    let (app, name) = (&mut opened.app, opened.name.as_str());
+    let storage = stored(&mut opened.storage)?;
+    let result = match cmd {
+        VacationCommand::Get(_) => {
+            app.run(|io| storage.vacation(io, name, None))
+                .and_then(|vacation| {
+                    let vacation = vacation.into();
+                    printer.out(VacationGetOutput { vacation })
+                })
+        }
+        VacationCommand::Set(cmd) => app
+            .run(|io| storage.vacation(io, name, Some(cmd.patch())))
+            .and_then(|vacation| {
+                let vacation = vacation.into();
+                printer.out(VacationSetOutput { vacation })
+            }),
+    };
+
+    if result.is_err() {
+        session.vacation = None;
+    }
+
+    result
+}
+
 /// Saves `message` with `flags` in `save`, its alias resolved, sends it,
 /// or both, as v3's handler did: the send first, a sender filing every
 /// copy itself (Graph) keeping its own whatever is asked, a copy failing
@@ -1545,8 +1626,9 @@ async fn send(
 
 /// Resolves the account the session names, refuses the first of
 /// `capabilities` it does not serve (and `--no-save` when `no_copy` and
-/// its sender keeps a copy anyway), then builds its storage: secrets
-/// resolved ahead, the configuration converted by hand.
+/// its sender keeps a copy anyway), then builds its storage, or for the
+/// auto-reply the backend keeping it: secrets resolved ahead, the
+/// configuration converted by hand.
 fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> Result<Opened> {
     let (config, name, mut account_config) = resolve_account(session.config_paths, session.name)?;
     let resolution = Resolution::of(&name, &account_config, session.backend);
@@ -1568,7 +1650,11 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
     #[cfg(feature = "smtp")]
     let smtp = account_config.smtp.take();
 
-    let (storage, mut app, limit) = match resolution.storage {
+    let backend = match capabilities {
+        [Capability::Vacation] => resolution.features,
+        _ => resolution.storage,
+    };
+    let (storage, mut app, limit) = match backend {
         #[cfg(feature = "maildir")]
         Some(Backend::Maildir) => {
             let config = account_config.maildir.take();

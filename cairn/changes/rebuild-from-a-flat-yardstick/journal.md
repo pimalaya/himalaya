@@ -204,3 +204,11 @@ message write, reply and forward compose app-side and go through the existing tr
 ## 2026-12-16, slice 5
 
 envelope search runs on the contract over the seven backends (io-pim: PimEnvelopeSearch, a serde-free PimSearch filter and sort tree, `search-unsupported` = 17, pim_envelopes_sort). Each remote binding translates the query as v3 did; Maildir and mbox evaluate locally. EmailClient and every backend's old list, search, resolve and keep-alive code went (nine files): libraries +1,170, Himalaya -2,955 production lines. The session keep-alive works on the kept storage again, and pimdir's per-id codes round-trip. Open for the owner: Maildir and mbox evaluate a query through `PimSearch.matcher`, a borrowed `Fn(&[u8], &[PimFlag]) -> bool` Himalaya passes in, because v3's local evaluator is io-pimdir's and io-pim cannot depend on it; a plug the library calls runs against the coroutine-over-trait rule. Request cost only: the mbox binding reads every message even without a query, where v3 used its envelope cache.
+
+## 2026-12-16, the search matcher deferred
+
+The owner deferred the `PimSearch.matcher` question to the end of the migration. Recommended then: a coroutine break the Maildir and mbox bindings yield per message (raw and flags) through their I/O vocabulary, answered by Himalaya's host with io-pimdir's evaluator, in place of the closure.
+
+## 2026-12-16, slice 6
+
+vacation get and set run on the contract (io-pim: PimVacationGet, PimVacationSet, PimVacation with v3's raw-or-RFC 3339 dates, PimVacationPatch, pim_vacation_date), served by JMAP and Gmail only, as in v3's capability table (Graph, IMAP, Maildir, mbox and pimdir refuse with v3's texts; io-managesieve untouched). Libraries +163, Himalaya -175 production lines (src/gmail/backend.rs deleted). Kept: the clap commands and output types in src/unified/vacation and src/unified/email/vacation.rs; the raw `jmap vacation-response` and `gmail settings vacation` commands on their own clients. Connection reuse only, same output: vacation keeps its own session slot instead of sharing the raw jmap and gmail clients, and a 401 makes the JMAP binding forget the secret.

@@ -34,6 +34,8 @@ use crate::maildir::{cli::MaildirCommand, client::build_maildir_client};
 use crate::mbox::{cli::MboxCommand, client::build_mbox_client};
 #[cfg(feature = "msgraph")]
 use crate::msgraph::{cli::MsgraphCommand, client::build_msgraph_client};
+#[cfg(any(backend, feature = "smtp"))]
+use crate::pim;
 #[cfg(feature = "pimdir")]
 use crate::pimdir::{cli::PimdirCommand, client::build_pimdir_client};
 #[cfg(feature = "sieve")]
@@ -42,8 +44,6 @@ use crate::sieve::{cli::SieveCommand, client::build_sieve_client};
 use crate::smtp::{cli::SmtpCommand, client::build_smtp_client};
 #[cfg(any(backend, feature = "smtp"))]
 use crate::unified::message::cli::MessageCommand;
-#[cfg(any(feature = "jmap", feature = "gmail"))]
-use crate::unified::vacation::cli::VacationClient;
 #[cfg(any(backend, feature = "smtp"))]
 use crate::unified::{
     attachment::cli::AttachmentCommand, envelope::cli::EnvelopeCommand, flag::cli::FlagCommand,
@@ -58,11 +58,6 @@ use crate::{
     repl::ReplCommand,
     session::Session,
     unified::backend::Backend,
-};
-#[cfg(any(backend, feature = "smtp"))]
-use crate::{
-    pim,
-    unified::capability::{self, Capability, Resolution},
 };
 
 /// The sample configuration as a raw file, for `curl` to fetch.
@@ -200,48 +195,6 @@ pub fn welcome<'a>(
     }
 }
 
-/// Runs a `vacation` command over the first configured backend `--backend`
-/// allows that serves the auto-reply, whatever backend stores the mail.
-///
-/// Resolved before connecting, so a refusal costs no connection; the
-/// session keeps the client for the commands after it.
-#[cfg(any(backend, feature = "smtp"))]
-#[cfg_attr(not(any(feature = "jmap", feature = "gmail")), allow(unused_variables))]
-fn run_vacation<P: Printer>(
-    printer: &mut P,
-    session: &mut Session,
-    command: VacationCommand,
-) -> Result<()> {
-    let account = session.account;
-    let (_, name, account_config) = resolve_account(account.config_paths, account.name)?;
-    let resolution = Resolution::of(&name, &account_config, account.backend);
-    resolution.require(&[Capability::Vacation])?;
-
-    match resolution.transport(Capability::Vacation) {
-        #[cfg(feature = "jmap")]
-        Some(Backend::Jmap) => account.run(
-            printer,
-            &mut session.jmap,
-            build_jmap_client,
-            |printer, account, client| {
-                command.execute(printer, account, VacationClient::Jmap(client))
-            },
-        ),
-        #[cfg(feature = "gmail")]
-        Some(Backend::Gmail) => account.run(
-            printer,
-            &mut session.gmail,
-            build_gmail_client,
-            |printer, account, client| {
-                command.execute(printer, account, VacationClient::Gmail(client))
-            },
-        ),
-        _ => Err(capability::missing(format!(
-            "Account `{name}` cannot `vacation`: this build keeps no client for it"
-        ))),
-    }
-}
-
 impl Command {
     /// Runs the subcommand over the session's client for it, built on
     /// first use against the account `-a` names, or the default one.
@@ -296,7 +249,7 @@ impl Command {
             #[cfg(any(backend, feature = "smtp"))]
             Self::Attachment(cmd) => pim::attachment(printer, session, cmd),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Vacation(cmd) => run_vacation(printer, session, cmd),
+            Self::Vacation(cmd) => pim::vacation(printer, session, cmd),
 
             #[cfg(feature = "imap")]
             Self::Imap(cmd) => cmd.check().and_then(|()| {

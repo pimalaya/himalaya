@@ -50,6 +50,10 @@ pub struct Session<'a> {
     /// The account the unified commands on the PIM contract run over.
     #[cfg(any(backend, feature = "smtp"))]
     pub pim: Option<Opened>,
+    /// The account the `vacation` commands run over, opened on the backend
+    /// keeping the auto-reply.
+    #[cfg(any(backend, feature = "smtp"))]
+    pub vacation: Option<Opened>,
     /// The client of the `imap` commands.
     #[cfg(feature = "imap")]
     pub imap: Option<(Account, ImapClient)>,
@@ -126,6 +130,8 @@ impl<'a> Session<'a> {
             account,
             #[cfg(any(backend, feature = "smtp"))]
             pim: None,
+            #[cfg(any(backend, feature = "smtp"))]
+            vacation: None,
             #[cfg(feature = "imap")]
             imap: None,
             #[cfg(feature = "jmap")]

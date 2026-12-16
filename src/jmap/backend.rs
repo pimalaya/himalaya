@@ -1,94 +1,20 @@
 //! # JMAP backend
 //!
-//! The JMAP auto-reply and the envelope of an email in the CLI's own
-//! [`crate::unified::email`] types, glue over the io-jmap client
-//! [`JmapClient`] wraps, which the raw `jmap` commands print.
+//! The envelope of an email in the CLI's own [`crate::unified::email`]
+//! types and the paging and not-found rules the raw `jmap` commands
+//! print by.
 
-use anyhow::Result;
 use chrono::{DateTime, FixedOffset};
-use io_jmap::{
-    client::JmapRun,
-    rfc8621::{
-        email::{JmapEmail, JmapEmailAddress},
-        vacation_response::{JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate},
-    },
-};
+use io_jmap::rfc8621::email::{JmapEmail, JmapEmailAddress};
 
 use crate::{
     error::{ErrorCode, ItemError},
-    jmap::client::JmapClient,
-    unified::{
-        capability,
-        email::{
-            address::Address,
-            envelope::{Envelope, normalize_message_id},
-            flag::Flag,
-            vacation::{Vacation, VacationPatch, format_date, normalize_date},
-        },
+    unified::email::{
+        address::Address,
+        envelope::{Envelope, normalize_message_id},
+        flag::Flag,
     },
 };
-
-impl JmapClient {
-    /// Reads the auto-reply (`VacationResponse/get`), the default one
-    /// when the server holds none.
-    ///
-    /// A server whose session lacks `urn:ietf:params:jmap:vacationresponse`
-    /// (RFC 8621 section 8) is refused under `capability-missing`: the
-    /// dynamic tier of `vacation`.
-    pub fn get_vacation(&mut self) -> Result<Vacation> {
-        self.require_vacation()?;
-
-        let Some(vacation) = self.app.jmap_vacation_response_get(&mut self.state)? else {
-            return Ok(Vacation::default());
-        };
-
-        Ok(Vacation {
-            enabled: vacation.is_enabled,
-            start: vacation.from_date.map(normalize_date),
-            end: vacation.to_date.map(normalize_date),
-            subject: vacation.subject,
-            text: vacation.text_body,
-            html: vacation.html_body,
-        })
-    }
-
-    /// Changes what `patch` names of the auto-reply
-    /// (`VacationResponse/set`), returning it as it then stands.
-    pub fn set_vacation(&mut self, patch: VacationPatch) -> Result<Vacation> {
-        self.require_vacation()?;
-
-        let update = JmapVacationResponseUpdate {
-            is_enabled: patch.enabled,
-            from_date: patch.from.map(|date| date.map(format_date)),
-            to_date: patch.to.map(|date| date.map(format_date)),
-            subject: patch.subject,
-            text_body: patch.text,
-            html_body: patch.html,
-        };
-
-        self.app
-            .jmap_vacation_response_set(&mut self.state, update)?;
-        self.get_vacation()
-    }
-
-    /// Refuses the auto-reply on a server not advertising it.
-    fn require_vacation(&mut self) -> Result<()> {
-        let served = self.state.session.as_ref().is_some_and(|session| {
-            session
-                .capabilities
-                .contains_key(JMAP_VACATION_RESPONSE_CAPABILITY)
-        });
-
-        if !served {
-            return Err(capability::missing(
-                "Cannot `vacation` over jmap: the server does not advertise \
-                 `urn:ietf:params:jmap:vacationresponse`",
-            ));
-        }
-
-        Ok(())
-    }
-}
 
 /// The item error of each id a get's server did not find, coded `code`.
 pub(crate) fn not_found_errors(ids: Vec<String>, code: ErrorCode) -> Vec<ItemError> {

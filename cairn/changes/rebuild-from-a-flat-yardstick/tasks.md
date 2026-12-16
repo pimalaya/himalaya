@@ -65,7 +65,8 @@ change: rebuild-from-a-flat-yardstick
 - [x] Conformance pass back to v3 (2026-12-16)
 - [x] 4: message write, reply, forward
 - [x] 5: envelope search
-- [ ] 6: vacation get, set
+- [x] 6: vacation get, set
 - [x] examples/flat deleted once v3 became the reference (2026-12-16)
 - [ ] Tests and parity at the end, then src/unified deleted
+- [ ] Search matcher: a coroutine break in place of the closure (deferred by the owner)
 - [ ] Git pins, relock, spec fold and log
