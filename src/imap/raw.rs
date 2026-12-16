@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::{
     base64,
-    imap::{client::ImapClient, outcome::ImapStatus},
+    imap::{cli::ImapRaw, outcome::ImapStatus},
     raw::RawCommandArg,
 };
 use log::warn;
@@ -61,12 +61,10 @@ impl ImapRawCommand {
     ///
     /// Untagged responses print as events under JSON only, the text form
     /// carrying them within the result.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let command = tagged(self.command.parse()?)?;
 
-        let responses = client
-            .app
-            .imap_raw(&mut client.session, command.as_bytes())?;
+        let responses = client.app.imap_raw(client.session, command.as_bytes())?;
         let (events, output) = split_reply(&responses);
 
         if printer.is_json() {

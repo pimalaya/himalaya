@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     mailbox::arg::{MailboxNameArg, MailboxNoSelectFlag},
     outcome,
     utils::output_data,
@@ -31,22 +31,19 @@ pub struct ImapMailboxExpungeCommand {
 
 impl ImapMailboxExpungeCommand {
     /// Selects the mailbox unless told not to, then expunges it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
                 client.app.imap_mailbox_select(
-                    &mut client.session,
+                    client.session,
                     mailbox,
                     ImapMailboxSelectOptions::default(),
                 )?;
             }
 
-            let expunged = output_data(
-                "EXPUNGE",
-                client.app.imap_mailbox_expunge(&mut client.session)?,
-            );
+            let expunged = output_data("EXPUNGE", client.app.imap_mailbox_expunge(client.session)?);
 
             Ok(ImapMailboxExpungeOutput {
                 expunged: expunged.into_iter().map(NonZeroU32::get).collect(),

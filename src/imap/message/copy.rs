@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag, TargetMailboxNameArg},
     outcome,
     utils::{parse_sequence_set, sequence_set_parser},
@@ -45,7 +45,7 @@ pub struct ImapMessageCopyCommand {
 
 impl ImapMessageCopyCommand {
     /// Selects the source mailbox unless told not to, then copies.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let sequence_set = parse_sequence_set(&self.sequence_set)?;
@@ -54,14 +54,14 @@ impl ImapMessageCopyCommand {
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
                 client.app.imap_mailbox_select(
-                    &mut client.session,
+                    client.session,
                     mailbox,
                     ImapMailboxSelectOptions::default(),
                 )?;
             }
 
             let copy_uid = client.app.imap_message_copy(
-                &mut client.session,
+                client.session,
                 sequence_set,
                 destination,
                 ImapMessageCopyOptions { uid: !self.seq },

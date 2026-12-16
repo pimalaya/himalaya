@@ -22,7 +22,7 @@ use serde::Serialize;
 use crate::{
     account::context::Account,
     config::imap::ImapIdConfig,
-    imap::{client::ImapClient, outcome},
+    imap::{cli::ImapRaw, outcome},
 };
 use log::warn;
 
@@ -44,7 +44,7 @@ impl ImapIdCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let mut params: HashMap<IString<'static>, NString<'static>> = HashMap::new();
         for key in CANNED_KEYS {
@@ -58,7 +58,7 @@ impl ImapIdCommand {
 
         let result = (|| -> Result<_> {
             let params = client.app.imap_server_id(
-                &mut client.session,
+                client.session,
                 ImapServerIdOptions {
                     parameters: Some(params.into_iter().collect()),
                 },

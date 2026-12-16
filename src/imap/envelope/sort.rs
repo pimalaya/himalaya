@@ -22,7 +22,7 @@ use serde::Serialize;
 use crate::{
     account::context::Account,
     imap::{
-        client::ImapClient,
+        cli::ImapRaw,
         envelope::search::SearchCriteriaArgs,
         mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
         outcome,
@@ -60,7 +60,7 @@ impl ImapEnvelopeSortCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let selected = (!self.mailbox_no_select.inner).then(|| self.mailbox_name.inner.clone());
         let mailbox = self.mailbox_name.inner.try_into()?;
@@ -68,7 +68,7 @@ impl ImapEnvelopeSortCommand {
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
                 client.app.imap_mailbox_select(
-                    &mut client.session,
+                    client.session,
                     mailbox,
                     ImapMailboxSelectOptions::default(),
                 )?;
@@ -80,9 +80,9 @@ impl ImapEnvelopeSortCommand {
             }]);
             let search_criteria = self.criteria.into_criteria()?;
 
-            let fallback = client.sort_fallback();
+            let fallback = client.sort_fallback;
             let ids = client.app.imap_message_sort(
-                &mut client.session,
+                client.session,
                 sort_criteria,
                 search_criteria,
                 ImapMessageSortOptions {

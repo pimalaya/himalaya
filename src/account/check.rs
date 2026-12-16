@@ -87,7 +87,7 @@ impl AccountCheckCommand {
             && let Some(imap_config) = &account_config.imap
         {
             let result = connect_imap(imap_config, &mut resolver);
-            let encrypted = crate::imap::client::parse_imap_server(&imap_config.server)
+            let encrypted = crate::pim::parse_imap_server(&imap_config.server)
                 .is_ok_and(|server| server.scheme() == "imaps" || imap_config.starttls);
             backends.push(check(
                 "imap",
@@ -205,10 +205,10 @@ impl AccountCheckCommand {
     }
 }
 
-/// Opens an authenticated IMAP session and drops it.
+/// Opens an authenticated IMAP session through the binding and drops it.
 #[cfg(feature = "imap")]
 fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Result<()> {
-    let _client = crate::imap::client::ImapClient::new(imap_config.clone(), resolver)?;
+    crate::pim::imap_open(imap_config.clone(), resolver)?;
     Ok(())
 }
 

@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    imap::{client::ImapClient, mailbox::arg::MailboxNameArg, outcome},
+    imap::{cli::ImapRaw, mailbox::arg::MailboxNameArg, outcome},
     unified::message::arg::MessageArg,
 };
 
@@ -45,7 +45,7 @@ pub struct ImapMessageSaveCommand {
 
 impl ImapMessageSaveCommand {
     /// Appends the message to the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox: Mailbox<'static> = self.mailbox.inner.try_into()?;
         let message = self.message.parse()?;
 
@@ -59,7 +59,7 @@ impl ImapMessageSaveCommand {
         let result = client
             .app
             .imap_message_append(
-                &mut client.session,
+                client.session,
                 mailbox,
                 &message,
                 ImapMessageAppendOptions {

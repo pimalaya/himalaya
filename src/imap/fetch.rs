@@ -25,7 +25,7 @@ use serde::{Serialize, Serializer};
 use crate::{
     base64,
     imap::{
-        client::ImapClient,
+        cli::ImapRaw,
         mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
         outcome,
         utils::{output_data, parse_sequence_set, sequence_set_parser, to_addresses},
@@ -74,14 +74,14 @@ pub struct ImapFetchCommand {
 
 impl ImapFetchCommand {
     /// Selects the mailbox unless told not to, then fetches the items.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let names = self.item_names();
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
                 client.app.imap_mailbox_select(
-                    &mut client.session,
+                    client.session,
                     mailbox,
                     ImapMailboxSelectOptions::default(),
                 )?;
@@ -89,7 +89,7 @@ impl ImapFetchCommand {
 
             let sequence_set = parse_sequence_set(&self.sequence_set)?;
             let data = client.app.imap_message_fetch(
-                &mut client.session,
+                client.session,
                 sequence_set,
                 MacroOrMessageDataItemNames::MessageDataItemNames(names),
                 ImapMessageFetchOptions {

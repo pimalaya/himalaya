@@ -70,4 +70,6 @@ change: rebuild-from-a-flat-yardstick
 - [ ] Tests and parity at the end, then src/unified deleted
 - [x] Search matcher: a coroutine break in place of the closure (deferred by the owner)
 - [ ] mbox cache: v3 wrote and read ~/.cache/himalaya/mbox, the binding rereads every message (deferred by the owner)
+- [ ] Raw commands open their session through the binding, Himalaya's own clients deleted (owner, 2026-12-16): IMAP first, then JMAP, SMTP, Maildir, mbox, Gmail, Graph; parity of the raw commands against v3
+  - [x] IMAP: the raw `imap` commands and `account check` on the binding session, src/imap/client.rs unreferenced (2026-12-16)
 - [ ] Git pins, relock, spec fold and log

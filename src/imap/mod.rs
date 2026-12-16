@@ -1,11 +1,10 @@
 //! # IMAP
 //!
 //! The `imap` command family, mirroring the flat RFC 3501 command list,
-//! plus the adapter serving the unified commands over IMAP.
+//! spoken on the session io-imap's binding opens for the unified commands.
 
 pub mod backend;
 pub mod cli;
-pub mod client;
 pub mod envelope;
 pub mod fetch;
 pub mod flag;

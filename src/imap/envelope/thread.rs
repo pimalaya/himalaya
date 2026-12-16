@@ -14,6 +14,7 @@ use io_imap::{
     types::{
         extensions::thread::{Thread, ThreadingAlgorithm},
         fetch::{MacroOrMessageDataItemNames, MessageDataItemName},
+        response::Capability,
         sequence::SequenceSet,
     },
 };
@@ -25,7 +26,7 @@ use crate::{
     account::context::Account,
     imap::{
         backend::envelope_from,
-        client::ImapClient,
+        cli::ImapRaw,
         envelope::search::SearchCriteriaArgs,
         mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
         outcome,
@@ -75,13 +76,13 @@ impl ImapEnvelopeThreadCommand {
         self,
         printer: &mut impl Printer,
         account: &Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let selected = (!self.mailbox_no_select.inner).then(|| self.mailbox_name.inner.clone());
         let mailbox = self.mailbox_name.inner.try_into()?;
         let algorithm: ThreadingAlgorithm = self.algorithm.into();
 
-        if !client.supports_thread(&algorithm) {
+        if !advertises_thread(&client.session.capability, &algorithm) {
             let algorithm = algorithm.to_string().to_ascii_uppercase();
             return Err(missing(format!(
                 "The IMAP server does not advertise `THREAD={algorithm}` (RFC 5256)"
@@ -91,7 +92,7 @@ impl ImapEnvelopeThreadCommand {
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
                 client.app.imap_mailbox_select(
-                    &mut client.session,
+                    client.session,
                     mailbox,
                     ImapMailboxSelectOptions::default(),
                 )?;
@@ -100,7 +101,7 @@ impl ImapEnvelopeThreadCommand {
             let search_criteria = self.criteria.into_criteria()?;
 
             let threads = client.app.imap_message_thread(
-                &mut client.session,
+                client.session,
                 algorithm,
                 search_criteria,
                 ImapMessageThreadOptions { uid: !self.seq },
@@ -144,6 +145,13 @@ impl From<ThreadAlgorithmArg> for ThreadingAlgorithm<'static> {
     }
 }
 
+/// Whether `capabilities` advertise RFC 5256 THREAD with `algorithm`.
+fn advertises_thread(capabilities: &[Capability<'_>], algorithm: &ThreadingAlgorithm<'_>) -> bool {
+    capabilities.iter().any(|capability| {
+        matches!(capability, Capability::Thread(advertised) if advertised == algorithm)
+    })
+}
+
 /// Flattens every thread into the message ids it holds.
 fn collect_thread_ids(threads: &[Thread]) -> Vec<NonZeroU32> {
     let mut ids = Vec::new();
@@ -179,7 +187,7 @@ const FETCH_CHUNK: usize = 255;
 /// Fetches every threaded envelope, keyed by its thread id, [`FETCH_CHUNK`]
 /// ids a command; without `uid` the id is the message number.
 fn fetch_envelopes(
-    client: &mut ImapClient,
+    client: &mut ImapRaw<'_>,
     ids: &[NonZeroU32],
     uid: bool,
 ) -> Result<HashMap<u32, Envelope>> {
@@ -192,7 +200,7 @@ fn fetch_envelopes(
         }
 
         let data = client.app.imap_message_fetch(
-            &mut client.session,
+            client.session,
             sequence_set,
             MacroOrMessageDataItemNames::MessageDataItemNames(names),
             ImapMessageFetchOptions {
@@ -381,19 +389,44 @@ mod tests {
     use chrono::DateTime;
     use io_imap::types::{
         core::{Vec1, Vec2},
-        extensions::thread::Thread,
+        extensions::thread::{Thread, ThreadingAlgorithm},
+        response::Capability,
         sequence::{SeqOrUid, Sequence},
     };
     use serde_json::json;
 
     use crate::{
-        imap::envelope::thread::{ImapThreadOutput, fetch_sets},
+        imap::envelope::thread::{ImapThreadOutput, advertises_thread, fetch_sets},
         unified::email::{
             address::Address,
             envelope::Envelope,
             flag::{Flag, IanaFlag},
         },
     };
+
+    fn capabilities(line: &str) -> Vec<Capability<'static>> {
+        line.split(' ')
+            .map(|atom| Capability::try_from(atom.to_owned()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn thread_support_follows_the_advertised_algorithms() {
+        let advertised = capabilities("IMAP4rev1 THREAD=REFERENCES");
+
+        assert!(advertises_thread(
+            &advertised,
+            &ThreadingAlgorithm::References
+        ));
+        assert!(!advertises_thread(
+            &advertised,
+            &ThreadingAlgorithm::OrderedSubject
+        ));
+        assert!(!advertises_thread(
+            &capabilities("IMAP4rev1"),
+            &ThreadingAlgorithm::References
+        ));
+    }
 
     fn members(ids: &[u32], answers: Vec<Thread>) -> Thread {
         let prefix: Vec<_> = ids.iter().filter_map(|id| NonZeroU32::new(*id)).collect();

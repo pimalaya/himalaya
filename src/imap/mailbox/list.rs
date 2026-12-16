@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::{
     account::context::Account,
-    imap::{client::ImapClient, outcome, utils::output_data},
+    imap::{cli::ImapRaw, outcome, utils::output_data},
     unified::{backend::Backend, email::mailbox::MailboxRole},
 };
 
@@ -43,7 +43,7 @@ impl ImapMailboxListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let reference = self.reference.try_into()?;
         let pattern = self.pattern.try_into()?;
@@ -54,14 +54,14 @@ impl ImapMailboxListCommand {
                     "LIST",
                     client
                         .app
-                        .imap_mailbox_list(&mut client.session, reference, pattern)?,
+                        .imap_mailbox_list(client.session, reference, pattern)?,
                 )
             } else {
                 output_data(
                     "LSUB",
                     client
                         .app
-                        .imap_mailbox_lsub(&mut client.session, reference, pattern)?,
+                        .imap_mailbox_lsub(client.session, reference, pattern)?,
                 )
             };
 

@@ -8,7 +8,7 @@ use io_imap::client::ImapRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     mailbox::arg::{MailboxNameArg, TargetMailboxNameArg},
     outcome::{self, ImapMailboxOutput},
 };
@@ -24,14 +24,14 @@ pub struct ImapMailboxRenameCommand {
 
 impl ImapMailboxRenameCommand {
     /// Renames the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let name = self.mailbox_dest_name.inner;
         let from = self.mailbox_source_name.inner.try_into()?;
         let to = name.clone().try_into()?;
 
         let result = client
             .app
-            .imap_mailbox_rename(&mut client.session, from, to)
+            .imap_mailbox_rename(client.session, from, to)
             .map_err(Into::into)
             .map(|()| ImapMailboxOutput {
                 mailbox: name,

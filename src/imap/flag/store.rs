@@ -15,7 +15,7 @@ use io_imap::{
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     fetch::{FetchedMessage, ImapFetchOutput},
     mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
     outcome,
@@ -76,7 +76,7 @@ impl From<StoreActionArg> for StoreType {
 
 impl ImapStoreCommand {
     /// Selects the mailbox unless told not to, then stores the flags.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let sequence_set = parse_sequence_set(&self.sequence_set)?;
@@ -89,14 +89,14 @@ impl ImapStoreCommand {
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
                 client.app.imap_mailbox_select(
-                    &mut client.session,
+                    client.session,
                     mailbox,
                     ImapMailboxSelectOptions::default(),
                 )?;
             }
 
             let data = client.app.imap_message_store(
-                &mut client.session,
+                client.session,
                 sequence_set,
                 self.action.into(),
                 flags,

@@ -234,7 +234,7 @@ fn typed_code(err: &Error) -> Option<ErrorCode> {
     let readers: &[Reader] = &[
         account_code,
         #[cfg(feature = "imap")]
-        crate::imap::client::refusal_code,
+        crate::imap::outcome::refusal_code,
         #[cfg(feature = "jmap")]
         crate::jmap::error::refusal_code,
         #[cfg(feature = "gmail")]

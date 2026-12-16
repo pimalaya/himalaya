@@ -25,7 +25,7 @@ use pimalaya_config::toml::{ConfigMissingError, TomlConfig};
 #[cfg(feature = "gmail")]
 use crate::gmail::{cli::GmailCommand, client::build_gmail_client};
 #[cfg(feature = "imap")]
-use crate::imap::{cli::ImapCommand, client::build_imap_client};
+use crate::imap::cli::{ImapCommand, imap_account_open};
 #[cfg(feature = "jmap")]
 use crate::jmap::{cli::JmapCommand, client::build_jmap_client};
 #[cfg(feature = "maildir")]
@@ -256,7 +256,7 @@ impl Command {
                 account.run(
                     printer,
                     &mut session.imap,
-                    build_imap_client,
+                    imap_account_open,
                     |printer, account, client| cmd.execute(printer, account, client),
                 )
             }),

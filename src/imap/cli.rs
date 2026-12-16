@@ -1,15 +1,23 @@
 //! # IMAP command
 //!
-//! The `imap` command, dispatching onto its subcommands.
+//! The `imap` command, dispatching onto its subcommands over the session
+//! io-imap's binding opens, the one the unified commands open.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use clap::Subcommand;
+use io_free::run::Run;
+use io_imap::{
+    client::ImapSession,
+    pim::{ImapPimBackend, imap_pim_sort_fallback},
+};
 use pimalaya_cli::printer::Printer;
+use pimalaya_config::secret::SecretResolver;
 
 use crate::{
     account::context::Account,
+    app::App,
+    config::{AccountConfig, Config},
     imap::{
-        client::ImapClient,
         envelope::{
             search::ImapEnvelopeSearchCommand, sort::ImapEnvelopeSortCommand,
             thread::ImapEnvelopeThreadCommand,
@@ -31,6 +39,7 @@ use crate::{
         },
         raw::ImapRawCommand,
     },
+    pim::{self, report},
 };
 
 /// IMAP-specific API.
@@ -65,6 +74,17 @@ pub enum ImapCommand {
     Raw(ImapRawCommand),
 }
 
+/// The IMAP session a subcommand speaks on: the binding's, and the App
+/// it runs on.
+pub struct ImapRaw<'a> {
+    /// The catalogue the session runs on.
+    pub app: &'a mut App<'static>,
+    /// The session the binding opened.
+    pub session: &'a mut ImapSession,
+    /// Whether to sort client-side rather than issue a server `SORT`.
+    pub sort_fallback: bool,
+}
+
 impl ImapCommand {
     /// Refuses, as clap would, a command line the grammar lets through but
     /// the command cannot run, before the session opens.
@@ -75,13 +95,22 @@ impl ImapCommand {
         }
     }
 
-    /// Runs the subcommand against the account's IMAP session.
+    /// Runs the subcommand on the session the binding keeps.
     pub fn execute(
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        (imap, app): &mut (ImapPimBackend, App<'static>),
     ) -> Result<()> {
+        let configured = imap.config.sort_fallback;
+        let session = app.run(|io| imap.session(io)).map_err(report)?;
+        let sort_fallback = imap_pim_sort_fallback(configured, &session.capability);
+        let client = &mut ImapRaw {
+            app,
+            session,
+            sort_fallback,
+        };
+
         match self {
             Self::Id(cmd) => cmd.execute(printer, account, client),
 
@@ -112,4 +141,25 @@ impl ImapCommand {
             Self::Raw(cmd) => cmd.execute(printer, client),
         }
     }
+}
+
+/// Opens the IMAP session of an already-resolved account through the
+/// binding, returning it beside the merged [`Account`].
+///
+/// Bails when the account declares no `[imap]` block.
+pub fn imap_account_open(
+    config: Config,
+    name: String,
+    mut account_config: AccountConfig,
+) -> Result<(Account, (ImapPimBackend, App<'static>))> {
+    let imap_config = account_config
+        .imap
+        .take()
+        .ok_or_else(|| anyhow!("IMAP config is missing for account `{name}`"))?;
+    let account = Account {
+        name: Some(name.to_string()),
+        ..Account::from(config).merge(Account::from(account_config))
+    };
+    let opened = pim::imap_open(imap_config, &mut SecretResolver::new())?;
+    Ok((account, opened))
 }

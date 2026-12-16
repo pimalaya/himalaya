@@ -11,7 +11,7 @@ use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::imap::{client::ImapClient, mailbox::arg::MailboxNameArg, outcome, utils::output_data};
+use crate::imap::{cli::ImapRaw, mailbox::arg::MailboxNameArg, outcome, utils::output_data};
 
 /// Select the given mailbox (SELECT, RFC 3501).
 ///
@@ -26,13 +26,13 @@ pub struct ImapMailboxSelectCommand {
 
 impl ImapMailboxSelectCommand {
     /// Selects the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let name = self.mailbox_name.inner;
         let mailbox = name.clone().try_into()?;
 
         let result = client
             .app
-            .imap_mailbox_select(&mut client.session, mailbox, Default::default())
+            .imap_mailbox_select(client.session, mailbox, Default::default())
             .map_err(Into::into)
             .map(|output| output_data("SELECT", output))
             .map(|data| ImapMailboxSelectOutput {

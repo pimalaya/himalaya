@@ -18,7 +18,7 @@ use serde::{Serialize, Serializer};
 
 use crate::{
     account::context::Account,
-    imap::{client::ImapClient, mailbox::arg::MailboxNameArg, outcome, utils::output_data},
+    imap::{cli::ImapRaw, mailbox::arg::MailboxNameArg, outcome, utils::output_data},
     unified::backend::Backend,
 };
 
@@ -37,14 +37,14 @@ impl ImapFlagListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let name = self.mailbox_name.inner.clone();
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
             let data = client.app.imap_mailbox_select(
-                &mut client.session,
+                client.session,
                 mailbox,
                 ImapMailboxSelectOptions::default(),
             )?;

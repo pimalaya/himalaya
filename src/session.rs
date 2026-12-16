@@ -12,13 +12,15 @@ use std::path::PathBuf;
 
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use anyhow::Result;
+#[cfg(feature = "imap")]
+use io_imap::pim::ImapPimBackend;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use pimalaya_cli::printer::Printer;
 
+#[cfg(feature = "imap")]
+use crate::app::App;
 #[cfg(feature = "gmail")]
 use crate::gmail::client::GmailClient;
-#[cfg(feature = "imap")]
-use crate::imap::client::ImapClient;
 #[cfg(feature = "jmap")]
 use crate::jmap::client::JmapClient;
 #[cfg(feature = "maildir")]
@@ -54,9 +56,10 @@ pub struct Session<'a> {
     /// keeping the auto-reply.
     #[cfg(any(backend, feature = "smtp"))]
     pub vacation: Option<Opened>,
-    /// The client of the `imap` commands.
+    /// The binding session of the `imap` commands, apart from the unified
+    /// one so that the mailbox they select stays theirs.
     #[cfg(feature = "imap")]
-    pub imap: Option<(Account, ImapClient)>,
+    pub imap: Option<(Account, (ImapPimBackend, App<'static>))>,
     /// The client of the `jmap` commands.
     #[cfg(feature = "jmap")]
     pub jmap: Option<(Account, JmapClient)>,

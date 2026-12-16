@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use crate::{
     account::context::Account,
-    imap::{client::ImapClient, mailbox::arg::MailboxNameArg, outcome, utils::output_data},
+    imap::{cli::ImapRaw, mailbox::arg::MailboxNameArg, outcome, utils::output_data},
 };
 
 /// Get the status of the given mailbox (STATUS, RFC 3501).
@@ -34,7 +34,7 @@ impl ImapMailboxStatusCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
         let item_names = vec![
@@ -48,7 +48,7 @@ impl ImapMailboxStatusCommand {
         let result = (|| -> Result<_> {
             let items = client
                 .app
-                .imap_mailbox_status(&mut client.session, mailbox, item_names)?;
+                .imap_mailbox_status(client.session, mailbox, item_names)?;
 
             Ok(ImapMailboxStatusOutput::from(output_data("STATUS", items)))
         })();

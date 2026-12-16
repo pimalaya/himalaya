@@ -30,7 +30,14 @@ Normalized, because v3 draws them anew on each run too:
 - over IMAP, the UIDs a COPY or MOVE of several messages assigns (cases
   marked `unordered`): Stalwart assigns them in an order that changes from
   run to run of v3 itself, so the new messages of a mailbox are compared
-  sorted, their UIDs masked (`unorder`).
+  sorted, their UIDs masked (`unorder`);
+- the order of the server's parameters `imap id --json` prints, drawn from
+  a hash map on each run (`sort_server_id`).
+
+Beside the unified commands, the cases cover every raw `imap` subcommand
+(RAW, its REPL session REPL_RAW) and `account check` (CHECK) over the IMAP
+accounts, the session variants among them (SASL mechanisms, secret commands,
+TLS, STARTTLS, scheme and proxy errors) in config-imap.toml.
 
 Usage, from this directory:
   nix-shell -p python3 --run "python3 -I parity-stalwart.py [imap|jmap] [FILTER...]"
@@ -612,6 +619,281 @@ EXTRA = {
     ],
 }
 
+# The raw `imap` commands keep their own session in a REPL: the mailbox
+# they select survives the unified commands run between them, and a failed
+# one drops it.
+REPL_RAW = (
+    "imap select Archive\n"
+    "imap search --no-select\n"
+    "envelope list -s 2\n"
+    "imap search --no-select\n"
+    "imap status INBOX\n"
+    "imap fetch 1 --no-select --envelope --flags\n"
+    "imap store 1 --no-select -f \\Flagged\n"
+    "imap close\n"
+    "imap search --no-select\n"
+    "imap select Nope\n"
+    "imap search --no-select\n"
+    "imap create New\n"
+    "mailbox list\n"
+    "imap rename New Newer\n"
+    "imap list -A\n"
+    "imap delete Newer\n"
+    "imap raw -- 'A1 NOOP'\n"
+    "imap id\n"
+    "mailbox list --counts\n"
+)
+
+# Every raw `imap` subcommand, each flag changing its output, JSON, and the
+# errors: a missing mailbox, a bad or absent UID, the session refused
+# (password, port, TLS, secret, configuration), an unknown account.
+RAW = [
+    # id
+    ("raw id", "imap id", {}),
+    ("raw id json", "imap id --json", {}),
+    ("raw id param", "imap id -p x-parity:yes", {}),
+    ("raw id param nil", "imap id -p x-parity: --json", {}),
+    ("raw id param bad", "imap id -p nocolon", {}),
+    ("raw id auto", "-a st-id imap id", {}),
+    # select
+    ("raw select", "imap select INBOX", {}),
+    ("raw select json", "imap select INBOX --json", {}),
+    ("raw select nested", "imap select Archive/2024", {}),
+    ("raw select space", "imap select 'Sent Items' --json", {}),
+    ("raw select missing", "imap select Nope", {}),
+    ("raw select missing json", "imap select Nope --json", {}),
+    # create, delete, rename
+    ("raw create", "imap create New", {"w": 1}),
+    ("raw create json", "imap create New --json", {"w": 1}),
+    ("raw create nested", "imap create Archive/Sub", {"w": 1}),
+    ("raw create utf8", "imap create 'Café ☕'", {"w": 1}),
+    ("raw create existing", "imap create Archive", {}),
+    ("raw create existing json", "imap create Archive --json", {}),
+    ("raw delete", "imap delete 'Junk Mail'", {"w": 1}),
+    ("raw delete json", "imap delete 'Junk Mail' --json", {"w": 1}),
+    ("raw delete parent", "imap delete Archive", {"w": 1}),
+    ("raw delete inbox", "imap delete INBOX", {"w": 1}),
+    ("raw delete missing", "imap delete Nope", {}),
+    ("raw delete missing json", "imap delete Nope --json", {}),
+    ("raw rename", "imap rename Archive Job", {"w": 1}),
+    ("raw rename json", "imap rename Archive Job --json", {"w": 1}),
+    ("raw rename onto existing", "imap rename Archive 'Sent Items'", {"w": 1}),
+    ("raw rename missing", "imap rename Nope Job", {}),
+    ("raw rename missing json", "imap rename Nope Job --json", {}),
+    # subscribe, unsubscribe, list
+    ("raw subscribe", "imap subscribe Archive", {"w": 1}),
+    ("raw subscribe json", "imap subscribe Archive --json", {"w": 1}),
+    ("raw subscribe missing", "imap subscribe Nope", {"w": 1}),
+    ("raw unsubscribe", "imap unsubscribe Archive", {"w": 1}),
+    ("raw unsubscribe missing json", "imap unsubscribe Nope --json", {"w": 1}),
+    ("raw subscribe then list", "imap list", {"w": 1, "pre": "{BIN} imap subscribe Archive/2024"}),
+    ("raw list", "imap list", {}),
+    ("raw list json", "imap list --json", {}),
+    ("raw list all", "imap list -A", {}),
+    ("raw list all json", "imap list -A --json", {}),
+    ("raw list top", "imap list -A -p '%'", {}),
+    ("raw list pattern", "imap list -A -p 'Arch*' --json", {}),
+    ("raw list reference", "imap list -A -r Archive/ -p '%'", {}),
+    ("raw list none", "imap list -A -p 'Nope*'", {}),
+    # status, close, unselect, expunge
+    ("raw status", "imap status INBOX", {}),
+    ("raw status json", "imap status INBOX --json", {}),
+    ("raw status nested", "imap status Archive/2024", {}),
+    ("raw status missing", "imap status Nope", {}),
+    ("raw status missing json", "imap status Nope --json", {}),
+    ("raw close", "imap close", {}),
+    ("raw close json", "imap close --json", {}),
+    ("raw unselect", "imap unselect", {}),
+    ("raw unselect json", "imap unselect --json", {}),
+    ("raw expunge", "imap expunge 'Deleted Items'", {"w": 1}),
+    ("raw expunge json", "imap expunge 'Deleted Items' --json", {"w": 1}),
+    ("raw expunge empty", "imap expunge INBOX", {}),
+    ("raw expunge no select", "imap expunge INBOX --no-select", {}),
+    ("raw expunge missing", "imap expunge Nope --json", {}),
+    # search
+    ("raw search", "imap search", {}),
+    ("raw search json", "imap search --json", {}),
+    ("raw search from", "imap search --from alice", {}),
+    ("raw search to cc", "imap search --to bob --cc carol --json", {}),
+    ("raw search subject", "imap search --subject Invoice", {}),
+    ("raw search header", "imap search --header List-Id dev --json", {}),
+    ("raw search body text", "imap search --body lunch --text lunch", {}),
+    ("raw search flags", "imap search --seen --flagged", {}),
+    ("raw search unflags", "imap search --unseen --unanswered --unflagged --json", {}),
+    ("raw search dates", "imap search --since 2025-03-01 --before 2025-09-01", {}),
+    ("raw search on", "imap search --on 2025-01-06 --json", {}),
+    ("raw search sizes", "imap search --larger 1000 --smaller 100000", {}),
+    ("raw search bad date", "imap search --before 2025-13-45", {}),
+    ("raw search mailbox", "imap search -m Archive", {}),
+    ("raw search mailbox missing", "imap search -m Nope", {}),
+    ("raw search mailbox missing json", "imap search -m Nope --json", {}),
+    ("raw search no select", "imap search --no-select", {}),
+    # sort
+    ("raw sort", "imap sort", {}),
+    ("raw sort json", "imap sort --json", {}),
+    ("raw sort subject", "imap sort -S subject", {}),
+    ("raw sort from reverse", "imap sort -S from -r --json", {}),
+    ("raw sort arrival", "imap sort -S arrival", {}),
+    ("raw sort to", "imap sort -S to", {}),
+    ("raw sort cc", "imap sort -S cc", {}),
+    ("raw sort size", "imap sort -S size --json", {}),
+    ("raw sort seq", "imap sort --seq -S subject", {}),
+    ("raw sort filter", "imap sort --seen -r", {}),
+    ("raw sort missing", "imap sort -m Nope", {}),
+    ("raw sort no select", "imap sort --no-select --json", {}),
+    ("raw sort fallback", "-a st-sortfb imap sort -S subject", {}),
+    ("raw sort fallback reverse", "-a st-sortfb imap sort -S date -r --json", {}),
+    ("raw sort fallback size", "-a st-sortfb imap sort -S size --from alice", {}),
+    # thread
+    ("raw thread", "imap thread", {}),
+    ("raw thread json", "imap thread --json", {}),
+    ("raw thread subject", "imap thread -A orderedsubject", {}),
+    ("raw thread seq", "imap thread --seq --json", {}),
+    ("raw thread filter", "imap thread --from alice", {}),
+    ("raw thread missing", "imap thread -m Nope", {}),
+    ("raw thread no select", "imap thread --no-select", {}),
+    # store, flag
+    ("raw store", "imap store 1 -f '\\Flagged'", {"w": 1}),
+    ("raw store json", "imap store 1 -f '\\Flagged' --json", {"w": 1}),
+    ("raw store remove", "imap store 1:3 --action remove -f '\\Seen'", {"w": 1}),
+    ("raw store set", "imap store 2 --action set -f '\\Answered' -f '$Important' --json", {"w": 1}),
+    ("raw store seq", "imap store --seq 1 -f '\\Deleted'", {"w": 1}),
+    ("raw store keyword", "imap store 4 -f seen", {"w": 1}),
+    ("raw store absent uid", "imap store 999 -f '\\Seen'", {}),
+    ("raw store bad uid", "imap store x -f '\\Seen'", {}),
+    ("raw store bad flag", "imap store 1 -f '\\Bogus'", {}),
+    ("raw store missing", "imap store 1 -f '\\Seen' -m Nope --json", {}),
+    ("raw store no select", "imap store 1 -f '\\Seen' --no-select", {}),
+    ("raw flag", "imap flag INBOX", {}),
+    ("raw flag json", "imap flag INBOX --json", {}),
+    ("raw flags alias", "imap flags Archive", {}),
+    ("raw flag missing", "imap flag Nope", {}),
+    # fetch
+    ("raw fetch", "imap fetch 1", {}),
+    ("raw fetch envelope", "imap fetch 1:3 --envelope", {}),
+    ("raw fetch envelope json", "imap fetch 1:3 --envelope --json", {}),
+    ("raw fetch structure", "imap fetch 4 --structure", {}),
+    ("raw fetch structure json", "imap fetch 4 --structure --json", {}),
+    ("raw fetch flags", "imap fetch 1:* --flags", {}),
+    ("raw fetch date size", "imap fetch 5 --internal-date --size --json", {}),
+    ("raw fetch body", "imap fetch 2 --body", {}),
+    ("raw fetch body json", "imap fetch 2 --body --json", {}),
+    ("raw fetch all", "imap fetch 6 --envelope --structure --flags --internal-date --size --body", {}),
+    ("raw fetch seq", "imap fetch --seq 1 --envelope", {}),
+    ("raw fetch mailbox", "imap fetch -m Archive 1:* --envelope --flags --size", {}),
+    ("raw fetch encoded", "imap fetch 5:7 --envelope", {}),
+    ("raw fetch absent uid", "imap fetch 999 --envelope", {}),
+    ("raw fetch absent uid json", "imap fetch 999 --envelope --json", {}),
+    ("raw fetch bad uid", "imap fetch x --envelope", {}),
+    ("raw fetch zero uid", "imap fetch 0 --envelope", {}),
+    ("raw fetch missing", "imap fetch -m Nope 1 --envelope", {}),
+    ("raw fetch no select", "imap fetch --no-select 1 --flags", {}),
+    # append, copy, move
+    ("raw append", "imap append Archive", {"w": 1, "stdin": MSG}),
+    ("raw append json", "imap append Archive --json", {"w": 1, "stdin": MSG}),
+    ("raw append flags", "imap append Archive -f '\\Seen' -f '$Important'", {"w": 1, "stdin": MSG}),
+    ("raw append file", "imap append Archive {MSGS}/local.eml", {"w": 1}),
+    ("raw append inline", "imap append 'Junk Mail' 'Subject: inline' '' 'body'", {"w": 1}),
+    ("raw append missing", "imap append Nope", {"stdin": MSG}),
+    ("raw append missing json", "imap append Nope --json", {"stdin": MSG}),
+    ("raw copy", "imap copy 1 Archive", {"w": 1}),
+    ("raw copy json", "imap copy 1 Archive --json", {"w": 1}),
+    ("raw copy many", "imap copy 1:3 Archive", {"w": 1, "unordered": 1}),
+    ("raw copy seq", "imap copy --seq 2 'Junk Mail' --json", {"w": 1}),
+    ("raw copy from", "imap copy -m Archive 1 'Junk Mail'", {"w": 1}),
+    ("raw copy absent uid", "imap copy 999 Archive", {}),
+    ("raw copy missing", "imap copy 1 Nope", {}),
+    ("raw copy missing json", "imap copy 1 Nope --json", {}),
+    ("raw move", "imap move 1 Archive", {"w": 1}),
+    ("raw move json", "imap move 1 Archive --json", {"w": 1}),
+    ("raw move many", "imap move 2,3 'Junk Mail'", {"w": 1, "unordered": 1}),
+    ("raw move seq", "imap move --seq 1 Archive", {"w": 1}),
+    ("raw move absent uid", "imap move 999 Archive", {}),
+    ("raw move missing", "imap move 1 Nope --json", {}),
+    ("raw move no select", "imap move 1 Archive --no-select", {}),
+    # raw
+    ("raw raw noop", "imap raw -- 'A1 NOOP'", {}),
+    ("raw raw capability json", "imap raw --json -- 'A1 CAPABILITY'", {}),
+    ("raw raw list", "imap raw -- 'A1 LIST \"\" *'", {}),
+    ("raw raw pipelined", "imap raw", {"stdin": "A1 NOOP\r\nA2 SELECT INBOX\r\nA3 UID FETCH 1 FLAGS\r\n"}),
+    ("raw raw pipelined json", "imap raw --json", {"stdin": "A1 SELECT INBOX\r\nA2 UID SEARCH ALL\r\n"}),
+    ("raw raw bad", "imap raw -- 'A1 BOGUS'", {}),
+    ("raw raw no", "imap raw --json -- 'A1 SELECT Nope'", {}),
+    ("raw raw untagged", "imap raw -- NOOP", {}),
+    ("raw raw create", "imap raw -- 'A1 CREATE New'", {"w": 1}),
+    # the session: SASL variants, refusals, configuration
+    ("raw login", "-a st-login imap status INBOX", {}),
+    ("raw no sasl-ir", "-a st-noir imap list -A", {}),
+    ("raw authzid", "-a st-authzid imap select INBOX --json", {}),
+    ("raw no sasl", "-a st-nosasl imap list", {}),
+    ("raw no sasl json", "-a st-nosasl imap list --json", {}),
+    ("raw anonymous", "-a st-anon imap list", {}),
+    ("raw secret command", "-a st-cmd-ok imap status INBOX", {}),
+    ("raw secret failing", "-a st-cmd-false imap list", {}),
+    ("raw secret failing json", "-a st-cmd-false imap list --json", {}),
+    ("raw secret missing", "-a st-cmd-missing imap list", {}),
+    ("raw secret empty", "-a st-cmd-empty imap list --json", {}),
+    ("raw tls on cleartext", "-a st-tls imap list", {}),
+    ("raw tls on cleartext json", "-a st-tls imap list --json", {}),
+    ("raw tls bare host", "-a st-bare imap list", {}),
+    ("raw starttls refused", "-a st-starttls imap list", {}),
+    ("raw tls cert missing", "-a st-cert imap list --json", {}),
+    ("raw scheme", "-a st-scheme imap list", {}),
+    ("raw proxy down", "-a st-proxy-down imap list", {}),
+    ("raw id fields", "-a st-id-bad imap status INBOX", {}),
+    ("raw bad password", "-a {BAD} imap list", {}),
+    ("raw bad password json", "-a {BAD} imap select INBOX --json", {}),
+    ("raw bad password raw", "-a {BAD} imap raw -- 'A1 NOOP'", {}),
+    ("raw down", "-a {DOWN} imap list", {}),
+    ("raw down json", "-a {DOWN} imap fetch 1 --json", {}),
+    ("raw no imap block", "-a st-jmap imap list", {}),
+    ("raw no imap block json", "-a st-jmap imap list --json", {}),
+    ("raw unknown account", "-a nope imap list", {}),
+    ("raw unknown account json", "-a nope imap status INBOX --json", {}),
+    ("raw backend flag ignored", "-b jmap imap status INBOX", {}),
+    # sessions
+    ("raw repl session", "repl", {"w": 1, "stdin": REPL_RAW}),
+    ("raw repl session json", "--json repl", {"w": 1, "stdin": REPL_RAW}),
+]
+
+# `account check` over the IMAP accounts, its IMAP probe on the binding.
+CHECK = [
+    ("check", "account check", {}),
+    ("check json", "account check --json", {}),
+    ("check imap only", "-b imap account check", {}),
+    ("check imap only json", "-b imap account check --json", {}),
+    ("check smtp only", "-b smtp account check", {}),
+    ("check bad password", "-a {BAD} account check", {}),
+    ("check bad password json", "-a {BAD} account check --json", {}),
+    ("check down", "-a {DOWN} account check", {}),
+    ("check down json", "-a {DOWN} account check --json", {}),
+    ("check smtp down", "-a st-smtp-down account check --json", {}),
+    ("check smtp bad", "-a st-smtp-bad account check", {}),
+    ("check no smtp", "-a st-nosmtp account check", {}),
+    ("check login", "-a st-login account check", {}),
+    ("check no sasl-ir", "-a st-noir account check --json", {}),
+    ("check no sasl", "-a st-nosasl account check", {}),
+    ("check anonymous", "-a st-anon account check --json", {}),
+    ("check id", "-a st-id account check", {}),
+    ("check sort fallback", "-a st-sortfb account check", {}),
+    ("check secret command", "-a st-cmd-ok account check", {}),
+    ("check secret failing", "-a st-cmd-false account check", {}),
+    ("check secret failing json", "-a st-cmd-false account check --json", {}),
+    ("check secret missing", "-a st-cmd-missing account check", {}),
+    ("check secret empty", "-a st-cmd-empty account check --json", {}),
+    ("check tls on cleartext", "-a st-tls account check", {}),
+    ("check tls on cleartext json", "-a st-tls account check --json", {}),
+    ("check starttls refused", "-a st-starttls account check --json", {}),
+    ("check tls cert missing", "-a st-cert account check", {}),
+    ("check scheme", "-a st-scheme account check --json", {}),
+    ("check proxy down", "-a st-proxy-down account check", {}),
+    ("check jmap account", "-a st-jmap -b imap account check", {}),
+    ("check unknown account", "-a nope account check", {}),
+    ("check unknown account json", "-a nope account check --json", {}),
+]
+
+EXTRA["imap"] += RAW + CHECK
+
 
 def subst(text, ids, braces=True):
     for key in sorted(ids, key=len, reverse=True):
@@ -743,9 +1025,18 @@ def normalize(text):
         text = re.sub(r"%s[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?" % stamp, "NOWISO", text)
     text = re.sub(r"(\bid )[0-9A-Za-z]{10,}", r"\1QUEUEID", text)
     text = re.sub(r"UIDVALIDITY \d+", "UIDVALIDITY N", text)
+    text = re.sub(r'"uidValidity":\d+', '"uidValidity":N', text)
+    text = re.sub(r"(UID validity: +)\d+", r"\1N", text)
     text = re.sub(r"\bt=\d{10};", "t=NOW;", text)
     text = re.sub(r"(?<=[\s;])b=[A-Za-z0-9+/=\s]+?;", "b=SIG;", text)
-    return text
+    return re.sub(r'"serverId":(\{[^{}]*\})', sort_server_id, text)
+
+
+def sort_server_id(match):
+    """The `serverId` of `imap id --json` with its keys sorted: Himalaya
+    prints them from a hash map, in an order drawn per run (v3-bugs.md)."""
+    params = json.loads(match.group(1))
+    return '"serverId":' + json.dumps(dict(sorted(params.items())), ensure_ascii=False)
 
 
 def normalize_blobs(text, known):

@@ -8,7 +8,7 @@ use io_imap::client::ImapRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     outcome::{self, ImapDoneOutput},
 };
 
@@ -22,10 +22,10 @@ pub struct ImapMailboxUnselectCommand;
 
 impl ImapMailboxUnselectCommand {
     /// Unselects the selected mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let result = client
             .app
-            .imap_mailbox_unselect(&mut client.session)
+            .imap_mailbox_unselect(client.session)
             .map_err(Into::into)
             .map(|()| ImapDoneOutput {
                 done: "IMAP mailbox successfully unselected",

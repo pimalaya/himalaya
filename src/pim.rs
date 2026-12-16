@@ -107,6 +107,8 @@ use pimalaya_cli::{
 use pimalaya_config::secret::{Secret, SecretResolver};
 use schemars::JsonSchema;
 use serde::Serialize;
+#[cfg(feature = "imap")]
+use url::Url;
 
 #[cfg(feature = "gmail")]
 use crate::config::gmail::GmailConfig;
@@ -161,9 +163,7 @@ use crate::{
     },
 };
 #[cfg(feature = "imap")]
-use crate::{
-    config::imap::ImapConfig, imap::client::parse_imap_server, imap::id::resolve_auto_id_params,
-};
+use crate::{config::imap::ImapConfig, imap::id::resolve_auto_id_params, server::parse_server};
 #[cfg(feature = "jmap")]
 use crate::{
     config::jmap::{JmapAuthConfig, JmapConfig},
@@ -1877,23 +1877,43 @@ fn imap_backend(
     };
     let view = net::view([backend], resolver)?;
 
+    let auto_id = resolve_auto_id_params(&config.id)?;
+    let sasl = sasl.map(|sasl| pim_sasl(sasl, resolver, memo));
     let config = ImapPimConfig {
+        sasl: sasl.transpose()?,
         transport: ImapSessionTransport::from_url(&server)?,
         session: ImapSessionOpenOptions {
             starttls: config.starttls,
-            auto_id: resolve_auto_id_params(&config.id)?,
+            auto_id,
             sasl_ir: config.sasl_ir,
             alpn: config.alpn,
             ..Default::default()
         },
-        sasl: sasl
-            .map(|sasl| pim_sasl(sasl, resolver, memo))
-            .transpose()?,
         sort_fallback: config.sort.fallback,
     };
 
     let session = None;
     Ok((ImapPimBackend { config, session }, App::open(view)))
+}
+
+/// Opens the session of an `imap` block through its binding, for the raw
+/// `imap` commands and `account check`, its secrets resolved in `resolver`.
+#[cfg(feature = "imap")]
+pub fn imap_open(
+    config: ImapConfig,
+    resolver: &mut SecretResolver,
+) -> Result<(ImapPimBackend, App<'static>)> {
+    let (mut imap, mut app) = imap_backend(config, resolver, &Arc::default())?;
+    app.buffers = ReadBuffers::new(BUFFER_SIZE, 2 * IMAP_MAX_MESSAGE_LEN);
+    app.run(|io| imap.session(io)).map_err(report)?;
+    Ok((imap, app))
+}
+
+/// Parses an IMAP server string into a URL: a full `imap://` or `imaps://`
+/// URL, a bare authority or host taking `imaps://`, or a `unix://` socket.
+#[cfg(feature = "imap")]
+pub fn parse_imap_server(server: &str) -> Result<Url> {
+    parse_server(server, "imaps", &["imap", "imaps", "unix"])
 }
 
 /// The library configuration of an `smtp` block, greeting as 127.0.0.1,

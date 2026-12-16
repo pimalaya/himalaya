@@ -80,6 +80,10 @@
 //! ignoring `--backend`. Subcommands are clap structs the module's command
 //! enum dispatches to.
 //!
+//! The imap commands have no client of their own: they speak IMAP on the
+//! session io-imap's binding opens, as the unified commands do
+//! (`pim::imap_open`), the session kept apart from the unified one.
+//!
 //! The imap command mirrors IMAP's flat command list, gmail and msgraph
 //! track their REST resource domains one-to-one, and the filesystem
 //! backends expose only what maps to their on-disk layout, leaving MIME
