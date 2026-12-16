@@ -66,25 +66,9 @@ pub struct MboxClient {
 
 impl MboxClient {
     /// Builds a client rooted at the configured directory, with the
-    /// configured spool, format and locks.
-    ///
-    /// A rewrite's temporary file goes beside the mbox, or in the system's
-    /// directory where that cannot be written to: without the fallback a
-    /// spool the user cannot write beside could not be rewritten at all.
+    /// session [`mbox_session`] gives.
     pub fn new(config: MboxConfig) -> Self {
-        let mut session = MboxSession::new(config.root.as_path());
-        session.store.inbox = config.inbox.as_deref().map(Into::into);
-        session.store.thunderbird = config.thunderbird;
-        session.format = config.format.into();
-        session.scanner.content_length = session.format.has_content_length();
-        session.lock = MboxLockOptions {
-            skip_dotlock: !config.lock.dotlock,
-            skip_fcntl: !config.lock.fcntl,
-            timeout_secs: config.lock.timeout,
-            stale_secs: None,
-        };
-        session.temp_fallback_dir = Some(MboxFsPath::from(env::temp_dir()));
-
+        let session = mbox_session(config);
         let app = App::local();
         let cache_dir = dirs::cache_dir().map(|dir| dir.join("himalaya").join("mbox"));
 
@@ -223,6 +207,28 @@ pub fn build_mbox_client(
         ..Account::from(config).merge(Account::from(account_config))
     };
     Ok((account, MboxClient::new(mbox_config)))
+}
+
+/// The session of the store rooted at the configured directory, with the
+/// configured spool, format and locks.
+///
+/// A rewrite's temporary file goes beside the mbox, or in the system's
+/// directory where that cannot be written to: without the fallback a
+/// spool the user cannot write beside could not be rewritten at all.
+pub fn mbox_session(config: MboxConfig) -> MboxSession {
+    let mut session = MboxSession::new(config.root.as_path());
+    session.store.inbox = config.inbox.as_deref().map(Into::into);
+    session.store.thunderbird = config.thunderbird;
+    session.format = config.format.into();
+    session.scanner.content_length = session.format.has_content_length();
+    session.lock = MboxLockOptions {
+        skip_dotlock: !config.lock.dotlock,
+        skip_fcntl: !config.lock.fcntl,
+        timeout_secs: config.lock.timeout,
+        stale_secs: None,
+    };
+    session.temp_fallback_dir = Some(MboxFsPath::from(env::temp_dir()));
+    session
 }
 
 /// The wall clock a write takes, the time since the Unix epoch.

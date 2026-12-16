@@ -56,7 +56,7 @@ change: rebuild-from-a-flat-yardstick
 - [x] Nine repos reset onto their upstream, the catalogue commits dropped (2026-12-16)
 - [x] Path patches everywhere until the end, then git pins (2026-12-16)
 - [x] 0: the example transposed: io-pim contract, IMAP, Maildir, SMTP and JMAP bindings, Himalaya's three commands
-- [ ] 0b: mbox, pimdir and Gmail on the three commands
+- [x] 0b: mbox, pimdir and Gmail on the three commands
 - [ ] 0c: Graph on the three commands
 - [ ] 1: mailbox create, delete, rename
 - [ ] 2: flag add, remove, set

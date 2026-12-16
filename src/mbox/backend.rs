@@ -34,10 +34,7 @@ use io_mbox::{
 use log::warn;
 
 use crate::{
-    error::{
-        ErrorCode, ItemError, existing_mailbox, headerless_message, message_not_found,
-        missing_message,
-    },
+    error::{ItemError, existing_mailbox, headerless_message, message_not_found, missing_message},
     mbox::{
         cache::MboxCache,
         client::{MboxClient, mbox_error, now, validate_mbox_name},
@@ -45,7 +42,7 @@ use crate::{
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
         flag::{Flag, FlagOp, IanaFlag},
-        mailbox::{Mailbox, MailboxRole, child_path, renamed_path},
+        mailbox::{MailboxRole, child_path, renamed_path},
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
@@ -75,95 +72,6 @@ type ReadEnvelopes = (Vec<Envelope>, Vec<ItemError>);
 type KeepEnvelope<'a> = dyn FnMut(&Envelope, Option<&[u8]>) -> bool + 'a;
 
 impl MboxClient {
-    /// Lists the mbox files of the store, the spool as `INBOX`.
-    ///
-    /// `with_counts` syncs the index of every file, which scans a file the
-    /// cache does not know yet; a file whose index cannot be synced is
-    /// listed without counts, beside its error.
-    pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
-        self.check_root()?;
-        let mut mailboxes = Vec::new();
-        let mut errors = Vec::new();
-
-        for mbox in self.app.mbox_list_readable(&self.session)? {
-            let name = mbox.name.to_string();
-            let role =
-                (self.session.store.inbox.is_some() && name == INBOX).then_some(MailboxRole::Inbox);
-
-            let (total, unread) = match with_counts {
-                false => (None, None),
-                true => match self.index(&mbox.path, false) {
-                    Ok((index, _)) => {
-                        let total = index.messages().count() as u64;
-                        let unread = index
-                            .messages()
-                            .filter(|entry| !entry.flags.contains(&MboxFlag::Seen))
-                            .count() as u64;
-                        (Some(total), Some(unread))
-                    }
-                    Err(err) => {
-                        let err = err.context("Cannot count the messages of the mailbox");
-                        let mut error = ItemError::new(Some(&name), &err);
-                        error.code = Some(ErrorCode::MailboxUnreadable);
-                        errors.push(error);
-                        (None, None)
-                    }
-                },
-            };
-
-            mailboxes.push(Mailbox {
-                id: name.clone(),
-                name,
-                role,
-                total,
-                unread,
-            });
-        }
-
-        Ok(Outcome {
-            value: mailboxes,
-            errors,
-        })
-    }
-
-    /// Lists envelopes from `mailbox`, sorted by `Date:` descending then
-    /// paginated.
-    pub fn list_envelopes(
-        &mut self,
-        mailbox: &str,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        with_attachment: bool,
-    ) -> Result<Vec<Envelope>> {
-        self.list_envelopes_counted(mailbox, page, page_size, with_attachment)
-            .map(|(listed, _)| listed.value.envelopes)
-    }
-
-    /// [`Self::list_envelopes`] beside the mailbox's message count; a
-    /// message holding no header field is a first-page item error.
-    pub fn list_envelopes_counted(
-        &mut self,
-        mailbox: &str,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        _with_attachment: bool,
-    ) -> Result<(Outcome<EnvelopePage>, Option<u64>)> {
-        let path = self.open_mbox(mailbox)?;
-        let (mut envelopes, errors) = self.envelopes(&path, false, &mut |_, _| true)?;
-        envelopes.sort_by_key(|envelope| std::cmp::Reverse(envelope.date));
-        let total = u64::try_from(envelopes.len() + errors.len()).ok();
-
-        let more = page_follows(envelopes.len() as u64, page, page_size);
-        let envelopes = paginate(envelopes, page, page_size);
-
-        let listed = Outcome {
-            value: EnvelopePage { envelopes, more },
-            errors: first_page(errors, page),
-        };
-
-        Ok((listed, total))
-    }
-
     /// Searches envelopes in `mailbox`: reads every message, then applies
     /// the unified filter, sort and pagination client-side.
     pub fn search_envelopes(
@@ -960,7 +868,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig};
+    use crate::{
+        config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig},
+        error::ErrorCode,
+    };
 
     /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
     /// at 2026-11-21T12:00:00Z in UTC.
@@ -1010,8 +921,17 @@ mod tests {
 
     /// The names of the mailboxes of `client`.
     fn names(client: &mut MboxClient) -> Vec<String> {
-        let mailboxes = client.list_mailboxes(false).unwrap().value;
-        mailboxes.into_iter().map(|mailbox| mailbox.name).collect()
+        let mailboxes = client.app.mbox_list_readable(&client.session).unwrap();
+        mailboxes
+            .into_iter()
+            .map(|mbox| mbox.name.to_string())
+            .collect()
+    }
+
+    /// Every envelope of `mailbox`.
+    fn listed(client: &mut MboxClient, mailbox: &str) -> Vec<Envelope> {
+        let listed = client.search_envelopes(mailbox, None, None, None, false);
+        listed.unwrap().value.envelopes
     }
 
     #[test]
@@ -1032,17 +952,11 @@ mod tests {
             client.copy_messages("A", "B", &[&id, &id]).unwrap().value,
             1
         );
-        assert_eq!(
-            client.list_envelopes("B", None, None, false).unwrap().len(),
-            1
-        );
+        assert_eq!(listed(&mut client, "B").len(), 1);
 
         assert_eq!(client.move_messages("A", "B", &["nope"]).unwrap().value, 0);
         assert_eq!(client.delete_messages("A", &["nope"]).unwrap().value, 0);
-        assert_eq!(
-            client.list_envelopes("A", None, None, false).unwrap().len(),
-            1
-        );
+        assert_eq!(listed(&mut client, "A").len(), 1);
 
         assert_eq!(
             client
@@ -1051,12 +965,7 @@ mod tests {
                 .value,
             1
         );
-        assert!(
-            client
-                .list_envelopes("B", None, None, false)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(listed(&mut client, "B").is_empty());
     }
 
     #[test]
@@ -1100,13 +1009,7 @@ mod tests {
 
         assert_eq!(names(&mut client), ["Q", "Q/Kid"]);
         assert!(!root.path().join("P.sbd").exists());
-        assert_eq!(
-            client
-                .list_envelopes("Q/Kid", None, None, false)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed(&mut client, "Q/Kid").len(), 1);
     }
 
     #[test]
@@ -1153,15 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_root_is_no_empty_store() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        drop(root);
-
-        let err = client.list_mailboxes(false).unwrap_err().to_string();
-        assert!(err.contains("does not exist"), "{err}");
-    }
-
-    #[test]
     fn mbox_flags_round_trip_through_the_shared_flag() {
         let flags = [
             MboxFlag::Seen,
@@ -1197,7 +1091,7 @@ mod tests {
             assert!(client.add_message("A", &flags, MESSAGE.to_vec()).is_err());
         }
 
-        let envelopes = client.list_envelopes("A", None, None, false).unwrap();
+        let envelopes = listed(&mut client, "A");
         assert_eq!(envelopes.len(), 1);
         assert!(envelopes[0].flags.is_empty());
     }
@@ -1245,7 +1139,7 @@ mod tests {
         assert!(client.rename_mailbox("A", "INBOX").is_err());
         assert!(client.delete_mailbox(spool.to_str().unwrap()).is_err());
 
-        let inbox = client.list_envelopes("INBOX", None, None, false).unwrap();
+        let inbox = listed(&mut client, "INBOX");
         assert_eq!(inbox.len(), 1);
         assert_eq!(names(&mut client), ["A", "INBOX"]);
     }
@@ -1296,13 +1190,13 @@ mod tests {
         let count = client.store_flags("A", &[&first, &second], &flagged, FlagOp::Add);
         assert_eq!(count.unwrap().value, 2);
 
-        let envelopes = client.list_envelopes("A", None, None, false).unwrap();
+        let envelopes = listed(&mut client, "A");
         assert!(envelopes.iter().all(|envelope| envelope.flags.len() == 1));
 
         move_an_entry();
         assert_eq!(client.delete_messages("A", &[&second]).unwrap().value, 1);
 
-        let envelopes = client.list_envelopes("A", None, None, false).unwrap();
+        let envelopes = listed(&mut client, "A");
         assert_eq!(envelopes.len(), 1);
         assert_eq!(envelopes[0].id, first);
     }
@@ -1382,9 +1276,7 @@ mod tests {
         let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         let stored = b"From - Mon Jan  1 00:00:00 2024\nX-Mozilla-Status: 0001\nX-Mozilla-Status2: 00000000\nX-Mozilla-Keys: $label1\nFrom: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
         fs::write(root.path().join("T"), stored).unwrap();
-        let id = client.list_envelopes("T", None, None, false).unwrap()[0]
-            .id
-            .clone();
+        let id = listed(&mut client, "T")[0].id.clone();
 
         assert_eq!(client.get_message("T", &id, false).unwrap().0, MESSAGE);
 

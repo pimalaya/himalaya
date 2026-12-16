@@ -25,6 +25,7 @@ pub mod index;
 pub mod mailbox;
 pub mod message;
 pub mod performer;
+pub mod pim;
 pub mod queue;
 pub mod search;
 pub mod status;

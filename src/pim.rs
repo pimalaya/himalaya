@@ -2,13 +2,14 @@
 //!
 //! `mailbox list`, `envelope list` and `message send` over io-pim's
 //! contract: the account's storage opened as one of the backends the
-//! libraries bind (IMAP, JMAP, Maildir) before the command, its secrets
-//! resolved ahead, the configuration converted by hand, and the contract's
-//! answers converted into Himalaya's output.
+//! libraries bind (IMAP, JMAP, Gmail, Maildir, mbox, and pimdir in
+//! Himalaya) before the command, its secrets resolved ahead, the
+//! configuration converted by hand, and the contract's answers converted
+//! into Himalaya's output.
 //!
 //! The storage a command reaches is the one [`Resolution`] picks, so
 //! `--backend` and the refusals stay the unified commands'. A storage not
-//! on the contract yet (mbox, pimdir, Gmail, Graph) is refused.
+//! on the contract yet (Graph) is refused.
 
 use std::{collections::HashMap, fmt, iter};
 #[cfg(network)]
@@ -17,7 +18,9 @@ use std::{net::Ipv4Addr, sync::Arc};
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, FixedOffset, Local};
 use io_free::{buffer::ReadBuffers, io::Io, run::Run};
-#[cfg(feature = "jmap")]
+#[cfg(feature = "gmail")]
+use io_gmail::pim::{GmailPimBackend, GmailPimConfig};
+#[cfg(any(feature = "jmap", feature = "gmail"))]
 use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 #[cfg(feature = "imap")]
 use io_imap::{
@@ -32,6 +35,8 @@ use io_maildir::{
     maildir::resolve::maildir_resolve, options::MaildirOptions, pim::MaildirPimBackend,
     store::MaildirStore,
 };
+#[cfg(feature = "mbox")]
+use io_mbox::pim::MboxPimBackend;
 #[cfg(network)]
 use io_net::connect::NetProfile;
 use io_pim::{
@@ -65,8 +70,12 @@ use pimalaya_config::secret::{Secret, SecretResolver};
 use schemars::JsonSchema;
 use serde::Serialize;
 
+#[cfg(feature = "gmail")]
+use crate::config::gmail::GmailConfig;
 #[cfg(feature = "maildir")]
 use crate::config::maildir::MaildirLayoutConfig;
+#[cfg(feature = "pimdir")]
+use crate::pimdir::{client::PimdirClient, pim::PimdirPimBackend};
 use crate::{
     account::context::Account,
     app::{App, AppVocab},
@@ -102,6 +111,8 @@ use crate::{
     config::smtp::SmtpConfig,
     smtp::client::{parse_smtp_server, smtp_profile},
 };
+#[cfg(feature = "mbox")]
+use crate::{mbox::client::mbox_session, mcp};
 
 /// The size each read buffer starts at, in octets.
 const BUFFER_SIZE: usize = 16 * 1024;
@@ -114,24 +125,56 @@ pub enum Storage {
     /// A JMAP account.
     #[cfg(feature = "jmap")]
     Jmap(Box<JmapPimBackend>),
+    /// A Gmail account.
+    #[cfg(feature = "gmail")]
+    Gmail(Box<GmailPimBackend>),
     /// A Maildir store.
     #[cfg(feature = "maildir")]
     Maildir(MaildirPimBackend),
+    /// An mbox store.
+    #[cfg(feature = "mbox")]
+    Mbox(MboxPimBackend),
+    /// A pimdir store.
+    #[cfg(feature = "pimdir")]
+    Pimdir(Box<PimdirPimBackend>),
 }
 
 impl Storage {
     /// Opens the IMAP session or reads the JMAP one before the command: an
-    /// unreachable server fails it before anything else runs.
+    /// unreachable server fails it before anything else runs. The Gmail
+    /// session opens on its token, no request sent.
     async fn open(&mut self, io: Io<AppVocab>) -> pim::Result<()> {
         match *self {
             #[cfg(feature = "imap")]
             Self::Imap(ref mut imap) => drop(imap.session(io).await?),
             #[cfg(feature = "jmap")]
             Self::Jmap(ref mut jmap) => drop(jmap.session(io).await?),
+            #[cfg(feature = "gmail")]
+            Self::Gmail(ref mut gmail) => drop(gmail.session(io).await?),
             #[cfg(feature = "maildir")]
             Self::Maildir(_) => {}
+            #[cfg(feature = "mbox")]
+            Self::Mbox(_) => {}
+            #[cfg(feature = "pimdir")]
+            Self::Pimdir(_) => {}
         }
         Ok(())
+    }
+
+    /// Tells a storage queuing its sends for a sync engine (pimdir) the
+    /// mailbox it queues the next one under and whether it carries the
+    /// copy; whether it queues.
+    fn queue(&mut self, _outbox: Option<&str>, _copy: bool) -> bool {
+        match *self {
+            #[cfg(feature = "pimdir")]
+            Self::Pimdir(ref mut pimdir) => {
+                pimdir.outbox = _outbox.map(String::from);
+                pimdir.copy = _copy;
+                true
+            }
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
     }
 }
 
@@ -147,8 +190,14 @@ macro_rules! dispatch {
                     Self::Imap(ref mut imap) => imap.$method(io, $($arg),*).await,
                     #[cfg(feature = "jmap")]
                     Self::Jmap(ref mut jmap) => jmap.$method(io, $($arg),*).await,
+                    #[cfg(feature = "gmail")]
+                    Self::Gmail(ref mut gmail) => gmail.$method(io, $($arg),*).await,
                     #[cfg(feature = "maildir")]
                     Self::Maildir(ref mut maildir) => maildir.$method(io, $($arg),*).await,
+                    #[cfg(feature = "mbox")]
+                    Self::Mbox(ref mut mbox) => mbox.$method(io, $($arg),*).await,
+                    #[cfg(feature = "pimdir")]
+                    Self::Pimdir(ref mut pimdir) => pimdir.$method(io, $($arg),*).await,
                 }
             }
         }
@@ -448,8 +497,8 @@ impl fmt::Display for EnvelopeListOutput {
 }
 
 /// The `message send` receipt: the copy's id and whether one was saved,
-/// the message sent and never queued, and the failure of a copy saved
-/// after the send.
+/// whether the message was sent or queued for a sync engine to send, and
+/// the failure of a copy saved after the send.
 #[derive(Serialize, JsonSchema)]
 pub struct SendOutput {
     /// The id of the saved copy, `null` when not saved or not returned by
@@ -457,7 +506,8 @@ pub struct SendOutput {
     pub id: Option<String>,
     /// Whether a copy was saved to a mailbox.
     pub saved: bool,
-    /// Whether the message was sent.
+    /// Whether the message was sent, `false` while a sync engine has its
+    /// send queued.
     pub sent: bool,
     /// Whether a sync engine applies the write later rather than now.
     pub queued: bool,
@@ -467,8 +517,9 @@ pub struct SendOutput {
 }
 
 impl SendOutput {
-    /// The receipt of `sent`, its copy asked in `mailbox`.
-    fn new(sent: PimSent, mailbox: Option<&str>) -> Self {
+    /// The receipt of `sent`, its copy asked in `mailbox`, its writes
+    /// `queued` for a sync engine.
+    fn new(sent: PimSent, mailbox: Option<&str>, queued: bool) -> Self {
         let (id, saved, errors) = match sent {
             PimSent::Sent => (None, false, Vec::new()),
             PimSent::Filed(id) => (id, true, Vec::new()),
@@ -487,8 +538,8 @@ impl SendOutput {
         Self {
             id,
             saved,
-            sent: true,
-            queued: false,
+            sent: !queued,
+            queued,
             errors,
         }
     }
@@ -496,6 +547,16 @@ impl SendOutput {
 
 impl fmt::Display for SendOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.queued {
+            let what = if self.saved {
+                "saving and sending"
+            } else {
+                "sending"
+            };
+            writeln!(f, "Message queued for {what}")?;
+            return write_item_errors(f, &self.errors);
+        }
+
         let done = if self.saved { "saved and sent" } else { "sent" };
         match &self.id {
             Some(id) => writeln!(f, "Message {id} successfully {done}")?,
@@ -588,8 +649,9 @@ pub fn envelope_list(
     partial_when(&output.errors)
 }
 
-/// Sends a raw message through the storage when it submits (JMAP), else
-/// through the `smtp` block, then files its copy where asked.
+/// Sends a raw message through the storage when it submits (JMAP, Gmail,
+/// pimdir, which queues it), else through the `smtp` block, then files its
+/// copy where asked.
 pub fn message_send(
     printer: &mut impl Printer,
     session: SessionAccount,
@@ -601,7 +663,11 @@ pub fn message_send(
     }
     let mut opened = open(session, &capabilities, cmd.no_save)?;
     let (name, sender) = (&opened.name, opened.resolution.sender);
-    if !matches!(sender, Some(Backend::Jmap | Backend::Smtp)) {
+    let sending = matches!(
+        sender,
+        Some(Backend::Jmap | Backend::Gmail | Backend::Pimdir | Backend::Smtp)
+    );
+    if !sending {
         let backend = sender.map_or("", Backend::as_str);
         let text = format!("Account `{name}` cannot `submit` over {backend} in this build yet");
         return Err(missing(text));
@@ -619,8 +685,19 @@ pub fn message_send(
         opened.resolution.require(&[Capability::MessageAdd])?;
     }
 
+    let outbox = mailbox
+        .as_deref()
+        .or(account.mailbox_alias.get("sent").map(String::as_str));
+    let copy = mailbox.is_some();
+    let queued = opened
+        .storage
+        .as_mut()
+        .is_some_and(|s| s.queue(outbox, copy));
+
     #[cfg(feature = "smtp")]
-    let mut smtp = match opened.smtp.take() {
+    let smtp = opened.smtp.take().filter(|_| sender == Some(Backend::Smtp));
+    #[cfg(feature = "smtp")]
+    let mut smtp = match smtp {
         Some(config) => {
             let (smtp, profile) = smtp_backend(config, &mut opened.resolver, &opened.memo)?;
             opened.app.modules.net.profile_add(net::SMTP, profile)?;
@@ -646,13 +723,14 @@ pub fn message_send(
         )
     });
 
-    let output = SendOutput::new(sent.map_err(report)?, mailbox);
+    let output = SendOutput::new(sent.map_err(report)?, mailbox, queued);
     printer.out(&output)?;
     partial_when(&output.errors)
 }
 
 /// Submits `message` through `smtp` when given, else through the storage
-/// when it submits (JMAP), then files its copy in `mailbox` with `flags`.
+/// when it submits (JMAP, Gmail, pimdir), then files its copy in `mailbox`
+/// with `flags`.
 async fn send(
     io: Io<AppVocab>,
     #[cfg(feature = "smtp")] smtp: Option<&mut SmtpPimBackend>,
@@ -673,6 +751,10 @@ async fn send(
         match &mut storage {
             #[cfg(feature = "jmap")]
             Some(Storage::Jmap(jmap)) => jmap.submit(io, message).await?,
+            #[cfg(feature = "gmail")]
+            Some(Storage::Gmail(gmail)) => gmail.submit(io, message).await?,
+            #[cfg(feature = "pimdir")]
+            Some(Storage::Pimdir(pimdir)) => pimdir.submit(io, message).await?,
             _ => return Err(PimError::new(PimErrorCode::Unsupported, "submit")),
         }
     }
@@ -737,6 +819,39 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `imap`"))?;
             let (imap, app) = imap_backend(config, &mut resolver, &memo)?;
             (Some(Storage::Imap(imap)), app, 2 * IMAP_MAX_MESSAGE_LEN)
+        }
+        #[cfg(feature = "gmail")]
+        Some(Backend::Gmail) => {
+            let config = account_config.gmail.take();
+            let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `gmail`"))?;
+            let (gmail, app) = gmail_backend(config, &mut resolver, &memo)?;
+            let limit = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
+            (Some(Storage::Gmail(Box::new(gmail))), app, limit)
+        }
+        #[cfg(feature = "mbox")]
+        Some(Backend::Mbox) => {
+            let config = account_config.mbox.take();
+            let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `mbox`"))?;
+            let session = mbox_session(config);
+            let absolute = !mcp::paths_closed();
+            let mbox = Storage::Mbox(MboxPimBackend { session, absolute });
+            (Some(mbox), App::local(), BUFFER_SIZE)
+        }
+        #[cfg(feature = "pimdir")]
+        Some(Backend::Pimdir) => {
+            let config = account_config.pimdir.take();
+            let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `pimdir`"))?;
+            let pimdir = PimdirPimBackend {
+                client: PimdirClient::new(config)?,
+                outbox: None,
+                copy: false,
+                carried: false,
+            };
+            (
+                Some(Storage::Pimdir(Box::new(pimdir))),
+                App::local(),
+                BUFFER_SIZE,
+            )
         }
         Some(backend) => {
             let capability = capabilities.last().map(ToString::to_string);
@@ -879,6 +994,41 @@ fn jmap_backend(
     };
     let session = None;
     Ok((JmapPimBackend { config, session }, App::open(view)))
+}
+
+/// The library configuration of a `gmail` block, its token and the proxy
+/// password resolved up front in the account's `resolver`; with the App
+/// on its network settings.
+#[cfg(feature = "gmail")]
+fn gmail_backend(
+    config: GmailConfig,
+    resolver: &mut SecretResolver,
+    memo: &Arc<PimSecretMemo>,
+) -> Result<(GmailPimBackend, App<'static>)> {
+    let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
+    secret::resolve(resolver, [&config.auth.token].into_iter().chain(password))?;
+
+    let backend = NetBackend {
+        profile: NetProfile::default(),
+        tls: &config.tls,
+        proxy: config.proxy.as_ref(),
+    };
+    let view = net::view([backend], resolver)?;
+
+    let config = GmailPimConfig {
+        token: pim_secret(config.auth.token, resolver, memo)?,
+        user_id: config.user_id,
+        alpn: config.alpn,
+    };
+    let (session, sent) = (None, None);
+    Ok((
+        GmailPimBackend {
+            config,
+            session,
+            sent,
+        },
+        App::open(view),
+    ))
 }
 
 /// The contract's view of a secret, the value of a command, resolved,

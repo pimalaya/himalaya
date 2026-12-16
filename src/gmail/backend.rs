@@ -111,22 +111,6 @@ impl GmailClient {
         })
     }
 
-    /// Lists envelopes from the `mailbox` label: the page's ids
-    /// (`page_ids`), then their metadata by batched `messages.get`.
-    pub fn list_envelopes(
-        &mut self,
-        mailbox: &str,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        _with_attachment: bool,
-    ) -> Result<Outcome<EnvelopePage>> {
-        let (ids, more) = self.page_ids(mailbox, None, page, page_size)?;
-
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let answers = self.messages_get_batch(&ids, GmailMessageFormat::Metadata)?;
-        Ok(listed(&ids, answers).map(|envelopes| EnvelopePage { envelopes, more }))
-    }
-
     /// Searches the `mailbox` label: the filter becomes a `q` value, the
     /// sort orders the page client-side, Gmail having no server-side sort.
     pub fn search_envelopes(

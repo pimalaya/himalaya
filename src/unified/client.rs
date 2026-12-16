@@ -44,7 +44,7 @@ use crate::{
         email::{
             envelope::EnvelopePage,
             flag::{Flag, FlagOp},
-            mailbox::{self, Mailbox, MailboxRole},
+            mailbox::{self, MailboxRole},
             outcome::Outcome,
             search::query::SearchEmailsQuery,
         },
@@ -157,29 +157,6 @@ impl EmailClient {
                 resolver,
             },
         ))
-    }
-
-    /// Lists every mailbox available to the active account, beside the
-    /// mailboxes it could not read.
-    pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
-        match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.list_mailboxes(with_counts),
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client.list_mailboxes(with_counts),
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client.list_mailboxes(with_counts),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(client) => client.list_mailboxes(with_counts),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client.list_mailboxes(with_counts),
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => client.list_mailboxes(with_counts),
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client.list_mailboxes(with_counts).map(Outcome::from),
-            #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
-        }
     }
 
     /// Creates `name` at the top or under `parent`: its id (`None` when

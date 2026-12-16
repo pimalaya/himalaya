@@ -968,10 +968,15 @@ name = "io-gmail"
 version = "0.10.0"
 dependencies = [
  "base64-codec",
+ "chrono",
  "io-free",
  "io-http",
  "io-net",
+ "io-pim",
+ "io-process",
+ "io-time",
  "log",
+ "mime-rs",
  "schemars",
  "secrecy",
  "serde",
@@ -1037,13 +1042,11 @@ dependencies = [
 name = "io-maildir"
 version = "0.5.0"
 dependencies = [
- "chrono",
  "gethostname",
  "io-free",
  "io-fs",
  "io-pim",
  "log",
- "mime-rs",
 ]
 
 [[package]]
@@ -1067,6 +1070,7 @@ dependencies = [
  "io-free",
  "io-fs",
  "io-fs-std",
+ "io-pim",
  "io-time",
  "libc",
  "log",
