@@ -1,19 +1,23 @@
 //! # Maildir command
 //!
-//! The `maildir` command, dispatching onto its subcommands.
+//! The `maildir` command, dispatching onto its subcommands over the store
+//! io-maildir's binding holds, the one the unified commands open.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use clap::Subcommand;
+use io_maildir::pim::MaildirPimBackend;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     account::context::Account,
+    app::App,
+    config::{AccountConfig, Config},
     maildir::{
-        client::MaildirClient, create::MaildirMailboxCreateCommand,
-        delete::MaildirMailboxDeleteCommand, flag::cli::MaildirFlagCommand,
-        list::MaildirMailboxListCommand, message::cli::MaildirMessageCommand,
-        rename::MaildirMailboxRenameCommand,
+        create::MaildirMailboxCreateCommand, delete::MaildirMailboxDeleteCommand,
+        flag::cli::MaildirFlagCommand, list::MaildirMailboxListCommand,
+        message::cli::MaildirMessageCommand, raw::MaildirRaw, rename::MaildirMailboxRenameCommand,
     },
+    pim,
 };
 
 /// Maildir-specific API.
@@ -35,21 +39,44 @@ pub enum MaildirCommand {
 }
 
 impl MaildirCommand {
-    /// Runs the subcommand against the account's Maildir store.
+    /// Runs the subcommand against the store the binding holds.
     pub fn execute(
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MaildirClient,
+        (pim, app): &mut (MaildirPimBackend, App<'static>),
     ) -> Result<()> {
-        match self {
-            Self::Create(cmd) => cmd.execute(printer, client),
-            Self::Rename(cmd) => cmd.execute(printer, client),
-            Self::Delete(cmd) => cmd.execute(printer, client),
-            Self::List(cmd) => cmd.execute(printer, account, client),
+        let raw = &mut MaildirRaw { app, pim };
 
-            Self::Message(cmd) => cmd.execute(printer, client),
-            Self::Flag(cmd) => cmd.execute(printer, account, client),
+        match self {
+            Self::Create(cmd) => cmd.execute(printer, raw),
+            Self::Rename(cmd) => cmd.execute(printer, raw),
+            Self::Delete(cmd) => cmd.execute(printer, raw),
+            Self::List(cmd) => cmd.execute(printer, account, raw),
+
+            Self::Message(cmd) => cmd.execute(printer, raw),
+            Self::Flag(cmd) => cmd.execute(printer, account, raw),
         }
     }
+}
+
+/// Builds the Maildir binding of an already-resolved account, returning
+/// it beside the merged [`Account`].
+///
+/// Bails when the account declares no `[maildir]` block.
+pub fn maildir_account_open(
+    config: Config,
+    name: String,
+    mut account_config: AccountConfig,
+) -> Result<(Account, (MaildirPimBackend, App<'static>))> {
+    let maildir_config = account_config
+        .maildir
+        .take()
+        .ok_or_else(|| anyhow!("Maildir config is missing for account `{name}`"))?;
+    let account = Account {
+        name: Some(name.to_string()),
+        ..Account::from(config).merge(Account::from(account_config))
+    };
+    let pim = pim::maildir_backend(maildir_config);
+    Ok((account, (pim, App::local())))
 }

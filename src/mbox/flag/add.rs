@@ -10,8 +10,8 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     mbox::{
         arg::{MboxPathFlag, MessageIdsArg},
-        client::MboxClient,
         flag::arg::FlagArg,
+        raw::MboxRaw,
     },
     receipt::IdsReceipt,
 };
@@ -36,8 +36,8 @@ pub struct MboxFlagAddCommand {
 
 impl MboxFlagAddCommand {
     /// Adds the flags to the existing set of each message.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MboxClient) -> Result<()> {
-        let path = client.open_mbox(&self.mbox.inner)?;
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MboxRaw) -> Result<()> {
+        let path = raw.open(&self.mbox.inner)?;
         let flags = MboxFlags::from_iter(self.flags.into_iter().map(Into::into));
         let mut ids: Vec<&str> = Vec::with_capacity(self.ids.inner.len());
         for id in &self.ids.inner {
@@ -46,7 +46,7 @@ impl MboxFlagAddCommand {
             }
         }
 
-        client.edit_flags(&path, &ids, |current| {
+        raw.edit_flags(&path, &ids, |current| {
             current
                 .iter()
                 .cloned()

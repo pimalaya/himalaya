@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    mbox::{arg::MboxPathFlag, client::MboxClient, flag::arg::FlagArg},
+    mbox::{arg::MboxPathFlag, flag::arg::FlagArg, raw::MboxRaw},
     unified::message::arg::MessageArg,
 };
 
@@ -34,12 +34,12 @@ pub struct MboxMessageAddCommand {
 
 impl MboxMessageAddCommand {
     /// Appends the raw message to the mbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MboxClient) -> Result<()> {
-        let path = client.open_mbox(&self.mbox.inner)?;
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MboxRaw) -> Result<()> {
+        let path = raw.open(&self.mbox.inner)?;
         let msg = self.message.parse()?;
         let flags = MboxFlags::from_iter(self.flags.into_iter().map(Into::into));
 
-        let id = client.append(&path, flags, msg)?;
+        let id = raw.append(&path, flags, msg)?;
 
         printer.out(MboxMessageAddOutput { id })
     }

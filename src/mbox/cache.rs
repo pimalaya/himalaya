@@ -1,13 +1,15 @@
 //! # mbox cache
 //!
-//! What Himalaya keeps between runs about an mbox file, so a command
-//! does not scan the whole file again: the io-mbox scan index.
+//! What the raw `mbox` commands keep between runs about an mbox file, so a
+//! command does not scan the whole file again: the io-mbox scan index, and
+//! the envelopes v3's listings kept, carried over as v3 does.
 //!
 //! The index tells an unchanged file from one a delivery appended to. It
 //! is an optimisation only: a missing, stale or unreadable cache is
 //! rebuilt, and failing to write one is not an error.
 
 use std::{
+    collections::{BTreeMap, HashSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -19,6 +21,8 @@ use pimalaya_cli::file::private_options;
 use rand::{RngExt, distr::Alphanumeric, rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::unified::email::envelope::Envelope;
 
 /// The cache format version, raised when a message would now read or scan
 /// differently, so an older cache is rebuilt.
@@ -32,6 +36,9 @@ pub struct MboxCache {
     pub version: u32,
     /// The scan index, `None` until the file was scanned once.
     pub index: Option<MboxIndex>,
+    /// Envelopes by content id, `None` for a message holding no header
+    /// field, as v3's listings saved them; no command adds one now.
+    pub envelopes: BTreeMap<String, Option<Envelope>>,
 }
 
 impl MboxCache {
@@ -63,11 +70,17 @@ impl MboxCache {
         }
     }
 
-    /// Saves the cache of `path` under `dir`.
+    /// Saves the cache of `path` under `dir`, dropping the envelopes of
+    /// messages the index no longer holds.
     pub fn save(&mut self, dir: Option<&Path>, path: &MboxFsPath) {
         let Some(dir) = dir else {
             return;
         };
+
+        if let Some(index) = &self.index {
+            let ids: HashSet<&str> = index.entries.iter().map(|e| e.id.as_str()).collect();
+            self.envelopes.retain(|id, _| ids.contains(id.as_str()));
+        }
 
         self.version = VERSION;
 
@@ -174,15 +187,19 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_the_index() {
+    fn round_trips_and_prunes_gone_messages() {
         let dir = tempdir("round-trip");
         let path = MboxFsPath::new("/nowhere/mbox");
 
         let mut cache = indexed("kept");
+        for id in ["kept", "gone"] {
+            cache.envelopes.insert(id.into(), None);
+        }
         cache.save(Some(dir.as_path()), &path);
 
         let loaded = MboxCache::load(Some(dir.as_path()), &path);
         assert_eq!(loaded.index, cache.index);
+        assert_eq!(loaded.envelopes.keys().collect::<Vec<_>>(), ["kept"]);
     }
 
     #[test]

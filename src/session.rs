@@ -16,17 +16,22 @@ use anyhow::Result;
 use io_imap::pim::ImapPimBackend;
 #[cfg(feature = "jmap")]
 use io_jmap::pim::JmapPimBackend;
+#[cfg(feature = "maildir")]
+use io_maildir::pim::MaildirPimBackend;
+#[cfg(feature = "mbox")]
+use io_mbox::pim::MboxPimBackend;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use pimalaya_cli::printer::Printer;
 
-#[cfg(any(feature = "imap", feature = "jmap"))]
+#[cfg(any(
+    feature = "imap",
+    feature = "jmap",
+    feature = "maildir",
+    feature = "mbox"
+))]
 use crate::app::App;
 #[cfg(feature = "gmail")]
 use crate::gmail::client::GmailClient;
-#[cfg(feature = "maildir")]
-use crate::maildir::client::MaildirClient;
-#[cfg(feature = "mbox")]
-use crate::mbox::client::MboxClient;
 #[cfg(feature = "msgraph")]
 use crate::msgraph::client::MsgraphClient;
 #[cfg(any(backend, feature = "smtp"))]
@@ -70,12 +75,14 @@ pub struct Session<'a> {
     /// The client of the `msgraph` commands.
     #[cfg(feature = "msgraph")]
     pub msgraph: Option<(Account, MsgraphClient)>,
-    /// The client of the `maildir` commands.
+    /// The binding store of the `maildir` commands, apart from the
+    /// unified one as v3 kept its client.
     #[cfg(feature = "maildir")]
-    pub maildir: Option<(Account, MaildirClient)>,
-    /// The client of the `mbox` commands.
+    pub maildir: Option<(Account, (MaildirPimBackend, App<'static>))>,
+    /// The binding store of the `mbox` commands, apart from the unified
+    /// one as v3 kept its client.
     #[cfg(feature = "mbox")]
-    pub mbox: Option<(Account, MboxClient)>,
+    pub mbox: Option<(Account, (MboxPimBackend, App<'static>))>,
     /// The client of the `pimdir` commands.
     #[cfg(feature = "pimdir")]
     pub pimdir: Option<(Account, PimdirClient)>,

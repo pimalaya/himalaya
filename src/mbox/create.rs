@@ -10,7 +10,7 @@ use io_pim::mail::mailbox::PimMailboxCreate;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    mbox::{arg::MboxNameArg, client::MboxClient},
+    mbox::{arg::MboxNameArg, raw::MboxRaw},
     pim::report,
     receipt::IdReceipt,
 };
@@ -29,15 +29,15 @@ pub struct MboxMailboxCreateCommand {
 impl MboxMailboxCreateCommand {
     /// Creates the mbox under the account root, its last level under the
     /// others.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MboxClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MboxRaw) -> Result<()> {
         let name = self.mbox_name.inner.as_str();
         let (parent, level) = match name.rsplit_once('/') {
             Some((parent, level)) => (Some(parent), level),
             None => (None, name),
         };
 
-        let mut mbox = client.pim();
-        let created = client.app.run(|io| mbox.mailbox_create(io, level, parent));
+        let mbox = &mut *raw.pim;
+        let created = raw.app.run(|io| mbox.mailbox_create(io, level, parent));
         created.map_err(report)?;
         printer.out(IdReceipt {
             id: self.mbox_name.inner,

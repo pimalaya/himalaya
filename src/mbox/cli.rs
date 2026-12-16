@@ -1,18 +1,23 @@
 //! # mbox command
 //!
-//! The `mbox` command, dispatching onto its subcommands.
+//! The `mbox` command, dispatching onto its subcommands over the store
+//! io-mbox's binding holds, the one the unified commands open.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use clap::Subcommand;
+use io_mbox::pim::MboxPimBackend;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     account::context::Account,
+    app::App,
+    config::{AccountConfig, Config},
     mbox::{
-        client::MboxClient, create::MboxMailboxCreateCommand, delete::MboxMailboxDeleteCommand,
+        create::MboxMailboxCreateCommand, delete::MboxMailboxDeleteCommand,
         flag::cli::MboxFlagCommand, list::MboxMailboxListCommand, message::cli::MboxMessageCommand,
-        rename::MboxMailboxRenameCommand,
+        raw::MboxRaw, rename::MboxMailboxRenameCommand,
     },
+    pim,
 };
 
 /// mbox-specific API.
@@ -36,20 +41,49 @@ pub enum MboxCommand {
 }
 
 impl MboxCommand {
-    /// Runs the subcommand against the account's mbox files.
+    /// Runs the subcommand against the store the binding holds, the index
+    /// caches under the user's cache directory.
     pub fn execute(
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MboxClient,
+        (pim, app): &mut (MboxPimBackend, App<'static>),
     ) -> Result<()> {
+        let cache_dir = dirs::cache_dir().map(|dir| dir.join("himalaya").join("mbox"));
+        let raw = &mut MboxRaw {
+            app,
+            pim,
+            cache_dir,
+        };
+
         match self {
-            Self::Create(cmd) => cmd.execute(printer, client),
-            Self::Rename(cmd) => cmd.execute(printer, client),
-            Self::Delete(cmd) => cmd.execute(printer, client),
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Message(cmd) => cmd.execute(printer, client),
-            Self::Flag(cmd) => cmd.execute(printer, account, client),
+            Self::Create(cmd) => cmd.execute(printer, raw),
+            Self::Rename(cmd) => cmd.execute(printer, raw),
+            Self::Delete(cmd) => cmd.execute(printer, raw),
+            Self::List(cmd) => cmd.execute(printer, account, raw),
+            Self::Message(cmd) => cmd.execute(printer, raw),
+            Self::Flag(cmd) => cmd.execute(printer, account, raw),
         }
     }
+}
+
+/// Builds the mbox binding of an already-resolved account, returning it
+/// beside the merged [`Account`].
+///
+/// Bails when the account declares no `[mbox]` block.
+pub fn mbox_account_open(
+    config: Config,
+    name: String,
+    mut account_config: AccountConfig,
+) -> Result<(Account, (MboxPimBackend, App<'static>))> {
+    let mbox_config = account_config
+        .mbox
+        .take()
+        .ok_or_else(|| anyhow!("Mbox config is missing for account `{name}`"))?;
+    let account = Account {
+        name: Some(name.to_string()),
+        ..Account::from(config).merge(Account::from(account_config))
+    };
+    let pim = pim::mbox_backend(mbox_config);
+    Ok((account, (pim, App::local())))
 }

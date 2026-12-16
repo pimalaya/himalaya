@@ -4,11 +4,12 @@
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_maildir::client::MaildirRun;
+use io_free::run::Run;
+use io_maildir::{maildir::delete::maildir_delete, path::MaildirPath};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    maildir::{arg::RequiredMaildirPathFlag, client::MaildirClient},
+    maildir::{arg::RequiredMaildirPathFlag, raw::MaildirRaw},
     receipt::IdReceipt,
 };
 
@@ -29,15 +30,16 @@ impl MaildirMailboxDeleteCommand {
     ///
     /// The name goes root-relative: io-maildir resolves it under the store
     /// root, where an absolute path would land under a second copy of it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
-        let maildir = client.resolve_maildir(&self.maildir_path.inner)?;
-        if client.is_root(&maildir) {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
+        let maildir = raw.resolve(&self.maildir_path.inner)?;
+        if raw.is_root(&maildir) {
             let path = self.maildir_path.inner.display();
             bail!("Cannot delete Maildir `{path}`: it is the store root");
         }
 
-        let name = client.relative_name(&maildir);
-        client.app.maildir_delete(&client.session, &name)?;
+        let store = &raw.pim.store;
+        let name = MaildirPath::from(store.relative_name(&maildir));
+        raw.app.run(|io| maildir_delete(io, store, &name))?;
 
         printer.out(IdReceipt {
             id: maildir.path().to_string(),

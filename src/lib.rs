@@ -80,10 +80,10 @@
 //! ignoring `--backend`. Subcommands are clap structs the module's command
 //! enum dispatches to.
 //!
-//! The imap, jmap and smtp commands have no client of their own: they speak
-//! their protocol on the session the library's binding opens, as the
-//! unified commands do (`pim::imap_open`, `jmap_open`, `smtp_open`), each
-//! kept apart from the unified one.
+//! The imap, jmap, smtp, maildir and mbox commands have no client of their
+//! own: they work on the session or store the library's binding opens, as
+//! the unified commands do (`pim::imap_open`, `jmap_open`, `smtp_open`,
+//! `maildir_backend`, `mbox_backend`), each kept apart from the unified one.
 //!
 //! The imap command mirrors IMAP's flat command list, gmail and msgraph
 //! track their REST resource domains one-to-one, and the filesystem

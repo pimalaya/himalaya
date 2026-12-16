@@ -29,9 +29,9 @@ use crate::imap::cli::{ImapCommand, imap_account_open};
 #[cfg(feature = "jmap")]
 use crate::jmap::cli::{JmapCommand, jmap_account_open};
 #[cfg(feature = "maildir")]
-use crate::maildir::{cli::MaildirCommand, client::build_maildir_client};
+use crate::maildir::cli::{MaildirCommand, maildir_account_open};
 #[cfg(feature = "mbox")]
-use crate::mbox::{cli::MboxCommand, client::build_mbox_client};
+use crate::mbox::cli::{MboxCommand, mbox_account_open};
 #[cfg(feature = "msgraph")]
 use crate::msgraph::{cli::MsgraphCommand, client::build_msgraph_client};
 #[cfg(any(backend, feature = "smtp"))]
@@ -289,14 +289,14 @@ impl Command {
             Self::Maildir(cmd) => account.run(
                 printer,
                 &mut session.maildir,
-                build_maildir_client,
+                maildir_account_open,
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(feature = "mbox")]
             Self::Mbox(cmd) => account.run(
                 printer,
                 &mut session.mbox,
-                build_mbox_client,
+                mbox_account_open,
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(feature = "pimdir")]

@@ -4,14 +4,18 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::{client::MaildirRun, entry::MaildirUnique, flag::MaildirFlags};
+use io_free::run::Run;
+use io_maildir::{
+    entry::MaildirUnique,
+    flag::{MaildirFlags, set::maildir_flags_set},
+};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     maildir::{
         arg::{MaildirPathFlag, MessageIdsArg},
-        client::MaildirClient,
         flag::arg::FlagArg,
+        raw::MaildirRaw,
     },
     receipt::IdsReceipt,
 };
@@ -36,20 +40,18 @@ pub struct MaildirFlagSetCommand {
 
 impl MaildirFlagSetCommand {
     /// Replaces the flag set of each message.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
-        let maildir = client.resolve_maildir(&self.maildir.inner)?;
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
+        let maildir = raw.resolve(&self.maildir.inner)?;
 
         let flags = MaildirFlags::from_iter(self.flags.into_iter().map(Into::into));
 
         let ids: Vec<&str> = self.ids.inner.iter().map(String::as_str).collect();
-        let found = client.found_all(&maildir, &ids)?;
+        let found = raw.found_all(&maildir, &ids)?;
 
         for id in &found {
-            let (session, unique) = (&client.session, MaildirUnique::draw());
-            let set = client
-                .app
-                .maildir_flags_set(session, &maildir, id, &flags, unique);
-            set?;
+            let (options, unique) = (&raw.pim.options, MaildirUnique::draw());
+            let set = |io| maildir_flags_set(io, &maildir, id, &flags, options, &unique);
+            raw.app.run(set)?;
         }
 
         printer.out(IdsReceipt {

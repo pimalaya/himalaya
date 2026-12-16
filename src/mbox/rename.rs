@@ -11,7 +11,7 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     mbox::{
         arg::{MboxNameArg, RequiredMboxPathFlag},
-        client::MboxClient,
+        raw::MboxRaw,
     },
     pim::report,
     receipt::IdReceipt,
@@ -32,10 +32,10 @@ pub struct MboxMailboxRenameCommand {
 
 impl MboxMailboxRenameCommand {
     /// Renames the mbox under the account root.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MboxClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MboxRaw) -> Result<()> {
         let (from, to) = (&self.mbox_path.inner, &self.mbox_name.inner);
-        let mbox = client.pim();
-        let renamed = client.app.run(|io| mbox.rename(io, from, to));
+        let mbox = &*raw.pim;
+        let renamed = raw.app.run(|io| mbox.rename(io, from, to));
         renamed.map_err(report)?;
         printer.out(IdReceipt {
             id: self.mbox_name.inner,

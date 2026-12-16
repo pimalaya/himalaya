@@ -6,6 +6,11 @@ inside the run directory, and compares stdout, stderr, the exit status
 and the whole run directory afterwards (stores, mbox caches, downloads):
 file names, modes and contents, SQLite databases as their dump.
 
+The mbox caches are compared apart: a unified case only counts a
+different cache, while the cases of the raw `maildir` and `mbox`
+commands and of `account check` (made by raw()) must match it too, its
+inode and times masked.
+
 Normalized, because v3 draws them anew on each run too: Maildir unique
 names (time, counter, nanoseconds, pid, host), the time of day of an mbox
 From line written today, the Date and Message-ID headers a composed
@@ -599,6 +604,371 @@ EXTRA = {
 }
 
 
+def raw(label, args, opts=None):
+    """A case of the raw commands or `account check`, whose mbox cache is
+    compared too (the unified commands no longer write it)."""
+    return (label, args, dict(opts or {}, cache=True))
+
+
+R = RUN
+INBOX_DIR = "mkdir -p md/Inbox/cur md/Inbox/new md/Inbox/tmp"
+RO_WORK = "chmod 500 md/Work/cur md/Work/tmp md/Work/new"
+TB_SBD = "mkdir -p mbox/root/Work.sbd && cp mbox/root/Sent mbox/root/Work.sbd/Sub"
+SPOOL_DIR = "rm mbox/spool && mkdir mbox/spool"
+APPENDED = ("printf 'From x@y Tue Nov 10 09:00:00 2026\\nSubject: appended\\n"
+            "\\nx\\n\\n' >>mbox/spool")
+
+MD_REPL = (
+    "maildir list\n"
+    "maildir create New\n"
+    "maildir create New\n"
+    "mailbox list\n"
+    "maildir message copy {M1} -t New\n"
+    "envelope list -m New\n"
+    "maildir flag add {M1} -f flagged\n"
+    "maildir message move {M1} -t Nope\n"
+    "maildir flag set {M1} -f seen\n"
+    "maildir rename -m New Job\n"
+    "maildir list\n"
+    "maildir delete -m Job\n"
+    "envelope list -s 2\n"
+    "maildir list\n"
+)
+
+MBOX_REPL_RAW = (
+    "mbox list\n"
+    "mbox create New\n"
+    "mbox create New\n"
+    "mbox message copy {M1} -t New\n"
+    "mbox flag add {M1} -f flagged\n"
+    "mbox message move {M1} -t Nope\n"
+    "mbox flag set {M1} -f seen\n"
+    "mbox message move {M2} -t New\n"
+    "mbox rename -m New Job\n"
+    "mbox message add -m Job 'Subject: repl\n\nx'\n"
+    "mbox list\n"
+    "mbox delete -m Job\n"
+)
+
+MBOX_REPL = MBOX_REPL_RAW + "mailbox list\nenvelope list -s 2\nmbox list\n"
+
+EXTRA["md"] += [
+    raw("raw list", "maildir list"),
+    raw("raw list json", "maildir list --json"),
+    raw("raw list pp", "-a pp maildir list"),
+    raw("raw list pp json", "-a pp maildir list --json"),
+    raw("raw list pp nested", "-a pp maildir list", {"pre": NESTED_PP}),
+    raw("raw list nested", "maildir list --json", {"pre": NESTED_FS}),
+    raw("raw list inbox folder", "maildir list", {"pre": INBOX_DIR}),
+    raw("raw list missing store", "-a mdmissing maildir list"),
+    raw("raw list missing store json", "-a mdmissing maildir list --json"),
+    raw("raw list root file", "-a mdmissing maildir list", {"pre": "touch nowhere"}),
+    raw("raw list unreadable store", "-a mdlocked maildir list", {"pre": "{LOCK}"}),
+    raw("raw list unreadable folder", "maildir list", {"pre": "chmod 000 md/Work"}),
+    raw("raw list unreadable folder json", "maildir list --json", {"pre": "chmod 000 md/Work"}),
+    raw("raw list backend flag", "-b imap maildir list"),
+    raw("raw create", "maildir create New"),
+    raw("raw create json", "maildir create New --json"),
+    raw("raw create nested", "maildir create New/Sub/Deep"),
+    raw("raw create under existing", "maildir create Work/Sub --json"),
+    raw("raw create duplicate", "maildir create Work"),
+    raw("raw create duplicate json", "maildir create Work --json"),
+    raw("raw create file in way", "maildir create Blocker", {"pre": "touch md/Blocker"}),
+    raw("raw create file in way json", "maildir create Blocker --json", {"pre": "touch md/Blocker"}),
+    raw("raw create absolute", "maildir create " + R + "/md/Abs"),
+    raw("raw create empty", "maildir create ''"),
+    raw("raw create escape", "maildir create ../x"),
+    raw("raw create root", "maildir create ./"),
+    raw("raw create reserved", "maildir create cur"),
+    raw("raw create reserved nested", "maildir create Work/new"),
+    raw("raw create hidden", "maildir create .hidden"),
+    raw("raw create blank", "maildir create ' '"),
+    raw("raw create control", "maildir create 'a\x01b'"),
+    raw("raw create dot level", "maildir create ./New"),
+    raw("raw create trailing slash", "maildir create New/ --json"),
+    raw("raw create pp", "-a pp maildir create New"),
+    raw("raw create pp nested", "-a pp maildir create New/Sub --json"),
+    raw("raw create pp dot", "-a pp maildir create a.b"),
+    raw("raw create pp on disk name", "-a pp maildir create .New.Sub"),
+    raw("raw create pp duplicate", "-a pp maildir create Work"),
+    raw("raw create readonly", "maildir create New --json", {"pre": "chmod 500 md"}),
+    raw("raw create missing store", "-a mdmissing maildir create New"),
+    raw("raw rename", "maildir rename -m Work Job"),
+    raw("raw rename json", "maildir rename -m Work Job --json"),
+    raw("raw rename across", "maildir rename -m Work Sent/Job"),
+    raw("raw rename parent missing", "maildir rename -m Work Nope/Job"),
+    raw("raw rename onto existing", "maildir rename -m Work Archive"),
+    raw("raw rename missing", "maildir rename -m Nope Job"),
+    raw("raw rename missing json", "maildir rename -m Nope Job --json"),
+    raw("raw rename root", "maildir rename -m . Job"),
+    raw("raw rename inbox", "maildir rename -m INBOX Job --json"),
+    raw("raw rename inbox folder", "maildir rename -m inbox Job", {"pre": INBOX_DIR}),
+    raw("raw rename absolute", "maildir rename -m " + R + "/md/Work Job"),
+    raw("raw rename outside", "maildir rename -m /tmp Job"),
+    raw("raw rename outside json", "maildir rename -m /tmp Job --json"),
+    raw("raw rename escape source", "maildir rename -m Work/../Sent Job"),
+    raw("raw rename escape", "maildir rename -m Work ../Job"),
+    raw("raw rename reserved", "maildir rename -m Work tmp"),
+    raw("raw rename nested", "maildir rename -m Work Job", {"pre": NESTED_FS}),
+    raw("raw rename child", "maildir rename -m Work/Sub Job", {"pre": NESTED_FS}),
+    raw("raw rename pp", "-a pp maildir rename -m Work Job/Sub"),
+    raw("raw rename pp nested", "-a pp maildir rename -m Work Job", {"pre": NESTED_PP}),
+    raw("raw rename pp dot", "-a pp maildir rename -m Work a.b"),
+    raw("raw rename no source", "maildir rename Job"),
+    raw("raw rename readonly", "maildir rename -m Work Job", {"pre": "chmod 500 md"}),
+    raw("raw delete", "maildir delete -m Archive"),
+    raw("raw delete json", "maildir delete -m Archive --json"),
+    raw("raw delete full", "maildir delete -m Work"),
+    raw("raw delete nested", "maildir delete -m Work --json", {"pre": NESTED_FS}),
+    raw("raw delete missing", "maildir delete -m Nope"),
+    raw("raw delete missing json", "maildir delete -m Nope --json"),
+    raw("raw delete root", "maildir delete -m ."),
+    raw("raw delete inbox", "maildir delete -m INBOX --json"),
+    raw("raw delete absolute", "maildir delete -m " + R + "/md/Archive/"),
+    raw("raw delete no target", "maildir delete"),
+    raw("raw delete pp", "-a pp maildir delete -m Work", {"pre": NESTED_PP}),
+    raw("raw delete readonly", "maildir delete -m Archive", {"pre": "chmod 500 md"}),
+    raw("raw delete missing store", "-a mdmissing maildir delete -m Archive"),
+    raw("raw message add", "maildir message add -m Work", {"stdin": MSG}),
+    raw("raw message add json", "maildir message add -m Work --json", {"stdin": MSG}),
+    raw("raw message add default", "maildir message add", {"stdin": MSG}),
+    raw("raw message add cur flags", "maildir message add -m Work -s cur -f seen -f flagged", {"stdin": MSG}),
+    raw("raw message add cur json", "maildir message add -m Work --subdir cur --json", {"stdin": MSG}),
+    raw("raw message add new flags", "maildir message add -m Work -f seen", {"stdin": MSG}),
+    raw("raw message add arg", "maildir msg save -m Sent 'Subject: arg\n\nbody'"),
+    raw("raw message add missing", "maildir message add -m Nope", {"stdin": MSG}),
+    raw("raw message add missing json", "maildir message add -m Nope --json", {"stdin": MSG}),
+    raw("raw message add empty", "maildir message add -m Work ''"),
+    raw("raw message add file", "maildir message add -m Work /nonexistent.eml"),
+    raw("raw message add inbox folder", "maildir message add -m inbox", {"stdin": MSG, "pre": INBOX_DIR}),
+    raw("raw message add pp", "-a pp maildir message add -m Work -s cur -f draft", {"stdin": MSG}),
+    raw("raw message add kw", "-a mdkw maildir message add -m Work -s cur -f passed", {"stdin": MSG}),
+    raw("raw message add readonly", "maildir message add -m Work --json", {"stdin": MSG, "pre": RO_WORK}),
+    raw("raw message add missing store", "-a mdmissing maildir message add", {"stdin": MSG}),
+    raw("raw message copy", "maildir message copy {M1} -t Work"),
+    raw("raw message copy json", "maildir message copy {M1} {M4} -t Work --json"),
+    raw("raw message copy twice", "maildir message copy {M1} {M1} -t Work"),
+    raw("raw message copy new", "maildir message copy {M3} -t Work"),
+    raw("raw message copy subdir new", "maildir message copy {M1} -t Work -s new"),
+    raw("raw message copy subdir cur", "maildir message copy {M3} -t Work --subdir cur --json"),
+    raw("raw message copy from", "maildir message copy -m Sent {S1} -t Archive"),
+    raw("raw message copy missing id", "maildir message copy nope -t Work"),
+    raw("raw message copy missing ids json", "maildir message copy nope {M1} nope other -t Work --json"),
+    raw("raw message copy missing target", "maildir message copy {M1} -t Nope"),
+    raw("raw message copy missing source", "maildir message copy -m Nope {M1} -t Work"),
+    raw("raw message copy same", "maildir message copy {M1} -t ."),
+    raw("raw message copy no target", "maildir message copy {M1}"),
+    raw("raw message copy readonly", "maildir message copy {M1} {M2} -t Work", {"pre": RO_WORK}),
+    raw("raw message move", "maildir message move {M1} -t Work"),
+    raw("raw message move json", "maildir message move {M1} {M4} -t Work --json"),
+    raw("raw message move twice", "maildir message move {M1} {M1} -t Work --json"),
+    raw("raw message move subdir", "maildir message move {M1} -t Work -s new"),
+    raw("raw message move same", "maildir message move {M1} {M2} -t INBOX --json"),
+    raw("raw message move same subdir", "maildir message move {M1} -t . -s new"),
+    raw("raw message move from", "maildir message move -m Sent {S1} -t Archive"),
+    raw("raw message move missing id", "maildir message move nope -t Work"),
+    raw("raw message move missing id json", "maildir message move {M1} nope -t Work --json"),
+    raw("raw message move missing target", "maildir message move {M1} -t Nope --json"),
+    raw("raw message move readonly source", "maildir message move {M1} -t Work", {"pre": "chmod 500 md/cur"}),
+    raw("raw message move readonly target", "maildir message move {M1} -t Work --json", {"pre": RO_WORK}),
+    raw("raw message move pp", "-a pp maildir message move {M1} -t Work"),
+    raw("raw flag list", "maildir flag list"),
+    raw("raw flag list json", "maildir flags list --json"),
+    raw("raw flag add", "maildir flag add {M1} -f flagged"),
+    raw("raw flag add json", "maildir flag add {M1} {M3} -f flagged -f seen --json"),
+    raw("raw flag add twice", "maildir flag add {M1} {M1} -f replied"),
+    raw("raw flag add many", "maildir flag add {M2} -f trashed -f passed -f draft"),
+    raw("raw flag add mailbox", "maildir flag add -m Sent {S1} -f flagged"),
+    raw("raw flag add missing id", "maildir flag add nope -f seen"),
+    raw("raw flag add missing ids json", "maildir flag add nope {M1} other nope -f seen --json"),
+    raw("raw flag add missing mailbox", "maildir flag add -m Nope {M1} -f seen"),
+    raw("raw flag add bad flag", "maildir flag add {M1} -f junk"),
+    raw("raw flag add kw", "-a mdkw maildir flag add {M1} -f flagged", {"pre": KEYWORDS}),
+    raw("raw flag add readonly", "maildir flag add {M1} -f flagged --json", {"pre": "chmod 500 md/cur"}),
+    raw("raw flag set", "maildir flag set {M4} -f seen -f draft"),
+    raw("raw flag set json", "maildir flag set {M4} {M1} -f replied --json"),
+    raw("raw flag set new", "maildir flag set {M3} -f seen"),
+    raw("raw flag set missing id", "maildir flag set nope -f seen"),
+    raw("raw flag set kw", "-a mdkw maildir flag set {M1} -f seen", {"pre": KEYWORDS}),
+    raw("raw flag remove", "maildir flag remove {M2} -f replied"),
+    raw("raw flag remove json", "maildir flag remove {M2} {M4} -f seen --json"),
+    raw("raw flag remove absent", "maildir flag remove {M3} -f seen"),
+    raw("raw flag remove missing id", "maildir flag remove nope -f seen --json"),
+    raw("raw flag remove readonly", "maildir flag remove {M1} -f seen", {"pre": "chmod 500 md/cur"}),
+    raw("raw seq create then list", "maildir list", {"pre": "{BIN} -a {A} maildir create New/Sub"}),
+    raw("raw seq add then list", "envelope list -m Work --json", {"pre": "{BIN} -a {A} maildir message add -m Work -s cur -f seen 'Subject: seq\n\nx'"}),
+    raw("raw seq move then list", "envelope list -m Work", {"pre": "{BIN} -a {A} maildir message move {M1} {M2} -t Work"}),
+    raw("raw seq flag then read", "message read {M3} --json", {"pre": "{BIN} -a {A} maildir flag add {M3} -f flagged"}),
+    raw("raw seq rename then list", "maildir list --json", {"pre": "{BIN} -a {A} maildir rename -m Work Sent/Job"}),
+    raw("check", "account check"),
+    raw("check json", "account check --json"),
+    raw("check pp", "-a pp account check"),
+    raw("check missing store", "-a mdmissing account check"),
+    raw("check missing store json", "-a mdmissing account check --json"),
+    raw("check root file", "-a mdmissing account check", {"pre": "touch nowhere"}),
+    raw("check unreadable store", "-a mdlocked account check --json", {"pre": "{LOCK}"}),
+    raw("check unreadable folder", "account check", {"pre": "chmod 000 md/Work"}),
+    raw("check backend own", "-b maildir account check --json"),
+    raw("check backend other", "-b imap account check"),
+    raw("check smtp refused", "-a mdsmtp account check --json"),
+    raw("raw repl", "repl", {"stdin": MD_REPL}),
+    raw("raw repl json", "--json repl", {"stdin": MD_REPL}),
+]
+
+EXTRA["mbox"] += [
+    raw("raw list", "mbox list"),
+    raw("raw list json", "mbox list --json"),
+    raw("raw list tb", "-a mboxtb mbox list --json", {"pre": TB_SBD}),
+    raw("raw list missing store", "-a mboxmissing mbox list"),
+    raw("raw list missing store json", "-a mboxmissing mbox list --json"),
+    raw("raw list root file", "-a mboxmissing mbox list", {"pre": "touch nowhere"}),
+    raw("raw list unreadable store", "-a mboxlocked mbox list", {"pre": "{LOCK}"}),
+    raw("raw list unreadable file", "mbox list", {"pre": "chmod 000 mbox/root/Work"}),
+    raw("raw list side files", "mbox list", {"pre": "touch mbox/root/Work.lock mbox/root/.hidden mbox/root/Work.msf && printf 'junk\\n' >mbox/root/Junk"}),
+    raw("raw create", "mbox create New"),
+    raw("raw create json", "mbox create New --json"),
+    raw("raw create nested", "mbox create Lists/rust"),
+    raw("raw create under file", "mbox create Work/Sub"),
+    raw("raw create duplicate", "mbox create Work"),
+    raw("raw create duplicate json", "mbox create Work --json"),
+    raw("raw create dir in way", "mbox create Dir", {"pre": "mkdir mbox/root/Dir"}),
+    raw("raw create empty", "mbox create ''"),
+    raw("raw create absolute", "mbox create /tmp/x"),
+    raw("raw create escape", "mbox create ../x"),
+    raw("raw create hidden", "mbox create .hidden"),
+    raw("raw create side", "mbox create New.lock"),
+    raw("raw create tb", "-a mboxtb mbox create Work/Sub/Deep --json"),
+    raw("raw create tb sbd", "-a mboxtb mbox create X.sbd"),
+    raw("raw create readonly", "mbox create New", {"pre": "chmod 500 mbox/root"}),
+    raw("raw create missing store", "-a mboxmissing mbox create New"),
+    raw("raw rename", "mbox rename -m Work Job"),
+    raw("raw rename json", "mbox rename -m Work Lists/Job --json"),
+    raw("raw rename onto existing", "mbox rename -m Work Sent"),
+    raw("raw rename missing", "mbox rename -m Nope Job"),
+    raw("raw rename missing json", "mbox rename -m Nope Job --json"),
+    raw("raw rename spool", "mbox rename -m INBOX Job"),
+    raw("raw rename onto spool", "mbox rename -m Work INBOX"),
+    raw("raw rename absolute", "mbox rename -m " + R + "/mbox/root/Work Job"),
+    raw("raw rename tb", "-a mboxtb mbox rename -m Work Job", {"pre": TB_SBD}),
+    raw("raw rename tb child", "-a mboxtb mbox rename -m Work/Sub Job --json", {"pre": TB_SBD}),
+    raw("raw rename dir", "mbox rename -m Dir Job", {"pre": "mkdir mbox/root/Dir"}),
+    raw("raw rename readonly", "mbox rename -m Work Job", {"pre": "chmod 500 mbox/root"}),
+    raw("raw delete", "mbox delete -m Archive"),
+    raw("raw delete json", "mbox delete -m Work --json"),
+    raw("raw delete missing", "mbox delete -m Nope"),
+    raw("raw delete missing json", "mbox delete -m Nope --json"),
+    raw("raw delete spool", "mbox delete -m INBOX"),
+    raw("raw delete tb parent", "-a mboxtb mbox delete -m Work", {"pre": TB_SBD}),
+    raw("raw delete tb child", "-a mboxtb mbox delete -m Work/Sub --json", {"pre": TB_SBD}),
+    raw("raw delete busy", "mbox delete -m Archive", {"pre": "touch mbox/root/Archive.lock"}),
+    raw("raw delete busy json", "mbox delete -m Archive --json", {"pre": "touch mbox/root/Archive.lock"}),
+    raw("raw delete readonly", "mbox delete -m Archive", {"pre": "chmod 500 mbox/root"}),
+    raw("raw message add", "mbox message add -m Work", {"stdin": MSG}),
+    raw("raw message add json", "mbox message add -m Work --json", {"stdin": MSG}),
+    raw("raw message add default", "mbox message add", {"stdin": MSG}),
+    raw("raw message add flags", "mbox message add -m Work -f seen -f flagged -f old", {"stdin": MSG}),
+    raw("raw message add seen", "mbox message add -m Work -f seen --json", {"stdin": MSG}),
+    raw("raw message add answered", "mbox message add -m Work -f answered -f draft -f deleted --json", {"stdin": MSG}),
+    raw("raw message add arg", "mbox msg save -m Sent 'Subject: arg\n\nFrom here\nbody'"),
+    raw("raw message add duplicate", "mbox message add -m Work", {"stdin": MSG, "pre": "{BIN} -a {A} mbox message add -m Work '" + MSG + "'"}),
+    raw("raw message add missing", "mbox message add -m Nope", {"stdin": MSG}),
+    raw("raw message add missing json", "mbox message add -m Nope --json", {"stdin": MSG}),
+    raw("raw message add absolute", "mbox message add -m " + R + "/mbox/root/Work", {"stdin": MSG}),
+    raw("raw message add absolute other", "mbox message add -m " + R + "/other.mbox", {"stdin": MSG, "pre": "touch other.mbox"}),
+    raw("raw message add dir", "mbox message add -m Dir", {"stdin": MSG, "pre": "mkdir mbox/root/Dir"}),
+    raw("raw message add not mbox", "mbox message add -m Junk", {"stdin": MSG, "pre": "printf 'junk\\n' >mbox/root/Junk"}),
+    raw("raw message add empty", "mbox message add -m Work ''"),
+    raw("raw message add busy", "mbox message add -m Work --json", {"stdin": MSG, "pre": "touch mbox/root/Work.lock"}),
+    raw("raw message add nolock", "-a mboxcl mbox message add -m Work", {"stdin": MSG, "pre": "touch mbox/root/Work.lock"}),
+    raw("raw message add readonly", "mbox message add -m Work", {"stdin": MSG, "pre": "chmod 400 mbox/root/Work"}),
+    raw("raw message add unreadable", "mbox message add -m Work", {"stdin": MSG, "pre": "chmod 200 mbox/root/Work"}),
+    raw("raw message add mboxo", "-a mboxo mbox message add -m Work -f flagged", {"stdin": MSG + "From the body\n>From quoted\n"}),
+    raw("raw message add mboxcl2", "-a mboxcl2 mbox message add -m Work", {"stdin": MSG + "From the body\n"}),
+    raw("raw message add no spool", "-a mboxtb mbox message add", {"stdin": MSG}),
+    raw("raw message add spool dir", "mbox message add", {"stdin": MSG, "pre": SPOOL_DIR}),
+    raw("raw message add missing store", "-a mboxmissing mbox message add -m Work", {"stdin": MSG}),
+    raw("raw message copy", "mbox message copy {M1} -t Work"),
+    raw("raw message copy json", "mbox message copy {M1} {M4} -t Work --json"),
+    raw("raw message copy twice", "mbox message copy {M1} {M1} -t Work"),
+    raw("raw message copy from", "mbox message copy -m Sent {S1} -t Archive --json"),
+    raw("raw message copy same", "mbox message copy {M1} -t INBOX"),
+    raw("raw message copy missing id", "mbox message copy nope -t Work"),
+    raw("raw message copy missing ids json", "mbox message copy nope {M1} nope other -t Work --json"),
+    raw("raw message copy missing target", "mbox message copy {M1} -t Nope"),
+    raw("raw message copy missing source", "mbox message copy -m Nope {M1} -t Work"),
+    raw("raw message copy busy", "mbox message copy {M1} -t Work --json", {"pre": "touch mbox/root/Work.lock"}),
+    raw("raw message copy mboxcl2", "-a mboxcl2 mbox message copy {M4} -t Archive"),
+    raw("raw message copy readonly", "mbox message copy {M1} -t Work", {"pre": "chmod 400 mbox/root/Work"}),
+    raw("raw message move", "mbox message move {M1} -t Work"),
+    raw("raw message move json", "mbox message move {M1} {M4} -t Work --json"),
+    raw("raw message move twice", "mbox message move {M1} {M1} -t Work"),
+    raw("raw message move same", "mbox message move {M1} {M2} -t INBOX --json"),
+    raw("raw message move same absolute", "mbox message move {M1} -t " + R + "/mbox/spool"),
+    raw("raw message move from", "mbox message move -m Sent {S1} -t Archive"),
+    raw("raw message move missing id", "mbox message move nope -t Work"),
+    raw("raw message move missing id json", "mbox message move {M1} nope -t Work --json"),
+    raw("raw message move missing target", "mbox message move {M1} -t Nope"),
+    raw("raw message move busy source", "mbox message move {M1} -t Work", {"pre": "touch mbox/spool.lock"}),
+    raw("raw message move busy target", "mbox message move {M1} -t Work --json", {"pre": "touch mbox/root/Work.lock"}),
+    raw("raw message move readonly source", "mbox message move {M1} -t Work --json", {"pre": "chmod 500 mbox && chmod 400 mbox/spool"}),
+    raw("raw message move mboxo", "-a mboxo mbox message move {M1} {M4} -t Work"),
+    raw("raw flag list", "mbox flag list"),
+    raw("raw flag list json", "mbox flags list --json"),
+    raw("raw flag add", "mbox flag add {M1} -f flagged"),
+    raw("raw flag add json", "mbox flag add {M1} {M3} -f flagged -f seen --json"),
+    raw("raw flag add twice", "mbox flag add {M3} {M3} -f answered"),
+    raw("raw flag add many", "mbox flag add {M3} -f old -f draft -f deleted"),
+    raw("raw flag add seen", "mbox flag add {M3} -f seen"),
+    raw("raw flag add mailbox", "mbox flag add -m Sent {S1} -f flagged"),
+    raw("raw flag add missing id", "mbox flag add nope -f seen"),
+    raw("raw flag add missing ids json", "mbox flag add nope {M1} other nope -f seen --json"),
+    raw("raw flag add missing mailbox", "mbox flag add -m Nope {M1} -f seen"),
+    raw("raw flag add bad flag", "mbox flag add {M1} -f junk"),
+    raw("raw flag add busy", "mbox flag add {M1} -f flagged", {"pre": "touch mbox/spool.lock"}),
+    raw("raw flag add busy json", "mbox flag add {M1} -f flagged --json", {"pre": "touch mbox/spool.lock"}),
+    raw("raw flag add nolock", "-a mboxcl mbox flag add {M1} -f flagged", {"pre": "touch mbox/spool.lock"}),
+    raw("raw flag add readonly", "mbox flag add {M1} -f flagged", {"pre": "chmod 400 mbox/spool"}),
+    raw("raw flag add readonly dir", "mbox flag add {M1} -f flagged --json", {"pre": "chmod 500 mbox"}),
+    raw("raw flag add mboxcl2", "-a mboxcl2 mbox flag add {M1} {M3} -f answered -f seen"),
+    raw("raw flag add stale cache", "mbox flag add {M1} -f flagged", {"pre": "{BIN} -a {A} mbox flag add {M2} -f flagged && " + APPENDED}),
+    raw("raw flag add rewritten", "mbox flag add {M1} -f flagged", {"pre": "{BIN} -a {A} mbox flag add {M2} -f flagged && sed -i 's/Plain hello/Plain hullo/' mbox/spool"}),
+    raw("raw flag set", "mbox flag set {M4} -f seen -f draft"),
+    raw("raw flag set json", "mbox flag set {M4} {M1} -f answered --json"),
+    raw("raw flag set old", "mbox flag set {M1} -f flagged"),
+    raw("raw flag set missing id", "mbox flag set nope -f seen"),
+    raw("raw flag remove", "mbox flag remove {M2} -f answered"),
+    raw("raw flag remove json", "mbox flag remove {M2} {M4} -f seen -f old --json"),
+    raw("raw flag remove absent", "mbox flag remove {M3} -f seen"),
+    raw("raw flag remove missing id", "mbox flag remove nope -f seen --json"),
+    raw("raw seq add then add", "mbox message add -m Work 'Subject: two\n\ny'", {"pre": "{BIN} -a {A} mbox message add -m Work 'Subject: one\n\nx'"}),
+    raw("raw seq flag then copy", "mbox message copy {M1} -t Work --json", {"pre": "{BIN} -a {A} mbox flag add {M1} -f flagged"}),
+    raw("raw seq move then back", "mbox message move -m Work {M1} -t INBOX", {"pre": "{BIN} -a {A} mbox message move {M1} -t Work"}),
+    raw("raw seq delete then list", "mbox list", {"pre": "{BIN} -a {A} mbox delete -m Archive"}),
+    ("raw seq add then list", "envelope list -m Work --json", {"pre": "{BIN} -a {A} mbox message add -m Work -f seen 'Subject: seq\n\nx'"}),
+    ("raw seq flag then read", "message read {M3} --json", {"pre": "{BIN} -a {A} mbox flag add {M3} -f flagged"}),
+    raw("check", "account check"),
+    raw("check json", "account check --json"),
+    raw("check tb", "-a mboxtb account check"),
+    raw("check missing store", "-a mboxmissing account check --json"),
+    raw("check root file", "-a mboxmissing account check", {"pre": "touch nowhere"}),
+    raw("check unreadable store", "-a mboxlocked account check", {"pre": "{LOCK}"}),
+    raw("check spool dir", "account check --json", {"pre": SPOOL_DIR}),
+    raw("check spool unreadable", "account check", {"pre": "chmod 000 mbox/spool"}),
+    raw("check spool missing", "account check", {"pre": "rm mbox/spool"}),
+    raw("check backend other", "-b maildir account check --json"),
+    raw("raw repl", "repl", {"stdin": MBOX_REPL_RAW}),
+    raw("raw repl json", "--json repl", {"stdin": MBOX_REPL_RAW}),
+    ("raw repl unified", "repl", {"stdin": MBOX_REPL}),
+]
+
+
+def normalize_cache(cache):
+    """Masks what an mbox cache holds of the file's inode and times, and
+    the hash of its tail, which holds today's From_ lines."""
+    cache = re.sub(r'"mtime_secs":\w+,"mtime_nanos":\d+,"inode":\d+', '"meta":M', cache)
+    return re.sub(r'"tail":"[0-9a-f]*"', '"tail":T', cache)
+
+
 def subst(text, ids):
     for key in sorted(ids, key=len, reverse=True):
         text = text.replace("{%s}" % key, ids[key])
@@ -797,6 +1167,8 @@ def run_one(binary, args, opts, ids):
         normalize(err.decode("utf-8", "backslashreplace")),
         tree,
     )
+    if opts.get("cache"):
+        text += "-- cache\n%s\n" % normalize_cache(cache)
     return normalize_generated(prelude + text), cache, code
 
 

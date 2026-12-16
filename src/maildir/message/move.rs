@@ -5,13 +5,14 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::{client::MaildirRun, entry::MaildirUnique};
+use io_free::run::Run;
+use io_maildir::entry::{MaildirUnique, r#move::maildir_entry_move};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     maildir::{
         arg::{MaildirPathFlag, MaildirSubdirArg, MessageIdsArg, TargetMaildirPathFlag},
-        client::MaildirClient,
+        raw::MaildirRaw,
     },
     receipt::IdsReceipt,
 };
@@ -39,11 +40,11 @@ pub struct MaildirMessageMoveCommand {
 
 impl MaildirMessageMoveCommand {
     /// Moves the messages into the destination Maildir.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
-        let source = client.resolve_maildir(&self.source.inner)?;
-        let target = client.resolve_maildir(&self.target.inner)?;
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
+        let source = raw.resolve(&self.source.inner)?;
+        let target = raw.resolve(&self.target.inner)?;
         let ids: Vec<&str> = self.ids.inner.iter().map(String::as_str).collect();
-        let found = client.found_all(&source, &ids)?;
+        let found = raw.found_all(&source, &ids)?;
 
         if source.path() == target.path() && self.subdir.is_none() {
             let ids = found.into_iter().map(String::from).collect();
@@ -55,15 +56,11 @@ impl MaildirMessageMoveCommand {
 
         let mut ids = Vec::with_capacity(found.len());
         for id in found {
-            let (session, unique) = (&client.session, MaildirUnique::draw());
-            ids.push(client.app.maildir_entry_move(
-                session,
-                id,
-                &source,
-                &target,
-                self.subdir.clone().map(Into::into),
-                unique,
-            )?);
+            let (options, unique) = (&raw.pim.options, MaildirUnique::draw());
+            let subdir = self.subdir.clone().map(Into::into);
+            ids.push(raw.app.run(|io| {
+                maildir_entry_move(io, id, &source, &target, subdir, options, &unique)
+            })?);
         }
 
         printer.out(IdsReceipt {

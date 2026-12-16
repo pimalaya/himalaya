@@ -12,6 +12,8 @@
 //! `--backend` and the refusals stay the unified commands'; the auto-reply
 //! reaches the backend keeping it, which may not store the mail.
 
+#[cfg(feature = "mbox")]
+use std::env;
 #[cfg(feature = "smtp")]
 use std::net::Ipv4Addr;
 use std::{fmt, iter, sync::Arc};
@@ -35,11 +37,14 @@ use io_imap::{
 use io_jmap::pim::{JmapPimAuth, JmapPimBackend, JmapPimConfig, jmap_keyword};
 #[cfg(feature = "maildir")]
 use io_maildir::{
-    maildir::resolve::maildir_resolve, options::MaildirOptions, pim::MaildirPimBackend,
-    store::MaildirStore,
+    client::MaildirSession, flag::KeywordHeader, maildir::resolve::maildir_resolve,
+    pim::MaildirPimBackend,
 };
 #[cfg(feature = "mbox")]
-use io_mbox::pim::MboxPimBackend;
+use io_mbox::{
+    client::MboxSession, format::MboxFormat, lock::MboxLockOptions, path::MboxFsPath,
+    pim::MboxPimBackend,
+};
 #[cfg(feature = "msgraph")]
 use io_msgraph::pim::{MsgraphPimBackend, MsgraphPimConfig};
 #[cfg(any(
@@ -117,11 +122,15 @@ use url::Url;
 #[cfg(feature = "gmail")]
 use crate::config::gmail::GmailConfig;
 #[cfg(feature = "maildir")]
-use crate::config::maildir::MaildirLayoutConfig;
+use crate::config::maildir::{MaildirConfig, MaildirKeywordHeaderConfig, MaildirLayoutConfig};
+#[cfg(feature = "mbox")]
+use crate::config::mbox::{MboxConfig, MboxFormatConfig};
 #[cfg(feature = "msgraph")]
 use crate::config::msgraph::MsgraphConfig;
 #[cfg(feature = "smtp")]
 use crate::config::smtp::SmtpConfig;
+#[cfg(feature = "mbox")]
+use crate::mcp;
 #[cfg(any(
     feature = "imap",
     feature = "jmap",
@@ -178,8 +187,6 @@ use crate::{
     config::jmap::{JmapAuthConfig, JmapConfig},
     jmap::cli::jmap_account_open,
 };
-#[cfg(feature = "mbox")]
-use crate::{mbox::client::mbox_session, mcp};
 #[cfg(network)]
 use crate::{net, secret};
 
@@ -1749,17 +1756,7 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         Some(Backend::Maildir) => {
             let config = account_config.maildir.take();
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `maildir`"))?;
-            let store = MaildirStore {
-                root: config.root.as_path().into(),
-                maildirpp: config.layout == MaildirLayoutConfig::MaildirPlusPlus,
-                separator: ':',
-            };
-            let options = MaildirOptions {
-                dovecot_keywords: config.keywords.dovecot,
-                keywords_header: config.keywords.header.map(Into::into),
-                ..Default::default()
-            };
-            let maildir = Storage::Maildir(MaildirPimBackend { store, options });
+            let maildir = Storage::Maildir(maildir_backend(config));
             (Some(maildir), App::local(), BUFFER_SIZE)
         }
         #[cfg(feature = "jmap")]
@@ -1789,9 +1786,7 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         Some(Backend::Mbox) => {
             let config = account_config.mbox.take();
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `mbox`"))?;
-            let session = mbox_session(config);
-            let absolute = !mcp::paths_closed();
-            let mbox = Storage::Mbox(MboxPimBackend { session, absolute });
+            let mbox = Storage::Mbox(mbox_backend(config));
             (Some(mbox), App::local(), BUFFER_SIZE)
         }
         #[cfg(feature = "pimdir")]
@@ -1877,6 +1872,66 @@ fn logins(account_config: &AccountConfig) -> Vec<String> {
 fn stored(storage: &mut Option<Storage>) -> Result<&mut Storage> {
     let text = "No storage backend is configured for this account";
     storage.as_mut().ok_or_else(|| anyhow!(text))
+}
+
+#[cfg(feature = "maildir")]
+impl From<MaildirKeywordHeaderConfig> for KeywordHeader {
+    fn from(header: MaildirKeywordHeaderConfig) -> Self {
+        match header {
+            MaildirKeywordHeaderConfig::XKeywords => Self::XKeywords,
+            MaildirKeywordHeaderConfig::XLabel => Self::XLabel,
+        }
+    }
+}
+
+/// The binding of a `maildir` block, for the unified and the raw commands,
+/// the store taking the platform's info separator as io-maildir's session.
+#[cfg(feature = "maildir")]
+pub fn maildir_backend(config: MaildirConfig) -> MaildirPimBackend {
+    let MaildirSession {
+        mut store,
+        mut options,
+    } = MaildirSession::new(config.root.as_path());
+    store.maildirpp = config.layout == MaildirLayoutConfig::MaildirPlusPlus;
+    options.dovecot_keywords = config.keywords.dovecot;
+    options.keywords_header = config.keywords.header.map(Into::into);
+    MaildirPimBackend { store, options }
+}
+
+#[cfg(feature = "mbox")]
+impl From<MboxFormatConfig> for MboxFormat {
+    fn from(format: MboxFormatConfig) -> Self {
+        match format {
+            MboxFormatConfig::Mboxo => Self::MboxO,
+            MboxFormatConfig::Mboxrd => Self::MboxRd,
+            MboxFormatConfig::Mboxcl => Self::MboxCl,
+            MboxFormatConfig::Mboxcl2 => Self::MboxCl2,
+        }
+    }
+}
+
+/// The binding of an `mbox` block, for the unified and the raw commands:
+/// its spool, format and locks, an absolute path taken but under MCP.
+///
+/// A rewrite's temporary file goes beside the mbox, or in the system's
+/// directory where that cannot be written to: without the fallback a
+/// spool the user cannot write beside could not be rewritten at all.
+#[cfg(feature = "mbox")]
+pub fn mbox_backend(config: MboxConfig) -> MboxPimBackend {
+    let mut session = MboxSession::new(config.root.as_path());
+    session.store.inbox = config.inbox.as_deref().map(Into::into);
+    session.store.thunderbird = config.thunderbird;
+    session.format = config.format.into();
+    session.scanner.content_length = session.format.has_content_length();
+    session.lock = MboxLockOptions {
+        skip_dotlock: !config.lock.dotlock,
+        skip_fcntl: !config.lock.fcntl,
+        timeout_secs: config.lock.timeout,
+        stale_secs: None,
+    };
+    session.temp_fallback_dir = Some(MboxFsPath::from(env::temp_dir()));
+    let absolute = !mcp::paths_closed();
+    MboxPimBackend { session, absolute }
 }
 
 /// The library configuration of an `imap` block, with the App on its

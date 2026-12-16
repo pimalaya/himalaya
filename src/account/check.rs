@@ -258,10 +258,14 @@ fn connect_msgraph(
 /// a store the listing cannot walk fails here rather than on first use.
 #[cfg(feature = "maildir")]
 fn connect_maildir(maildir_config: &crate::config::maildir::MaildirConfig) -> Result<()> {
-    use crate::maildir::client::MaildirClient;
+    use io_free::run::Run;
+    use io_pim::mail::mailbox::PimMailboxList;
 
-    let mut client = MaildirClient::new(maildir_config.clone());
-    client.list_mailboxes(false)?;
+    use crate::{app::App, pim};
+
+    let mut maildir = pim::maildir_backend(maildir_config.clone());
+    let listed = App::local().run(|io| maildir.mailbox_list(io, false));
+    listed.map_err(pim::report)?;
 
     Ok(())
 }
@@ -525,5 +529,81 @@ mod mbox_tests {
 
         let err = connect_mbox(&config).unwrap_err().to_string();
         assert!(err.contains("`mbox.inbox`"), "{err}");
+    }
+}
+
+#[cfg(all(test, feature = "maildir"))]
+mod maildir_tests {
+    use std::{fs, path::Path};
+
+    use io_free::run::Run;
+    use io_pim::{error::PimErrorCode, mail::mailbox::PimMailboxList};
+
+    use crate::{
+        account::check::connect_maildir, app::App, config::maildir::MaildirConfig,
+        pim::maildir_backend,
+    };
+
+    /// The configuration of the store at `root`.
+    fn config(root: &Path) -> MaildirConfig {
+        MaildirConfig {
+            root: root.to_path_buf(),
+            keywords: Default::default(),
+            layout: Default::default(),
+        }
+    }
+
+    /// Makes the empty Maildir `name` under the store at `root`.
+    fn maildir(root: &Path, name: &str) {
+        for subdir in ["cur", "new", "tmp"] {
+            fs::create_dir_all(root.join(name).join(subdir)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_store_with_dovecot_files_checks_and_a_missing_root_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        maildir(dir.path(), "A");
+        fs::write(dir.path().join("A/dovecot-uidlist"), b"").unwrap();
+        fs::write(dir.path().join("A/dovecot-keywords"), b"").unwrap();
+        connect_maildir(&config(dir.path())).unwrap();
+
+        let missing = config(&dir.path().join("missing"));
+        let err = connect_maildir(&missing).unwrap_err().to_string();
+        assert!(err.contains("does not exist"), "{err}");
+    }
+
+    /// An unreadable folder does not fail the check, the listing naming it
+    /// as an item error.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_folder_is_an_item_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        maildir(dir.path(), "A");
+        maildir(dir.path(), "Locked");
+        let locked = dir.path().join("Locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        if fs::read_dir(&locked).is_ok() {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let checked = connect_maildir(&config(dir.path()));
+        let mut pim = maildir_backend(config(dir.path()));
+        let listed = App::local().run(|io| pim.mailbox_list(io, false));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        checked.unwrap();
+        let listed = listed.unwrap();
+
+        let names: Vec<_> = listed.mailboxes.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["A"]);
+        let [(Some(id), error)] = listed.errors.as_slice() else {
+            panic!("{:?}", listed.errors);
+        };
+        assert!(id.ends_with("Locked"), "{id}");
+        assert!(matches!(error.code, PimErrorCode::MailboxUnreadable));
     }
 }

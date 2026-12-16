@@ -7,13 +7,14 @@ use std::{fmt, path::PathBuf};
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::client::MaildirRun;
+use io_free::run::Run;
+use io_maildir::maildir::{list::maildir_list, resolve::maildir_root_check};
 use log::warn;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, maildir::client::MaildirClient, unified::backend::Backend};
+use crate::{account::context::Account, maildir::raw::MaildirRaw, unified::backend::Backend};
 
 /// List Maildir folders.
 ///
@@ -28,10 +29,11 @@ impl MaildirMailboxListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MaildirClient,
+        raw: &mut MaildirRaw,
     ) -> Result<()> {
-        client.ensure_root()?;
-        let listing = client.app.maildir_list(&client.session)?;
+        let store = &raw.pim.store;
+        raw.app.run(|io| maildir_root_check(io, store))?;
+        let listing = raw.app.run(|io| maildir_list(io, store))?;
 
         for folder in &listing.unreadable {
             let error = folder.error.to_string();
@@ -45,7 +47,7 @@ impl MaildirMailboxListCommand {
                 .into_iter()
                 .map(|maildir| MaildirRow {
                     id: maildir.path().to_string(),
-                    name: client.mailbox_name(&maildir),
+                    name: raw.name(&maildir),
                     path: PathBuf::from(maildir.path().as_str()),
                 })
                 .collect(),

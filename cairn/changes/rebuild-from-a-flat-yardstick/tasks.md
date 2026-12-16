@@ -74,4 +74,6 @@ change: rebuild-from-a-flat-yardstick
   - [x] IMAP: the raw `imap` commands and `account check` on the binding session, src/imap/client.rs unreferenced (2026-12-16)
   - [x] JMAP: the raw `jmap` commands and `account check` on the binding session, `vacation` back on their slot as in v3, src/jmap/client.rs unreferenced (2026-12-16)
   - [x] SMTP: the raw `smtp` commands and `account check` on the binding session, src/smtp/client.rs unreferenced (2026-12-16)
+  - [x] Maildir: the raw `maildir` commands and `account check` on the binding store, src/maildir/client.rs and src/maildir/backend.rs unreferenced (2026-12-16)
+  - [x] mbox: the raw `mbox` commands on the binding store, their v3 cache kept in src/mbox/cache.rs, src/mbox/client.rs and src/mbox/backend.rs unreferenced (2026-12-16)
 - [ ] Git pins, relock, spec fold and log

@@ -7,10 +7,10 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::mbox::{
-    client::MboxClient,
     message::{
         add::MboxMessageAddCommand, copy::MboxMessageCopyCommand, r#move::MboxMessageMoveCommand,
     },
+    raw::MboxRaw,
 };
 
 /// Manage mbox messages.
@@ -28,11 +28,11 @@ pub enum MboxMessageCommand {
 
 impl MboxMessageCommand {
     /// Runs the subcommand against the account's mbox files.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MboxClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MboxRaw) -> Result<()> {
         match self {
-            Self::Add(cmd) => cmd.execute(printer, client),
-            Self::Copy(cmd) => cmd.execute(printer, client),
-            Self::Move(cmd) => cmd.execute(printer, client),
+            Self::Add(cmd) => cmd.execute(printer, raw),
+            Self::Copy(cmd) => cmd.execute(printer, raw),
+            Self::Move(cmd) => cmd.execute(printer, raw),
         }
     }
 }

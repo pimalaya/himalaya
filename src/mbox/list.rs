@@ -11,7 +11,7 @@ use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, mbox::client::MboxClient, unified::backend::Backend};
+use crate::{account::context::Account, mbox::raw::MboxRaw, unified::backend::Backend};
 
 /// List mbox files.
 ///
@@ -26,10 +26,10 @@ impl MboxMailboxListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MboxClient,
+        raw: &mut MboxRaw,
     ) -> Result<()> {
-        client.check_root()?;
-        let mboxes = client.app.mbox_list_readable(&client.session)?;
+        raw.check_root()?;
+        let mboxes = raw.app.mbox_list_readable(&raw.pim.session)?;
 
         printer.out(MboxListOutput {
             account: account.name().to_string(),

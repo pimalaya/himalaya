@@ -390,24 +390,37 @@ mod tests {
     #[cfg(feature = "maildir")]
     #[test]
     fn a_maildir_role_alias_spelled_with_a_slash_marks_the_role() {
-        use crate::{config::maildir::MaildirConfig, maildir::client::MaildirClient};
+        use io_free::run::Run;
+        use io_maildir::maildir::resolve::maildir_resolve;
+        use io_pim::mail::mailbox::PimMailboxList;
+
+        use crate::{app::App, config::maildir::MaildirConfig, pim::maildir_backend};
 
         let dir = tempfile::tempdir().unwrap();
         for subdir in ["cur", "new", "tmp"] {
             std::fs::create_dir_all(dir.path().join("Trash").join(subdir)).unwrap();
             std::fs::create_dir_all(dir.path().join("Sent").join(subdir)).unwrap();
         }
-        let mut client = MaildirClient::new(MaildirConfig {
+        let mut maildir = maildir_backend(MaildirConfig {
             root: dir.path().to_path_buf(),
             keywords: Default::default(),
             layout: Default::default(),
         });
+        let app = &mut App::local();
 
-        let mut mailboxes = client.list_mailboxes(false).unwrap().value;
+        let listed = app.run(|io| maildir.mailbox_list(io, false)).unwrap();
+        let mailboxes = listed.mailboxes.into_iter().map(|mailbox| Mailbox {
+            id: mailbox.id,
+            name: mailbox.name,
+            role: None,
+            total: None,
+            unread: None,
+        });
+        let mut mailboxes: Vec<Mailbox> = mailboxes.collect();
         let account = account_with_aliases(&[("trash", "Trash/"), ("sent", "./Sent/")]);
         account.apply_role_aliases(&mut mailboxes, |alias| {
-            let maildir = client.resolve_maildir(std::path::Path::new(alias));
-            maildir.ok().map(|maildir| maildir.path().to_string())
+            let resolved = app.run(|io| maildir_resolve(io, &maildir.store, alias));
+            resolved.ok().map(|maildir| maildir.path().to_string())
         });
 
         let role = |name: &str| {

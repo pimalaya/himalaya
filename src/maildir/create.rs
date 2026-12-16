@@ -8,13 +8,13 @@ use std::path::Path;
 use anyhow::Result;
 use clap::Parser;
 use io_free::run::Run;
-use io_maildir::client::MaildirRun;
+use io_maildir::{maildir::create::maildir_create, path::MaildirPath};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     maildir::{
         arg::MaildirNameArg,
-        client::{MaildirClient, validate_maildir_name},
+        raw::{MaildirRaw, validate_maildir_name},
     },
     pim::report,
     receipt::IdReceipt,
@@ -38,21 +38,20 @@ impl MaildirMailboxCreateCommand {
     ///
     /// The bare name goes through: io-maildir resolves it under the store
     /// root, where a pre-joined root would land under a second copy of it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
         let name = Path::new(&self.maildir_name.inner);
         validate_maildir_name(name)?;
 
-        let name = client.logical_name(name)?;
-        let pim = client.pim();
+        let (name, pim) = (raw.logical(name)?, raw.pim);
         for level in name.split('/') {
             validate_name(level)?;
             pim.level(level).map_err(report)?;
         }
 
-        let vacant = client.app.run(|io| pim.vacant(io, &name));
-        vacant.map_err(report)?;
-        client.app.maildir_create(&client.session, &name)?;
-        let target = client.session.store.resolve(&name.as_str().into());
+        let path = MaildirPath::from(name.as_str());
+        raw.app.run(|io| pim.vacant(io, &name)).map_err(report)?;
+        raw.app.run(|io| maildir_create(io, &pim.store, &path))?;
+        let target = pim.store.resolve(&path);
 
         printer.out(IdReceipt {
             id: target.as_str().to_owned(),

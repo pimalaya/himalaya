@@ -7,7 +7,11 @@ use std::{fmt, path::PathBuf};
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_maildir::{client::MaildirRun, entry::MaildirUnique, flag::MaildirFlags};
+use io_free::run::Run;
+use io_maildir::{
+    entry::{MaildirUnique, store::maildir_entry_store},
+    flag::MaildirFlags,
+};
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -15,8 +19,8 @@ use serde::Serialize;
 use crate::{
     maildir::{
         arg::{MaildirPathFlag, MaildirSubdirArg},
-        client::MaildirClient,
         flag::arg::FlagArg,
+        raw::MaildirRaw,
     },
     unified::message::arg::MessageArg,
 };
@@ -43,20 +47,20 @@ pub struct MaildirMessageAddCommand {
 
 impl MaildirMessageAddCommand {
     /// Delivers the raw message into the Maildir.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
         if !self.flags.is_empty() && matches!(self.subdir, MaildirSubdirArg::New) {
             bail!("A message added to `new` carries no flags; pass `--subdir cur` to keep them");
         }
 
-        let maildir = client.resolve_maildir(&self.maildir.inner)?;
+        let maildir = raw.resolve(&self.maildir.inner)?;
         let msg = self.message.parse()?;
         let flags = MaildirFlags::from_iter(self.flags.into_iter().map(Into::into));
 
-        let (session, unique) = (&client.session, MaildirUnique::draw());
+        let (options, unique) = (&raw.pim.options, MaildirUnique::draw());
         let subdir = self.subdir.into();
-        let stored = client
+        let stored = raw
             .app
-            .maildir_entry_store(session, &maildir, subdir, &flags, msg, unique)?;
+            .run(|io| maildir_entry_store(io, &maildir, subdir, &flags, msg, options, &unique))?;
         let id = stored.id;
         let path = stored.path;
         let path = PathBuf::from(path.into_string());
