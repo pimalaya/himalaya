@@ -9,6 +9,10 @@
 # STALWART_PUBLIC_URL makes the JMAP session name http://localhost:28080
 # as apiUrl, so a client needs neither TLS nor a port under 1024.
 #
+# The HTTP rate limits are raised (100,000 requests a minute): the parity
+# runs read the whole server state after each case, past the default 1,000
+# authenticated and 100 anonymous requests a minute.
+#
 # Adapted from io-imap tests/stalwart.sh and .lanes/live/stalwart.sh.
 # Idempotent: a running container answering the user's login is reused,
 # a stopped one is started, otherwise a fresh one is created and
@@ -114,7 +118,10 @@ jmap "{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:stalwart:jmap\"],
       \"singleton\":{\"allowPlainTextAuth\":true}}},\"3\"],
     [\"x:MtaStageAuth/set\",{\"accountId\":\"$acc\",\"update\":{\"singleton\":{
       \"saslMechanisms\":{\"match\":{\"0\":{\"if\":\"local_port != 25\",
-      \"then\":\"[plain, login]\"}},\"else\":\"false\"}}}},\"4\"]
+      \"then\":\"[plain, login]\"}},\"else\":\"false\"}}}},\"4\"],
+    [\"x:Http/set\",{\"accountId\":\"$acc\",\"update\":{\"singleton\":{
+      \"rateLimitAuthenticated\":{\"count\":100000,\"period\":60000},
+      \"rateLimitAnonymous\":{\"count\":100000,\"period\":60000}}}},\"5\"]
   ]}" > "$DIR/provision.json"
 
 if ! jq -e '[.methodResponses[] | .[1] | (.created // .updated // {}) | length > 0] | all' \

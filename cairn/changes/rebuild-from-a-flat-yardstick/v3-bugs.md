@@ -24,3 +24,4 @@ Himalaya v3 is the reference of the migration: these are reproduced as v3 does t
 - pimdir `mailbox create` on a store whose source declares `collection.create` as `none` says "The sources of this store declare no capabilities", although they declare some. Found 2026-12-16.
 - A malformed encoded word in a display name (`=?utf-8?Q?B=C3=A9a b?=`) is decoded on Maildir and mbox but printed raw on pimdir (io-pimdir's summary). Found 2026-12-16.
 - Maildir, mbox and pimdir write failures (permission denied) and the Maildir "it holds `Work/Sub`" refusal print `code: null` in JSON. Found 2026-12-16.
+- JMAP `message copy` onto the mailbox the message is in prints "1 message(s) successfully copied" although nothing is copied (the mailbox id is already set; INBOX keeps 12 messages), where IMAP passes the server's refusal and `message move` treats its own mailbox as a no-op. Found 2026-12-16 on Stalwart.

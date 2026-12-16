@@ -69,4 +69,5 @@ change: rebuild-from-a-flat-yardstick
 - [x] examples/flat deleted once v3 became the reference (2026-12-16)
 - [ ] Tests and parity at the end, then src/unified deleted
 - [x] Search matcher: a coroutine break in place of the closure (deferred by the owner)
+- [ ] mbox cache: v3 wrote and read ~/.cache/himalaya/mbox, the binding rereads every message (deferred by the owner)
 - [ ] Git pins, relock, spec fold and log

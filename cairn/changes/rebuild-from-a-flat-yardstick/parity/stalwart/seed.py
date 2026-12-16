@@ -10,7 +10,7 @@ import re
 import sys
 import time
 from email.message import EmailMessage
-from email.utils import format_datetime, make_msgid, parsedate_to_datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from email.headerregistry import Address
 
 ME = Address("Test User", "test", "pimalaya.org")
@@ -21,8 +21,15 @@ NEWS = Address("Pimalaya News", "news", "lists.pimalaya.org")
 ZOE = Address("Zoé Lefèvre", "zoe", "example.fr")
 
 
+COUNTER = [0]
+
+
 def msg(frm, to, subject, date, body, cc=None, reply_to=None, msgid=None,
         in_reply_to=None, html=None, attachment=None, extra=None):
+    # Message-IDs and boundaries are fixed, so that two seeds store the
+    # same bytes (parity runs compare the server state across seeds).
+    COUNTER[0] += 1
+    n = COUNTER[0]
     m = EmailMessage()
     m["From"] = frm
     m["To"] = to
@@ -32,7 +39,7 @@ def msg(frm, to, subject, date, body, cc=None, reply_to=None, msgid=None,
         m["Reply-To"] = reply_to
     m["Subject"] = subject
     m["Date"] = date
-    m["Message-ID"] = msgid or make_msgid(domain="seed.pimalaya.test")
+    m["Message-ID"] = msgid or "<seed-%02d@seed.pimalaya.test>" % n
     if in_reply_to:
         m["In-Reply-To"] = in_reply_to
         m["References"] = in_reply_to
@@ -46,6 +53,8 @@ def msg(frm, to, subject, date, body, cc=None, reply_to=None, msgid=None,
         maintype, subtype = ctype.split("/")
         m.add_attachment(data, maintype=maintype, subtype=subtype,
                          filename=name)
+    if m.is_multipart():
+        m.set_boundary("seed-boundary-%02d" % n)
     return m
 
 

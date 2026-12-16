@@ -1,6 +1,8 @@
 # Himalaya accounts on the local Stalwart started by start.sh. The password
 # is a local test fixture, not a secret.
 
+downloads-dir = "/tmp/claude-1000/s/000664943403/scratchpad/stalwart-parity/run/dl"
+
 [accounts.st-imap]
 default = true
 email = "test@pimalaya.org"
@@ -42,3 +44,55 @@ imap.sasl.plain.password.raw = "not-the-password"
 smtp.server = "smtp://127.0.0.1:21465"
 smtp.sasl.plain.username = "test@pimalaya.org"
 smtp.sasl.plain.password.raw = "not-the-password"
+
+[accounts.st-down]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:1"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "x"
+smtp.server = "smtp://127.0.0.1:1"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "x"
+
+[accounts.st-smtp-down]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:1"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "x"
+
+[accounts.st-smtp-bad]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "not-the-password"
+
+[accounts.st-nosmtp]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-alias]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+mailbox.alias.sent = "Archive"
+mailbox.alias.drafts = "Archive/2024"
+mailbox.alias.trash = "Junk Mail"
+mailbox.alias.boss = "Archive/2024"
+envelope.list.page-size = 3
+envelope.list.datetime-local-tz = false

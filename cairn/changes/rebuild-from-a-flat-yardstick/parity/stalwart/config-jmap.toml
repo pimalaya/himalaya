@@ -1,6 +1,8 @@
 # Himalaya accounts on the local Stalwart started by start.sh, JMAP over
 # plain HTTP. The password is a local test fixture, not a secret.
 
+downloads-dir = "/tmp/claude-1000/s/000664943403/scratchpad/stalwart-parity/run/dl"
+
 [accounts.st-jmap]
 default = true
 email = "test@pimalaya.org"
@@ -56,3 +58,26 @@ email = "test@pimalaya.org"
 jmap.server = "http://127.0.0.1:1/jmap/session"
 jmap.auth.basic.username = "test@pimalaya.org"
 jmap.auth.basic.password.cmd = "false"
+
+[accounts.st-smtp]
+email = "test@pimalaya.org"
+display-name = "Test User"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:1"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "x"
+
+[accounts.st-alias]
+email = "test@pimalaya.org"
+display-name = "Test User"
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "P!malaya-test-2026"
+mailbox.alias.sent = "Archive"
+mailbox.alias.drafts = "2024"
+mailbox.alias.trash = "Junk Mail"
+mailbox.alias.boss = "2024"
+envelope.list.page-size = 3
+envelope.list.datetime-local-tz = false

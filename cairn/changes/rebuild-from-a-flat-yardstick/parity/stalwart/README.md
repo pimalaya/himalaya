@@ -22,10 +22,11 @@ A Stalwart v0.16 (`stalwartlabs/stalwart:v0.16-alpine`) in the rootless Docker c
 
 ## Files
 
-- start.sh: starts or reuses the container. A running container whose user logs in is reused, a stopped one is started, otherwise a fresh one is created and provisioned over Stalwart's JMAP management API (`x:Domain/set`, `x:Account/set`, `x:NetworkListener/set` on `imaps` and `submissions`, `x:Imap/set` allowPlainTextAuth, `x:MtaStageAuth/set` PLAIN/LOGIN off port 25, `x:SystemSettings/set` hostname `stalwart.localhost`), then restarted so the listeners rebind. Provisioning responses land in provision.json.
+- start.sh: starts or reuses the container. A running container whose user logs in is reused, a stopped one is started, otherwise a fresh one is created and provisioned over Stalwart's JMAP management API (`x:Domain/set`, `x:Account/set`, `x:NetworkListener/set` on `imaps` and `submissions`, `x:Imap/set` allowPlainTextAuth, `x:MtaStageAuth/set` PLAIN/LOGIN off port 25, `x:Http/set` rate limits raised to 100,000 requests a minute, `x:SystemSettings/set` hostname `stalwart.localhost`), then restarted so the listeners rebind. Provisioning responses land in provision.json.
 - stop.sh: removes the container and its data.
-- seed.sh: runs seed.py (python3 imaplib through `nix-shell -p python3`) which APPENDs 19 messages; it refuses a non-empty INBOX unless given `--force`.
+- seed.sh: runs seed.py (python3 imaplib through `nix-shell -p python3`) which APPENDs 19 messages; it refuses a non-empty INBOX unless given `--force`. Message-IDs (`<seed-NN@seed.pimalaya.test>`, the thread root aside) and MIME boundaries are fixed, so two seeds store the same bytes.
 - himalaya.toml: accounts `st-imap` (IMAP + SMTP, PLAIN, `raw` password) and `st-jmap` (JMAP, HTTP Basic).
+- parity-stalwart.py: Himalaya v3 against the io-pim binary, every unified command over IMAP and SMTP (config-imap.toml, msgs/) and over JMAP (config-jmap.toml, msgs-jmap/); its docstring lists what it compares and normalizes. parity-imap.sh and parity-jmap.sh run it for one protocol; arguments are case filters. Outputs land in /tmp/claude-1000/s/000664943403/scratchpad/stalwart-parity/out (`<proto>-<n>.v3`, and `.new` when different). The scripts run from the scratch copy /tmp/claude-1000/s/000664943403/scratchpad/stalwart, which the driver refreshes from this folder, so provision.json and stalwart-config.json stay out of the repository.
 
 ## Seeded content
 
@@ -158,3 +159,7 @@ eaaaaab         2025-01-06 09:15  Alice Martin   Welcome to the test account
 - The attachment marker `@` shows on the invoice over JMAP, not over IMAP.
 - Stalwart 0.16 matches no IMAP `SEARCH HEADER Message-ID` (known since 2026-11-08).
 - A `message send` test adds to INBOX: reset with `./stop.sh && ./start.sh && ./seed.sh` before a comparison.
+- A `UID COPY` or `UID MOVE` of several messages assigns the target UIDs in an order that changes from run to run of one binary (v3 against v3 differs); UIDVALIDITY is drawn per mailbox at each seed.
+- Delivered messages carry two DKIM signatures whose keys are drawn per container, and their `t=` time.
+- The default HTTP rate limits (1,000 authenticated and 100 anonymous requests a minute) answer `429` within a minute of parity reads; start.sh raises them.
+- Never send to an outside domain: Stalwart looks the domain up (DNS) and bounces. Replies take `--to test@pimalaya.org`.
