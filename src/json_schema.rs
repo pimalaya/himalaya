@@ -83,14 +83,8 @@ pub fn registry() -> JsonSchemaRegistry {
             "himalaya-message-add",
             crate::unified::message::handler::MessageRouteOutput
         );
-        insert!(
-            "himalaya-message-copy",
-            crate::unified::message::copy::MessageCopyOutput
-        );
-        insert!(
-            "himalaya-message-move",
-            crate::unified::message::mv::MessageMoveOutput
-        );
+        insert!("himalaya-message-copy", crate::pim::CopyOutput);
+        insert!("himalaya-message-move", crate::pim::CopyOutput);
         insert!("himalaya-message-send", crate::pim::SendOutput);
         insert!(
             "himalaya-message-read",
@@ -100,10 +94,7 @@ pub fn registry() -> JsonSchemaRegistry {
             "himalaya-message-parse",
             crate::unified::message::parse::MessageParseOutput
         );
-        insert!(
-            "himalaya-message-delete",
-            crate::unified::message::delete::MessageDeleteOutput
-        );
+        insert!("himalaya-message-delete", crate::pim::DeleteOutput);
         insert!(
             "himalaya-message-compose",
             TemplateOrRoute<

@@ -11,7 +11,6 @@ use crate::{
     unified::{
         capability::{self, Capability},
         client::EmailClient,
-        email::flag::Flag,
         message::{
             add::MessageAddCommand, compose::MessageComposeCommand, copy::MessageCopyCommand,
             delete::MessageDeleteCommand, forward::MessageForwardCommand, mv::MessageMoveCommand,
@@ -77,12 +76,7 @@ impl MessageCommand {
         };
 
         match self {
-            Self::Add(cmd) => {
-                let mut capabilities: Vec<Capability> = composed(false, true, cmd.send);
-                let flags = cmd.flag.iter().map(Flag::from);
-                capabilities.extend(flags.filter_map(|flag| flag.capability()));
-                capabilities
-            }
+            Self::Add(cmd) => cmd.capabilities(),
             Self::Compose(cmd) => composed(false, cmd.save.is_some(), cmd.send),
             Self::Copy(_) => vec![Capability::MessageCopy],
             Self::Delete(_) => vec![Capability::MessageTrash],
@@ -116,16 +110,14 @@ impl MessageCommand {
         client: &mut EmailClient,
     ) -> Result<()> {
         match self {
-            Self::Add(cmd) => cmd.execute(printer, account, client),
             Self::Compose(cmd) => cmd.execute(printer, account, client),
-            Self::Copy(cmd) => cmd.execute(printer, account, client),
-            Self::Delete(cmd) => cmd.execute(printer, account, client),
             Self::Forward(cmd) => cmd.execute(printer, account, client),
-            Self::Move(cmd) => cmd.execute(printer, account, client),
             Self::Parse(cmd) => cmd.execute(printer),
             Self::Read(cmd) => cmd.execute(printer, account, client),
             Self::Reply(cmd) => cmd.execute(printer, account, client),
-            Self::Send(_) => unreachable!("message send runs over the PIM contract"),
+            Self::Add(_) | Self::Copy(_) | Self::Delete(_) | Self::Move(_) | Self::Send(_) => {
+                unreachable!("message add, copy, move, delete and send run over the PIM contract")
+            }
         }
     }
 }

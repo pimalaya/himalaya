@@ -324,6 +324,20 @@ impl Command {
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Send(cmd)) => pim::message_send(printer, account, cmd),
             #[cfg(any(backend, feature = "smtp"))]
+            Self::Message(MessageCommand::Add(cmd)) => pim::message_add(printer, account, cmd),
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Message(MessageCommand::Copy(cmd)) => {
+                pim::message_copy(printer, account, (cmd.ids, cmd.from, cmd.to), false)
+            }
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Message(MessageCommand::Move(cmd)) => {
+                pim::message_copy(printer, account, (cmd.ids, cmd.from, cmd.to), true)
+            }
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Message(MessageCommand::Delete(cmd)) => {
+                pim::message_delete(printer, account, cmd)
+            }
+            #[cfg(any(backend, feature = "smtp"))]
             Self::Envelope(cmd) => run_shared(
                 printer,
                 session,

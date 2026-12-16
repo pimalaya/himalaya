@@ -111,15 +111,6 @@ impl MsgraphClient {
         Ok(id)
     }
 
-    /// The id of the folder carrying `role`, `None` when none does.
-    pub fn role_mailbox_id(&mut self, role: &MailboxRole) -> Result<Option<String>> {
-        let Some(name) = well_known_name(role) else {
-            return Ok(None);
-        };
-
-        Ok(self.folder_id(name)?.ok())
-    }
-
     /// Drops the resolved folder ids, so the next lookup sees a folder
     /// created, renamed or deleted since.
     pub fn forget_mailboxes(&mut self) {

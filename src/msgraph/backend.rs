@@ -32,7 +32,7 @@ use io_msgraph::v1::{
     send::{MsgraphSendError, path_segment, user_path},
 };
 use pimalaya_cli::sanitize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     error::{ErrorCode, ItemError, message_not_found, missing_message, unknown_message},
@@ -420,53 +420,6 @@ impl MsgraphClient {
         }
 
         Ok((raw, flags))
-    }
-
-    /// Copies the ids the folder `from` holds into `to`, returning how many
-    /// it copied beside each other id's error.
-    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let found = self.ids_in_folder(from, ids)?;
-        let body = json!({ "destinationId": to });
-
-        let copied = self.write_each(&found.value, |url| {
-            json_request("POST", format!("{url}/copy"), &body)
-        })?;
-
-        Ok(copied.after(found.errors))
-    }
-
-    /// Moves the ids the folder `from` holds into `to`, returning how many
-    /// it moved beside each other id's error.
-    ///
-    /// Moving into `from` itself leaves them as they are.
-    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let found = self.ids_in_folder(from, ids)?;
-        if from == to {
-            return Ok(found.map(|ids| ids.len()));
-        }
-
-        let body = json!({ "destinationId": to });
-        let moved = self.write_each(&found.value, |url| {
-            json_request("POST", format!("{url}/move"), &body)
-        })?;
-
-        Ok(moved.after(found.errors))
-    }
-
-    /// Deletes the ids the folder `mailbox` holds, returning how many it
-    /// deleted beside each other id's error.
-    ///
-    /// From Deleted Items this is a hard delete.
-    pub fn delete_messages(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let found = self.ids_in_folder(mailbox, ids)?;
-
-        let deleted = self.write_each(&found.value, |url| MsgraphBatchRequest {
-            method: "DELETE".into(),
-            url,
-            ..Default::default()
-        })?;
-
-        Ok(deleted.after(found.errors))
     }
 
     /// Sends a raw RFC 5322 message via `POST /sendMail` (MIME form);

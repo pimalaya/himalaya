@@ -38,7 +38,7 @@ use crate::{
     net::{self, NetBackend},
     refusal::Refusal,
     secret,
-    unified::email::mailbox::{MailboxIndex, MailboxRole},
+    unified::email::mailbox::MailboxIndex,
 };
 
 /// The size the read buffers start at, in octets.
@@ -113,11 +113,6 @@ impl GmailClient {
     /// other name.
     pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
         resolve_label(self.label_index()?, mailbox)
-    }
-
-    /// The id of the label carrying `role`, `None` when none does.
-    pub fn role_mailbox_id(&mut self, role: &MailboxRole) -> Result<Option<String>> {
-        self.label_index()?.with_role(role)
     }
 
     /// Drops the cached labels, so the next lookup sees a label created,

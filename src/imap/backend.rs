@@ -19,14 +19,12 @@ use io_imap::{
     client::{ImapRun, error::ImapClientError},
     rfc3501::{
         append::ImapMessageAppendOptions,
-        copy::{ImapCopyUid, ImapMessageCopyOptions},
         fetch::ImapMessageFetchOptions,
         search::ImapMessageSearchOptions,
         select::{ImapMailboxSelectData, ImapMailboxSelectOptions},
         store::ImapMessageStoreOptions,
     },
     rfc5256::sort::ImapMessageSortOptions,
-    rfc6851::r#move::ImapMessageMoveOptions,
     send::ImapCommandOutput,
     types::{
         body::{BodyStructure, SpecificFields},
@@ -144,16 +142,6 @@ impl ImapClient {
             None | Some(MailboxRole::Inbox) => Ok(mailbox.to_string()),
             Some(_) => MailboxIndex(self.list_mailboxes(false)?.value).resolve(mailbox),
         }
-    }
-
-    /// The mailbox carrying `role`, `None` when none does: `INBOX`, else
-    /// the one whose special-use attribute names it.
-    pub fn role_mailbox_id(&mut self, role: &MailboxRole) -> Result<Option<String>> {
-        if *role == MailboxRole::Inbox {
-            return Ok(Some(String::from("INBOX")));
-        }
-
-        MailboxIndex(self.list_mailboxes(false)?.value).with_role(role)
     }
 
     /// Lists envelopes most recent first, the whole mailbox when neither
@@ -499,98 +487,6 @@ impl ImapClient {
         Ok(uid)
     }
 
-    /// Copies a UID set between two mailboxes, a UID not copied being an
-    /// item error.
-    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let target = parse_mailbox(to)?;
-        let sequence_set = parse_uids(ids)?;
-
-        self.select_mailbox(from)?;
-        let copied = self.app.imap_message_copy(
-            &mut self.session,
-            sequence_set.clone(),
-            target,
-            ImapMessageCopyOptions { uid: true },
-        );
-        let copy_uid = copied.map_err(|err| self.explain(to, err))?;
-
-        let copied = self.copied_uids(copy_uid, sequence_set, ids.len())?;
-        Ok(found_uids(ids, &copied))
-    }
-
-    /// Moves a UID set between two mailboxes.
-    ///
-    /// Without RFC 6851 MOVE: `UID COPY`, `\Deleted`, then with UIDPLUS a
-    /// `UID EXPUNGE` of the UIDs really copied; without it they stay flagged,
-    /// a plain `EXPUNGE` removing every other `\Deleted` message too.
-    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let target = parse_mailbox(to)?;
-        let sequence_set = parse_uids(ids)?;
-
-        self.select_mailbox(from)?;
-
-        if same_mailbox(from, to) {
-            let present = self.present_uids(sequence_set)?;
-            return Ok(found_uids(ids, &present));
-        }
-
-        if self.supports_move() {
-            let present = self.present_uids(sequence_set)?;
-            if present.is_empty() {
-                return Ok(found_uids(ids, &present));
-            }
-            let moved = self.app.imap_message_move(
-                &mut self.session,
-                uid_sequence_set(present.clone())?,
-                target,
-                ImapMessageMoveOptions { uid: true },
-            );
-            let copy_uid = moved.map_err(|err| self.explain(to, err))?;
-            let mut outcome = found_uids(ids, &present);
-            if let Some(copy_uid) = copy_uid
-                && copy_uid.count() < present.len() as u64
-            {
-                outcome.value = copy_uid.count() as usize;
-            }
-            return Ok(outcome);
-        }
-
-        let copied = self.app.imap_message_copy(
-            &mut self.session,
-            sequence_set.clone(),
-            target,
-            ImapMessageCopyOptions { uid: true },
-        );
-        let copy_uid = copied.map_err(|err| self.explain(to, err))?;
-        let copied = self.copied_uids(copy_uid, sequence_set, ids.len())?;
-        let outcome = found_uids(ids, &copied);
-        if copied.is_empty() {
-            return Ok(outcome);
-        }
-
-        let to_remove = uid_sequence_set(copied)?;
-
-        self.app.imap_message_store(
-            &mut self.session,
-            to_remove.clone(),
-            StoreType::Add,
-            vec![ImapFlag::Deleted],
-            ImapMessageStoreOptions { uid: true },
-        )?;
-
-        if self.supports_uidplus() {
-            self.app
-                .imap_message_expunge_uid(&mut self.session, to_remove)?;
-        } else {
-            debug!(
-                "server lacks UIDPLUS, skipping UID EXPUNGE; \
-                 messages stay flagged \\Deleted in the source"
-            );
-        }
-
-        Ok(outcome)
-    }
-
     /// Explains the server's refusal of a command addressing `mailbox`.
     ///
     /// `NONEXISTENT` (RFC 5530 §3), `TRYCREATE` (RFC 3501 §6.3.11) or a plain
@@ -668,39 +564,6 @@ impl ImapClient {
         Ok(rows)
     }
 
-    /// Permanently deletes a UID set from the trash, returning how many it
-    /// held and whether the mailbox removes or only flags, even if none.
-    ///
-    /// Only RFC 4315 UIDPLUS `UID EXPUNGE` leaves every other `\Deleted`
-    /// message alone, so without it the UIDs are only flagged.
-    pub fn delete_messages(
-        &mut self,
-        mailbox: &str,
-        ids: &[&str],
-    ) -> Result<Outcome<(usize, bool)>> {
-        let sequence_set = parse_uids(ids)?;
-
-        self.select_mailbox(mailbox)?;
-        let echoes = self.app.imap_message_store(
-            &mut self.session,
-            sequence_set.clone(),
-            StoreType::Add,
-            vec![ImapFlag::Deleted],
-            ImapMessageStoreOptions { uid: true },
-        )?;
-
-        let present = self.stored_uids(echoes, sequence_set.clone(), ids.len())?;
-        let outcome = found_uids(ids, &present);
-
-        let removes = self.supports_uidplus();
-        if removes && outcome.value > 0 {
-            self.app
-                .imap_message_expunge_uid(&mut self.session, sequence_set)?;
-        }
-
-        Ok(outcome.map(|count| (count, removes)))
-    }
-
     /// The UIDs a `UID STORE` found: its `echoes` when they number `asked`,
     /// else a `UID SEARCH`, a server being free to skip unchanged echoes.
     fn stored_uids(
@@ -727,27 +590,6 @@ impl ImapClient {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
-    }
-
-    /// The source UIDs a `UID COPY` of `requested` really copied, the
-    /// source still selected.
-    ///
-    /// An RFC 4315 `COPYUID` answers alone (even with UIDVALIDITY 0, [#781]);
-    /// else, or over `limit`, a `UID SEARCH` of the untouched source does.
-    ///
-    /// [#781]: https://github.com/pimalaya/himalaya/issues/781
-    fn copied_uids(
-        &mut self,
-        copy_uid: Option<ImapCopyUid>,
-        requested: SequenceSet,
-        limit: usize,
-    ) -> Result<Vec<u32>> {
-        match copy_uid {
-            Some(copy_uid) if copy_uid.count() <= limit as u64 => {
-                Ok(copy_uid.pairs().map(|(source, _)| source.get()).collect())
-            }
-            _ => self.present_uids(requested),
-        }
     }
 
     /// The UIDs of `requested` present in the selected mailbox, by a
@@ -1046,12 +888,6 @@ fn sanitise_atom(raw: &str) -> String {
             }
         })
         .collect()
-}
-
-/// Whether `a` and `b` name one mailbox, `INBOX` in any case (RFC 3501
-/// section 5.1).
-fn same_mailbox(a: &str, b: &str) -> bool {
-    a == b || (a.eq_ignore_ascii_case("INBOX") && b.eq_ignore_ascii_case("INBOX"))
 }
 
 /// Parses a unified mailbox name into an IMAP Mailbox token.
@@ -2308,337 +2144,6 @@ mod tests {
             assert!(!has_attachment(
                 r#"("APPLICATION" "PDF" NIL NIL NIL "BASE64" 14 NIL ("INLINE" NIL) NIL NIL)"#
             ));
-        }
-    }
-
-    /// Write counts and item errors against a scripted IMAP server.
-    mod copy_and_move {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-            thread::{self, JoinHandle},
-        };
-
-        use crate::{
-            config::imap::ImapConfig, error::ErrorCode, imap::client::ImapClient,
-            unified::email::outcome::Outcome,
-        };
-
-        /// The `COPYUID` code a scripted server answers for the source
-        /// UIDs that matched, if any.
-        type CopyUid = fn(&[u32]) -> Option<String>;
-
-        /// A valid `COPYUID` for the matched UIDs, none when nothing
-        /// matched, as RFC 4315 has it.
-        fn valid(matched: &[u32]) -> Option<String> {
-            (!matched.is_empty()).then(|| copyuid(7, matched))
-        }
-
-        /// Mailo's `COPYUID` with the forbidden UIDVALIDITY 0 ([#781]).
-        ///
-        /// [#781]: https://github.com/pimalaya/himalaya/issues/781
-        fn uidvalidity_zero(matched: &[u32]) -> Option<String> {
-            (!matched.is_empty()).then(|| copyuid(0, matched))
-        }
-
-        /// A `COPYUID` malformed beyond that deviation (a UID 0), which
-        /// io-imap leaves unreadable.
-        fn garbage(matched: &[u32]) -> Option<String> {
-            (!matched.is_empty()).then(|| String::from("COPYUID 0 0 100"))
-        }
-
-        /// No `COPYUID` at all, as a server without UIDPLUS answers.
-        fn none(_: &[u32]) -> Option<String> {
-            None
-        }
-
-        fn copyuid(uid_validity: u32, matched: &[u32]) -> String {
-            let set = |uids: Vec<u32>| {
-                uids.iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
-            let destination = (100..).take(matched.len()).collect();
-            format!(
-                "COPYUID {uid_validity} {} {}",
-                set(matched.to_vec()),
-                set(destination)
-            )
-        }
-
-        fn parse_set(set: &str) -> Vec<u32> {
-            set.split(',')
-                .flat_map(|part| match part.split_once(':') {
-                    Some((a, b)) => (a.parse().unwrap()..=b.parse().unwrap()).collect(),
-                    None => vec![part.parse().unwrap()],
-                })
-                .collect()
-        }
-
-        /// Serves one session whose INBOX holds `existing`, returning the
-        /// address and the commands it received, tags stripped.
-        fn serve(
-            capabilities: &'static str,
-            mut existing: Vec<u32>,
-            copy_uid: CopyUid,
-        ) -> (String, JoinHandle<Vec<String>>) {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap();
-            let handle = thread::spawn(move || {
-                let (stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut out = stream;
-                let mut commands = Vec::new();
-                write!(out, "* PREAUTH [CAPABILITY {capabilities}] ready\r\n").unwrap();
-
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap() > 0 {
-                    let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                    let (tag, command) = (tag.to_string(), command.to_string());
-                    line.clear();
-                    commands.push(command.clone());
-                    let words: Vec<&str> = command.split(' ').collect();
-                    let reply = match words.as_slice() {
-                        ["SELECT", ..] => format!(
-                            "* {} EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n\
-                             {tag} OK [READ-WRITE] done\r\n",
-                            existing.len()
-                        ),
-                        ["UID", "SEARCH", "UID", set] => {
-                            let found: Vec<String> = parse_set(set)
-                                .into_iter()
-                                .filter(|uid| existing.contains(uid))
-                                .map(|uid| uid.to_string())
-                                .collect();
-                            let found = found.iter().map(|uid| format!(" {uid}"));
-                            let found: String = found.collect();
-                            format!("* SEARCH{found}\r\n{tag} OK done\r\n")
-                        }
-                        ["UID", verb @ ("COPY" | "MOVE"), set, _] => {
-                            let matched: Vec<u32> = parse_set(set)
-                                .into_iter()
-                                .filter(|uid| existing.contains(uid))
-                                .collect();
-                            if *verb == "MOVE" {
-                                existing.retain(|uid| !matched.contains(uid));
-                            }
-                            match copy_uid(&matched) {
-                                Some(code) => format!("{tag} OK [{code}] done\r\n"),
-                                None => format!("{tag} OK done\r\n"),
-                            }
-                        }
-                        ["LIST", ..] => format!(
-                            "* LIST () \"/\" INBOX\r\n* LIST () \"/\" Locked\r\n\
-                             * LIST (\\Sent) \"/\" \"Sent Messages\"\r\n\
-                             {tag} OK done\r\n"
-                        ),
-                        ["UID", "EXPUNGE", set] => {
-                            let set = parse_set(set);
-                            existing.retain(|uid| !set.contains(uid));
-                            format!("{tag} OK done\r\n")
-                        }
-                        ["LOGOUT"] => {
-                            write!(out, "* BYE bye\r\n{tag} OK done\r\n").unwrap();
-                            break;
-                        }
-                        _ => format!("{tag} OK done\r\n"),
-                    };
-                    out.write_all(reply.as_bytes()).unwrap();
-                }
-
-                commands
-            });
-
-            (format!("imap://{addr}"), handle)
-        }
-
-        fn client(server: &str) -> ImapClient {
-            let config: ImapConfig = toml::from_str(&format!("server = \"{server}\"")).unwrap();
-            let mut secrets = pimalaya_config::secret::SecretResolver::new();
-            ImapClient::new(config, &mut secrets).unwrap()
-        }
-
-        /// Runs `op` against a scripted server, returning its count, the
-        /// ids of its item errors and the commands the server received.
-        fn run(
-            capabilities: &'static str,
-            existing: &[u32],
-            copy_uid: CopyUid,
-            op: impl FnOnce(&mut ImapClient) -> anyhow::Result<Outcome<usize>>,
-        ) -> (usize, Vec<String>) {
-            let (count, _, commands) = run_outcome(capabilities, existing, copy_uid, op);
-            (count, commands)
-        }
-
-        /// Runs `op` as [`run`] does, returning the ids its item errors
-        /// name beside its count.
-        fn run_outcome(
-            capabilities: &'static str,
-            existing: &[u32],
-            copy_uid: CopyUid,
-            op: impl FnOnce(&mut ImapClient) -> anyhow::Result<Outcome<usize>>,
-        ) -> (usize, Vec<String>, Vec<String>) {
-            let (server, handle) = serve(capabilities, existing.to_vec(), copy_uid);
-            let mut client = client(&server);
-            let outcome = op(&mut client).unwrap();
-            drop(client);
-
-            let missing = outcome
-                .errors
-                .into_iter()
-                .inspect(|error| assert_eq!(error.code, Some(ErrorCode::MessageNotFound)))
-                .filter_map(|error| error.id)
-                .collect();
-
-            (outcome.value, missing, handle.join().unwrap())
-        }
-
-        fn has(commands: &[String], prefix: &str) -> bool {
-            commands.iter().any(|command| command.starts_with(prefix))
-        }
-
-        const UIDPLUS: &str = "IMAP4rev1 UIDPLUS";
-        const PLAIN: &str = "IMAP4rev1";
-        const MOVE: &str = "IMAP4rev1 UIDPLUS MOVE";
-
-        fn mv(
-            ids: &'static [&'static str],
-        ) -> impl FnOnce(&mut ImapClient) -> anyhow::Result<Outcome<usize>> {
-            move |client| client.move_messages("INBOX", "Archive", ids)
-        }
-
-        #[test]
-        fn a_valid_copyuid_answers_the_copy_fallback_move() {
-            let (count, missing, commands) = run_outcome(UIDPLUS, &[1], valid, mv(&["1", "999"]));
-            assert_eq!(count, 1);
-            assert_eq!(missing, ["999"]);
-            assert!(!has(&commands, "UID SEARCH"), "{commands:?}");
-            assert!(has(&commands, "UID STORE 1 +FLAGS"), "{commands:?}");
-            assert!(has(&commands, "UID EXPUNGE 1"), "{commands:?}");
-        }
-
-        #[test]
-        fn a_uidvalidity_zero_copyuid_answers_the_copy_fallback_move() {
-            let (count, commands) = run(UIDPLUS, &[1], uidvalidity_zero, mv(&["1", "999"]));
-            assert_eq!(count, 1);
-            assert!(!has(&commands, "UID SEARCH"), "{commands:?}");
-            assert!(has(&commands, "UID STORE 1 +FLAGS"), "{commands:?}");
-            assert!(has(&commands, "UID EXPUNGE 1"), "{commands:?}");
-        }
-
-        #[test]
-        fn an_unreadable_copyuid_still_completes_the_move() {
-            let (count, commands) = run(UIDPLUS, &[1], garbage, mv(&["1", "999"]));
-            assert_eq!(count, 1);
-            assert!(has(&commands, "UID SEARCH UID 1,999"), "{commands:?}");
-            assert!(has(&commands, "UID STORE 1 +FLAGS"), "{commands:?}");
-            assert!(has(&commands, "UID EXPUNGE 1"), "{commands:?}");
-        }
-
-        #[test]
-        fn no_copyuid_from_a_uidplus_server_is_a_message_not_found() {
-            let (count, commands) = run(UIDPLUS, &[1], valid, mv(&["999"]));
-            assert_eq!(count, 0);
-            assert!(!has(&commands, "UID STORE"), "{commands:?}");
-            assert!(!has(&commands, "UID EXPUNGE"), "{commands:?}");
-        }
-
-        #[test]
-        fn without_uidplus_the_source_tells_what_was_copied() {
-            let (count, commands) = run(PLAIN, &[1], none, mv(&["1"]));
-            assert_eq!(count, 1);
-            assert!(has(&commands, "UID STORE 1 +FLAGS"), "{commands:?}");
-            assert!(!has(&commands, "UID EXPUNGE"), "{commands:?}");
-
-            let (count, commands) = run(PLAIN, &[1], none, mv(&["999"]));
-            assert_eq!(count, 0);
-            assert!(!has(&commands, "UID STORE"), "{commands:?}");
-        }
-
-        #[test]
-        fn a_move_without_copyuid_counts_the_messages_present() {
-            let (count, missing, commands) = run_outcome(MOVE, &[1], none, mv(&["1", "999"]));
-            assert_eq!(count, 1);
-            assert_eq!(missing, ["999"]);
-            assert!(has(&commands, "UID MOVE 1 "), "{commands:?}");
-
-            let (count, commands) = run(MOVE, &[1], valid, mv(&["999"]));
-            assert_eq!(count, 0);
-            assert!(!has(&commands, "UID MOVE"), "{commands:?}");
-        }
-
-        /// A move onto its own mailbox looks the UIDs up and changes
-        /// nothing, where the server would give the messages new UIDs.
-        #[test]
-        fn a_move_onto_its_own_mailbox_changes_nothing() {
-            for capabilities in [MOVE, PLAIN] {
-                let onto_itself =
-                    |client: &mut ImapClient| client.move_messages("INBOX", "inbox", &["1", "999"]);
-                let (count, missing, commands) = run_outcome(capabilities, &[1], none, onto_itself);
-                assert_eq!(count, 1);
-                assert_eq!(missing, ["999"]);
-                assert!(has(&commands, "UID SEARCH UID 1,999"), "{commands:?}");
-                assert!(!has(&commands, "UID MOVE"), "{commands:?}");
-                assert!(!has(&commands, "UID COPY"), "{commands:?}");
-                assert!(!has(&commands, "UID STORE"), "{commands:?}");
-            }
-        }
-
-        #[test]
-        fn a_copy_counts_what_was_copied() {
-            let copy = |ids: &'static [&'static str]| {
-                move |client: &mut ImapClient| client.copy_messages("INBOX", "Archive", ids)
-            };
-            assert_eq!(run(UIDPLUS, &[1, 2], valid, copy(&["1", "2"])).0, 2);
-            let (count, commands) = run(UIDPLUS, &[1], uidvalidity_zero, copy(&["1"]));
-            assert_eq!(count, 1);
-            assert!(!has(&commands, "UID SEARCH"), "{commands:?}");
-            let (count, commands) = run(UIDPLUS, &[1], garbage, copy(&["1", "999"]));
-            assert_eq!(count, 1);
-            assert!(has(&commands, "UID SEARCH UID 1,999"), "{commands:?}");
-            assert_eq!(run(UIDPLUS, &[1], valid, copy(&["999"])).0, 0);
-            assert_eq!(run(PLAIN, &[1], none, copy(&["1", "999"])).0, 1);
-        }
-
-        #[test]
-        fn a_trash_delete_counts_the_messages_present() {
-            let delete = |ids: &'static [&'static str]| {
-                move |client: &mut ImapClient| {
-                    let outcome = client.delete_messages("INBOX", ids)?;
-                    Ok(outcome.map(|(count, _)| count))
-                }
-            };
-
-            let (count, commands) = run(UIDPLUS, &[1], none, delete(&["1", "999"]));
-            assert_eq!(count, 1);
-            assert!(has(&commands, "UID SEARCH UID 1,999"), "{commands:?}");
-            assert!(has(&commands, "UID EXPUNGE 1,999"), "{commands:?}");
-
-            let (count, commands) = run(UIDPLUS, &[1], none, delete(&["999"]));
-            assert_eq!(count, 0);
-            assert!(!has(&commands, "UID EXPUNGE"), "{commands:?}");
-
-            let (_, missing, _) = run_outcome(UIDPLUS, &[1], none, delete(&["1", "999"]));
-            assert_eq!(missing, ["999"]);
-
-            assert_eq!(run(PLAIN, &[1], none, delete(&["999"])).0, 0);
-        }
-
-        /// A UIDPLUS trash delete finding no id still says it removes, so it
-        /// never reads as flagged and asks for an expunge (#814).
-        #[test]
-        fn a_trash_delete_finding_nothing_still_says_how_it_deletes() {
-            for (capabilities, removes) in [(UIDPLUS, true), (PLAIN, false)] {
-                let (server, handle) = serve(capabilities, vec![1], none);
-                let mut client = client(&server);
-                let outcome = client.delete_messages("INBOX", &["999"]).unwrap();
-                drop(client);
-                let commands = handle.join().unwrap();
-
-                assert_eq!(outcome.value, (0, removes), "{capabilities}");
-                assert!(!has(&commands, "UID EXPUNGE"), "{commands:?}");
-            }
         }
     }
 

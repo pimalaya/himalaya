@@ -336,52 +336,6 @@ impl GmailClient {
             .id)
     }
 
-    /// Copies the ids carrying the `from` label into `to` by adding its
-    /// label, returning how many it copied beside each other id's error.
-    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let found = self.ids_in(from, ids)?;
-        let add = vec![to.to_string()];
-
-        let copied = self.modify_each(&found.value, &add, &[])?;
-
-        Ok(copied.after(found.errors))
-    }
-
-    /// Moves the ids carrying the `from` label to `to` by swapping labels,
-    /// returning how many it moved beside each other id's error.
-    ///
-    /// A move onto the same label changes nothing.
-    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let found = self.ids_in(from, ids)?;
-        if from == to {
-            return Ok(found.map(|ids| ids.len()));
-        }
-
-        let add = vec![to.to_string()];
-        let remove = vec![from.to_string()];
-
-        let moved = self.modify_each(&found.value, &add, &remove)?;
-
-        Ok(moved.after(found.errors))
-    }
-
-    /// Permanently deletes the ids carrying the `mailbox` label, returning
-    /// how many it deleted beside each other id's error.
-    pub fn delete_messages(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let found = self.ids_in(mailbox, ids)?;
-
-        let requests = found
-            .value
-            .iter()
-            .enumerate()
-            .map(|(i, id)| GmailBatchRequest::message_delete(i, &self.session.user_id, id))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let deleted = self.write_each(&found.value, &requests)?;
-
-        Ok(deleted.after(found.errors))
-    }
-
     /// Reads the auto-reply (`settings.getVacation`), its window in UTC.
     pub fn get_vacation(&mut self) -> Result<Vacation> {
         let settings = self.app.gmail_vacation_get(&mut self.session)?;

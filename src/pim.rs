@@ -1,8 +1,9 @@
 //! # PIM
 //!
 //! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
-//! `envelope list`, `flag add`, `flag remove`, `flag set` and `message
-//! send` over io-pim's contract: the
+//! `envelope list`, `flag add`, `flag remove`, `flag set`, `message send`,
+//! `message add`, `message copy`, `message move` and `message delete` over
+//! io-pim's contract: the
 //! account's storage opened as one of the backends the libraries bind
 //! (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in Himalaya)
 //! before the command, its secrets resolved ahead, the configuration
@@ -51,7 +52,10 @@ use io_pim::{
             PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
             PimMailboxRole, PimMailboxes,
         },
-        message::{PimMessageAdd, PimSubmit},
+        message::{
+            PimDeletion, PimMessageAdd, PimMessageCopy, PimMessageDelete, PimMessageMove,
+            PimMessagesDeleted, PimMessagesDone, PimSubmit,
+        },
     },
 };
 #[cfg(network)]
@@ -93,15 +97,20 @@ use crate::{
     session::SessionAccount,
     unified::{
         backend::Backend,
-        capability::{Capability, Resolution},
+        capability::{self, Capability, Resolution},
         email::{mailbox::validate_name, outcome::Outcome},
         envelope::list::EnvelopeListCommand,
-        flag::cli::FlagCommand,
+        flag::{arg::MessageIdsArg, cli::FlagCommand},
         mailbox::{
-            create::MailboxCreateCommand, delete::MailboxDeleteCommand, list::MailboxListCommand,
-            rename::MailboxRenameCommand,
+            arg::resolve_mailbox_or_default, create::MailboxCreateCommand,
+            delete::MailboxDeleteCommand, list::MailboxListCommand, rename::MailboxRenameCommand,
         },
-        message::send::MessageSendCommand,
+        message::{
+            add::MessageAddCommand,
+            delete::MessageDeleteCommand,
+            handler::{MessageRouteOutput, Outcome as MessageOutcome},
+            send::MessageSendCommand,
+        },
     },
 };
 #[cfg(feature = "imap")]
@@ -248,6 +257,9 @@ dispatch! {
     mailbox_delete(mailbox: &str) -> String;
     envelope_list(mailbox: &str, page: u32, size: Option<u32>, attachment: bool) -> PimEnvelopes;
     message_add(mailbox: &str, message: &[u8], flags: &[PimFlag]) -> Option<String>;
+    message_copy(from: &str, to: &str, ids: &[&str]) -> PimMessagesDone;
+    message_move(from: &str, to: &str, ids: &[&str]) -> PimMessagesDone;
+    message_delete(mailbox: &str, ids: &[&str], trash: Option<&str>) -> Option<PimMessagesDeleted>;
     flag_write(mailbox: &str, ids: &[&str], flags: &[PimFlag], op: PimFlagOp) -> PimFlagged;
 }
 
@@ -713,6 +725,100 @@ impl fmt::Display for SendOutput {
     }
 }
 
+/// The `message copy` and `message move` output: how many messages were
+/// copied or moved.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyOutput {
+    /// Whether the messages were moved rather than copied.
+    #[serde(skip)]
+    pub moved: bool,
+    /// How many of the given messages were copied or moved.
+    pub count: usize,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+    /// The error of each message not acted on, in the order given.
+    pub errors: Vec<ItemError>,
+}
+
+impl fmt::Display for CopyOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.count;
+        let verb = if self.moved { "moving" } else { "copying" };
+        let done = if self.moved { "moved" } else { "copied" };
+
+        if self.queued {
+            writeln!(f, "{count} message(s) queued for {verb}")?;
+        } else {
+            writeln!(f, "{count} message(s) successfully {done}")?;
+        }
+
+        write_item_errors(f, &self.errors)
+    }
+}
+
+/// The `message delete` output: what was done, and to how many messages.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteOutput {
+    /// What became of the messages.
+    pub action: DeleteAction,
+    /// How many messages were acted on.
+    pub count: usize,
+    /// The ids of the messages acted on, as given and in that order, those
+    /// of `errors` left out.
+    pub ids: Vec<String>,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+    /// The error of each message not acted on, in the order given.
+    pub errors: Vec<ItemError>,
+}
+
+impl fmt::Display for DeleteOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.count;
+        match (&self.action, self.queued) {
+            (DeleteAction::MovedToTrash, true) => {
+                writeln!(f, "Queued the move of {count} message(s) to the trash")
+            }
+            (DeleteAction::Deleted, true) => {
+                writeln!(
+                    f,
+                    "Queued the deletion of {count} message(s) from the trash"
+                )
+            }
+            (DeleteAction::MovedToTrash, false) => {
+                writeln!(f, "Successfully moved {count} message(s) to the trash")
+            }
+            (DeleteAction::Deleted, false) => {
+                writeln!(f, "Successfully deleted {count} message(s) from the trash")
+            }
+            (DeleteAction::Flagged, _) if count == 0 => {
+                writeln!(f, "Flagged no message as deleted")
+            }
+            (DeleteAction::Flagged, _) => writeln!(
+                f,
+                "Flagged {count} message(s) as deleted; run an expunge on the trash to remove them",
+            ),
+        }?;
+
+        write_item_errors(f, &self.errors)
+    }
+}
+
+/// What `message delete` did to the messages it was given.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeleteAction {
+    /// They were moved to the trash.
+    MovedToTrash,
+    /// They were in the trash and were removed for good.
+    Deleted,
+    /// They were in the trash and were flagged `\Deleted`, an expunge
+    /// still owing.
+    Flagged,
+}
+
 /// An account opened for a command: its merged settings, the storage
 /// resolved, the `smtp` block when it sends, and the App the command runs
 /// on, its read buffer bound.
@@ -878,8 +984,7 @@ pub fn flag_write(
     let (mailbox, ids) = (mailbox.resolve(account), ids.ids());
     let flags = Vec::from_iter(flags.inner.iter().map(PimFlag::from));
     let written = app.run(|io| storage.flag_write(io, &mailbox, &ids, &flags, op))?;
-    let errors = item_errors(written.errors);
-    let errors = Outcome { value: (), errors }.sorted_by(&ids).errors;
+    let errors = sorted_errors(written.errors, &ids);
 
     let flags = flags.iter().map(|flag| {
         #[allow(unreachable_patterns)]
@@ -933,9 +1038,162 @@ pub fn message_send(
         opened.resolution.require(&[Capability::MessageAdd])?;
     }
 
-    let outbox = mailbox
-        .as_deref()
-        .or(account.mailbox_alias.get("sent").map(String::as_str));
+    let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
+    let mailbox = mailbox.as_deref();
+    let (filed, queued) = deliver(&mut opened, mailbox, &message, &flags)?;
+    let output = SendOutput::new(filed, mailbox, queued);
+    printer.out(&output)?;
+    partial_when(&output.errors)
+}
+
+/// Adds a raw message to a mailbox, its alias resolved, with the flags
+/// asked; with `--send`, sends it first and files it there as `message
+/// send --save` does, a backend filing its sent messages itself (Graph)
+/// keeping its own copy.
+pub fn message_add(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MessageAddCommand,
+) -> Result<()> {
+    let mut opened = open(session, &cmd.capabilities(), false)?;
+
+    if let Some(storage) = &mut opened.storage {
+        opened.app.run(|io| storage.open(io)).map_err(report)?;
+    }
+
+    let message = cmd.message.parse()?;
+    let mailbox = opened.account.resolve_mailbox(&cmd.mailbox).to_string();
+    let flags = Vec::from_iter(cmd.flag.iter().map(PimFlag::from));
+    let queued = opened.storage.as_ref().is_some_and(Storage::queues);
+
+    let outcome = if !cmd.send {
+        let storage = stored(&mut opened.storage)?;
+        let added = opened
+            .app
+            .run(|io| storage.message_add(io, &mailbox, &message, &flags));
+        MessageOutcome::Saved {
+            id: added?,
+            sent: false,
+        }
+    } else {
+        if opened.resolution.sender != Some(Backend::Msgraph) {
+            opened.resolution.require(&[Capability::MessageAdd])?;
+        }
+        match deliver(&mut opened, Some(&mailbox), &message, &flags)?.0 {
+            Some(Ok(id)) => MessageOutcome::Saved { id, sent: true },
+            Some(Err(err)) => {
+                let text = format!("Message sent, but saving a copy to {mailbox} failed");
+                MessageOutcome::Unsaved(err.context(text))
+            }
+            None => MessageOutcome::Sent,
+        }
+    };
+
+    match MessageRouteOutput::new(outcome, queued) {
+        Some(output) => output.print(printer),
+        None => Ok(()),
+    }
+}
+
+/// Copies, or moves when `moved`, the messages of `ids` from the mailbox
+/// `from`, the inbox when omitted, to `to`, both aliases resolved; an id
+/// the mailbox does not hold is an item error, in the order of the ids.
+pub fn message_copy(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    (ids, from, to): (MessageIdsArg, Option<String>, String),
+    moved: bool,
+) -> Result<()> {
+    let capability = match moved {
+        true => Capability::MessageMove,
+        false => Capability::MessageCopy,
+    };
+    let mut opened = open(session, &[capability], false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let from = resolve_mailbox_or_default(account, from.as_deref());
+    let to = account.resolve_mailbox(&to).to_string();
+    let ids = ids.ids();
+    let done = match moved {
+        true => app.run(|io| storage.message_move(io, &from, &to, &ids))?,
+        false => app.run(|io| storage.message_copy(io, &from, &to, &ids))?,
+    };
+
+    let output = CopyOutput {
+        moved,
+        count: done.count,
+        queued: storage.queues(),
+        errors: sorted_errors(done.errors, &ids),
+    };
+    printer.out(&output)?;
+    partial_when(&output.errors)
+}
+
+/// Moves the messages of `ids` of a mailbox, its alias resolved, to the
+/// trash, `mailbox.alias.trash` else the one the backend marks, or
+/// removes them when already there.
+pub fn message_delete(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MessageDeleteCommand,
+) -> Result<()> {
+    let mut opened = open(session, &[Capability::MessageTrash], false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let mailbox = cmd.mailbox.resolve(account);
+    let ids = cmd.message_ids.ids();
+    let trash = account.mailbox_alias.get("trash").map(String::as_str);
+    let deleted = app.run(|io| storage.message_delete(io, &mailbox, &ids, trash))?;
+    let Some(deleted) = deleted else {
+        let resolution = &opened.resolution;
+        let backend = match resolution.transport(Capability::MessageTrash) {
+            Some(backend) => format!(" over {backend}"),
+            None => String::new(),
+        };
+        return Err(capability::missing(format!(
+            "Account `{}` cannot `{}`{backend}: no mailbox is marked as the trash; set \
+            `mailbox.alias.trash`",
+            resolution.account,
+            Capability::MessageTrash,
+        )));
+    };
+
+    let action = match deleted.deletion {
+        PimDeletion::Trashed => DeleteAction::MovedToTrash,
+        PimDeletion::Removed => DeleteAction::Deleted,
+        PimDeletion::Flagged => DeleteAction::Flagged,
+    };
+    let errors = sorted_errors(deleted.errors, &ids);
+    let failed = |id: &&&str| errors.iter().any(|err| err.id.as_deref() == Some(**id));
+    let done = ids.iter().filter(|id| !failed(id)).map(ToString::to_string);
+
+    let output = DeleteOutput {
+        action,
+        count: deleted.count,
+        ids: done.collect(),
+        queued: storage.queues(),
+        errors,
+    };
+    printer.out(&output)?;
+    partial_when(&output.errors)
+}
+
+/// Sends `message` through the sender, then files its copy in `mailbox`
+/// with `flags` when given, a storage queuing its sends (pimdir) told the
+/// mailbox first: the filing, `None` when no copy is asked, and whether
+/// the storage queues.
+fn deliver(
+    opened: &mut Opened,
+    mailbox: Option<&str>,
+    message: &[u8],
+    flags: &[PimFlag],
+) -> Result<(Option<Result<Option<String>>>, bool)> {
+    let sent = opened.account.mailbox_alias.get("sent");
+    let outbox = mailbox.or(sent.map(String::as_str));
     let copy = mailbox.is_some();
     let queued = opened
         .storage
@@ -943,7 +1201,9 @@ pub fn message_send(
         .is_some_and(|s| s.queue(outbox, copy));
 
     #[cfg(feature = "smtp")]
-    let smtp = opened.smtp.take().filter(|_| sender == Some(Backend::Smtp));
+    let smtp = opened.smtp.take();
+    #[cfg(feature = "smtp")]
+    let smtp = smtp.filter(|_| opened.resolution.sender == Some(Backend::Smtp));
     #[cfg(feature = "smtp")]
     let mut smtp = match smtp {
         Some(config) => {
@@ -956,9 +1216,7 @@ pub fn message_send(
         None => None,
     };
 
-    let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
     let storage = opened.storage.as_mut();
-    let mailbox = mailbox.as_deref();
     let sent = opened.app.run(|io| {
         send(
             io,
@@ -966,14 +1224,11 @@ pub fn message_send(
             smtp.as_mut(),
             storage,
             mailbox,
-            &message,
-            &flags,
+            message,
+            flags,
         )
     });
-
-    let output = SendOutput::new(sent?, mailbox, queued);
-    printer.out(&output)?;
-    partial_when(&output.errors)
+    Ok((sent?, queued))
 }
 
 /// Submits `message` through `smtp` when given, else through the storage
@@ -1419,6 +1674,13 @@ fn item_errors(errors: Vec<(Option<String>, PimError)>) -> Vec<ItemError> {
         sources: err.sources,
     });
     errors.collect()
+}
+
+/// Himalaya's item errors of the contract's, in the order of `ids`, an
+/// error naming none of them last.
+fn sorted_errors(errors: Vec<(Option<String>, PimError)>, ids: &[&str]) -> Vec<ItemError> {
+    let errors = item_errors(errors);
+    Outcome { value: (), errors }.sorted_by(ids).errors
 }
 
 /// Himalaya's code of a contract code, `None` for those it prints as

@@ -174,3 +174,13 @@ The raw mbox and maildir commands now create and rename through io-mbox and io-m
 ## 2026-12-16, the error-code ruling applied
 
 `Busy` = 16 entered io-pim; io-mbox codes a held lock and io-imap an `INUSE` refusal with it, and Himalaya prints it `store-busy`. The raw `mbox delete` now goes through io-mbox like create and rename, and Himalaya's old mbox delete went with its tests. pimdir left the contract's traits: its backend keeps inherent methods of the same names returning Himalaya's errors, and `dispatch!` reports the other arms' `PimError` while passing pimdir's through, so its v3 codes print again on every migrated command. `Storage` no longer implements the traits, so `send` files the copy itself instead of `pim_file`. Himalaya -108 production lines, libraries +7.
+
+## 2026-12-16, owner ruling: strict to v3
+
+The bindings stay strictly faithful to v3's behaviour; no v3 behaviour is traded for lines. The per-slice budget becomes a measure reported, not an acceptance rule. Slice 3 splits in two: 3a message add, copy, move and delete; 3b message read with attachment list and download.
+
+## 2026-12-16, slice 3a
+
+message add, copy, move and delete run on the contract over the seven backends (io-pim: PimMessageCopy, PimMessageMove, PimMessageDelete served by PimMessageTrash with v3's trash flow, PimMessagesDone, PimMessagesDeleted; PimMessageAdd reused). Libraries +853, Himalaya -428 production lines. Old code kept for compose, reply, forward, read, search and the raw commands: add_message per backend, resolve_mailbox_id, the store_flags helpers.
+
+Divergences from v3 to settle in the parity phase (strict ruling): Maildir failure texts now come from io-maildir's errors (slice 3a) and Maildir write failures print `null` (slice 2); IMAP and Maildir mailbox resolution texts come from the bindings (slice 2); the JSON schema titles of flag, copy and delete outputs. Request counts only, same output: JMAP, Gmail and Graph keep no mailbox cache (a JMAP delete may send five Mailbox/get where v3 sent one), the mbox binding keeps no envelope cache. For the owner, v3 behaviours the IMAP binding does not reproduce since slice 0: v3 trusted `APPENDUID 0` (printing "Message 0 successfully saved"), and v3 failed an add whose id lookup failed after a successful APPEND, so a retry stored a duplicate; the binding falls back to a search, then answers success with no id.

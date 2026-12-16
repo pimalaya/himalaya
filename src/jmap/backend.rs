@@ -381,71 +381,6 @@ impl JmapClient {
         Ok(Some(existing_id))
     }
 
-    /// Copies the ids `from` holds into `to` by adding it to their
-    /// mailboxes, returning how many beside each other id's error.
-    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let Outcome {
-            value: found,
-            errors,
-        } = self.emails_in(from, ids)?;
-        if found.is_empty() {
-            return Ok(Outcome { value: 0, errors });
-        }
-
-        let mut args = JmapEmailSetArgs::default();
-        for id in found.keys() {
-            args.add_to_mailbox(id.clone(), to.to_string());
-        }
-
-        Ok(written(self.app.jmap_email_set(&mut self.state, args)?).after(errors))
-    }
-
-    /// Moves the ids `from` holds to `to` in one `Email/set`, returning how
-    /// many beside each other id's error.
-    ///
-    /// A move onto `from` itself sends nothing: the patch removing `from`
-    /// would win over the one adding it, taking the emails out of it.
-    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let Outcome {
-            value: found,
-            errors,
-        } = self.emails_in(from, ids)?;
-
-        if found.is_empty() || from == to {
-            let value = found.len();
-            return Ok(Outcome { value, errors });
-        }
-
-        let mut args = JmapEmailSetArgs::default();
-        for id in found.keys() {
-            args.add_to_mailbox(id.clone(), to.to_string());
-            args.remove_from_mailbox(id.clone(), from.to_string());
-        }
-
-        Ok(written(self.app.jmap_email_set(&mut self.state, args)?).after(errors))
-    }
-
-    /// Removes the ids `mailbox` holds from it, returning how many beside
-    /// each other id's error.
-    ///
-    /// An email held there alone is destroyed, one held elsewhere too only
-    /// leaves `mailbox`.
-    pub fn delete_messages(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let Outcome {
-            value: found,
-            errors,
-        } = self.emails_in(mailbox, ids)?;
-        if found.is_empty() {
-            return Ok(Outcome { value: 0, errors });
-        }
-
-        Ok(written(
-            self.app
-                .jmap_email_set(&mut self.state, removal(mailbox, found))?,
-        )
-        .after(errors))
-    }
-
     /// Reads the auto-reply (`VacationResponse/get`), the default one
     /// when the server holds none.
     ///
@@ -741,26 +676,6 @@ fn held_by(emails: Vec<JmapEmail>, mailbox: &str) -> EmailMailboxes {
             Some((email.id?, mailboxes))
         })
         .collect()
-}
-
-/// The `Email/set` taking `found` out of `mailbox`: an email no other
-/// mailbox holds is destroyed, the others only lose `mailbox`.
-fn removal(mailbox: &str, found: EmailMailboxes) -> JmapEmailSetArgs {
-    let mut args = JmapEmailSetArgs::default();
-
-    for (id, mailboxes) in found {
-        let elsewhere = mailboxes
-            .iter()
-            .any(|(other, held)| *held && other != mailbox);
-
-        if elsewhere {
-            args.remove_from_mailbox(id, mailbox.to_string());
-        } else {
-            args.destroy(id);
-        }
-    }
-
-    args
 }
 
 /// Counts the emails an `Email/set` updated or destroyed, beside the item
@@ -1498,16 +1413,6 @@ mod tests {
         let found = held_by(emails, "A");
 
         assert_eq!(found.keys().collect::<Vec<_>>(), ["E1", "E3"]);
-    }
-
-    #[test]
-    fn a_trash_removal_destroys_only_what_the_trash_alone_holds() {
-        let found = held_by(vec![email("E1", &["T"]), email("E2", &["T", "B"])], "T");
-
-        let args = serde_json::to_value(removal("T", found)).unwrap();
-
-        assert_eq!(args["destroy"], json!(["E1"]));
-        assert_eq!(args["update"], json!({ "E2": { "mailboxIds/T": null } }));
     }
 
     /// Each id a set refused is an item error coded by its type, read by

@@ -121,20 +121,6 @@ impl ImapClient {
             .unwrap_or_else(|| default_sort_fallback(&self.capabilities))
     }
 
-    /// Whether the server advertised RFC 4315 UIDPLUS.
-    ///
-    /// With it, `UID EXPUNGE` removes only the given messages. Its
-    /// `COPYUID` is not relied on alone: a server sends none when nothing
-    /// matched, and some send one that cannot be read.
-    pub fn supports_uidplus(&self) -> bool {
-        has_imap_capability!(self.capabilities, UidPlus)
-    }
-
-    /// Whether the server advertised RFC 6851 MOVE.
-    pub fn supports_move(&self) -> bool {
-        has_imap_capability!(self.capabilities, Move)
-    }
-
     /// Whether the server advertised RFC 5256 THREAD with `algorithm`.
     pub fn supports_thread(&self, algorithm: &ThreadingAlgorithm<'_>) -> bool {
         advertises_thread(&self.capabilities, algorithm)

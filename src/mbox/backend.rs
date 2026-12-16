@@ -27,7 +27,6 @@ use io_mbox::{
     flag::{MboxFlag, MboxFlags, MboxKeyword},
     index::MboxIndex,
     path::MboxFsPath,
-    store::INBOX,
 };
 
 use crate::{
@@ -39,7 +38,6 @@ use crate::{
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
         flag::{Flag, FlagOp, IanaFlag},
-        mailbox::MailboxRole,
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
@@ -252,14 +250,9 @@ impl MboxClient {
             .collect()
     }
 
-    /// Appends `ids` of `from` to `to`, returning how many it found beside
-    /// each unknown id's error; none found writes nothing.
-    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        Ok(self.copy_message_ids(from, to, ids)?.map(|ids| ids.len()))
-    }
-
-    /// Copies like [`Self::copy_messages`], returning the ids of the
-    /// copies in `to`, each message found once.
+    /// Appends `ids` of `from` to `to`, returning the ids of the copies in
+    /// `to`, each message found once, beside each unknown id's error; none
+    /// found writes nothing.
     pub fn copy_message_ids(
         &mut self,
         from: &str,
@@ -294,14 +287,9 @@ impl MboxClient {
         })
     }
 
-    /// Copies then removes `ids` of `from` into `to`, returning how many it
-    /// found beside each unknown id's error; none found writes nothing.
-    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        Ok(self.move_message_ids(from, to, ids)?.map(|ids| ids.len()))
-    }
-
-    /// Moves like [`Self::move_messages`], returning the ids of the
-    /// messages in `to`, each message found once.
+    /// Copies then removes `ids` of `from` into `to`, returning the ids of
+    /// the messages in `to`, each message found once, beside each unknown
+    /// id's error; none found writes nothing.
     ///
     /// A move onto `from` itself changes nothing, where io-mbox would
     /// append the copy then drop the original, moving it to the file's end.
@@ -357,28 +345,6 @@ impl MboxClient {
     pub fn require_ids(&mut self, path: &MboxFsPath, ids: &[&str]) -> Result<()> {
         let (index, _) = self.index(path, false)?;
         require_all(&index, ids, path)
-    }
-
-    /// Permanently removes `ids` of `mailbox`, returning how many it found
-    /// beside each unknown id's error; none found writes nothing.
-    pub fn delete_messages(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let path = self.open_mbox(mailbox)?;
-
-        self.update(&path, |index| {
-            let (entries, errors) = found(index, ids);
-            let edits = entries
-                .into_iter()
-                .map(|entry| (entry.id.clone(), MboxEntryUpdateEdit::Remove))
-                .collect();
-            Ok((edits, errors))
-        })
-    }
-
-    /// The mailbox marked with `role`: the spool is the inbox, when one is
-    /// configured.
-    pub fn role_mailbox_id(&self, role: &MailboxRole) -> Option<String> {
-        (*role == MailboxRole::Inbox && self.session.store.inbox.is_some())
-            .then(|| INBOX.to_string())
     }
 
     /// Syncs the index of `path`, returning it beside the rest of the
@@ -786,26 +752,6 @@ mod tests {
         assert_eq!(count.unwrap().value, 0);
         let count = client.store_flags("A", &[&id, "nope", &id], &flagged, FlagOp::Add);
         assert_eq!(count.unwrap().value, 1);
-
-        assert_eq!(client.copy_messages("A", "B", &["nope"]).unwrap().value, 0);
-        assert_eq!(
-            client.copy_messages("A", "B", &[&id, &id]).unwrap().value,
-            1
-        );
-        assert_eq!(listed(&mut client, "B").len(), 1);
-
-        assert_eq!(client.move_messages("A", "B", &["nope"]).unwrap().value, 0);
-        assert_eq!(client.delete_messages("A", &["nope"]).unwrap().value, 0);
-        assert_eq!(listed(&mut client, "A").len(), 1);
-
-        assert_eq!(
-            client
-                .delete_messages("B", &[&id, "nope", &id])
-                .unwrap()
-                .value,
-            1
-        );
-        assert!(listed(&mut client, "B").is_empty());
     }
 
     #[test]
@@ -952,13 +898,6 @@ mod tests {
 
         let envelopes = listed(&mut client, "A");
         assert!(envelopes.iter().all(|envelope| envelope.flags.len() == 1));
-
-        move_an_entry();
-        assert_eq!(client.delete_messages("A", &[&second]).unwrap().value, 1);
-
-        let envelopes = listed(&mut client, "A");
-        assert_eq!(envelopes.len(), 1);
-        assert_eq!(envelopes[0].id, first);
     }
 
     #[test]

@@ -3,8 +3,9 @@
 //! pimdir beside io-pim's contract: [`PimdirPimBackend`] lists the mail
 //! collections and the envelopes of one, queues the creation, renaming and
 //! deletion of a collection and a message to send for the store's owner,
-//! and stages a message to add and the flags of messages, through the
-//! client. Its methods mirror the contract's and keep Himalaya's errors.
+//! and stages a message to add, the flags of messages and their copy, move
+//! and deletion, through the client. Its methods mirror the contract's and
+//! keep Himalaya's errors.
 
 use std::mem;
 
@@ -16,15 +17,17 @@ use io_pim::{
         envelope::{PimAddress, PimEnvelope, PimEnvelopes},
         flag::{PimFlag, PimFlagOp, PimFlagged, pim_flags},
         mailbox::{PimMailbox, PimMailboxRole, PimMailboxes},
+        message::{PimDeletion, PimMessagesDeleted, PimMessagesDone},
     },
 };
 
 use crate::{
-    error::ErrorCode,
+    error::{ErrorCode, ItemError},
     pimdir::client::PimdirClient,
     unified::email::{
         address::Address,
         flag::{Flag, FlagOp},
+        mailbox::MailboxRole,
     },
 };
 
@@ -189,24 +192,100 @@ impl PimdirPimBackend {
             PimFlagOp::Set => FlagOp::Set,
         };
         let staged = self.client.store_flags(&mailbox, ids, &flags, op)?;
-        let errors = staged.errors.into_iter().map(|err| {
-            let code = match err.code {
-                Some(ErrorCode::MessageNotFound) => PimErrorCode::MessageNotFound,
-                _ => PimErrorCode::Backend,
-            };
-            let (text, sources) = (err.error, err.sources);
-            (
-                err.id,
-                PimError {
-                    code,
-                    text,
-                    sources,
-                },
-            )
-        });
-
-        let count = staged.value;
-        let errors = errors.collect();
+        let (count, errors) = (staged.value, pim_errors(staged.errors));
         Ok(PimFlagged { count, errors })
     }
+
+    /// Stages the copy of the messages of `ids` between the collections
+    /// the mailboxes name, for the owner to apply.
+    pub async fn message_copy<V>(
+        &mut self,
+        _io: Io<V>,
+        from: &str,
+        to: &str,
+        ids: &[&str],
+    ) -> Result<PimMessagesDone> {
+        let from = self.client.resolve_mailbox_id(from)?;
+        let to = self.client.resolve_mailbox_id(to)?;
+        let staged = self.client.copy_messages(&from, &to, ids)?;
+        let (count, errors) = (staged.value, pim_errors(staged.errors));
+        Ok(PimMessagesDone { count, errors })
+    }
+
+    /// Stages the move of the messages of `ids` between the collections
+    /// the mailboxes name, for the owner to apply.
+    pub async fn message_move<V>(
+        &mut self,
+        _io: Io<V>,
+        from: &str,
+        to: &str,
+        ids: &[&str],
+    ) -> Result<PimMessagesDone> {
+        let from = self.client.resolve_mailbox_id(from)?;
+        let to = self.client.resolve_mailbox_id(to)?;
+        let staged = self.client.move_messages(&from, &to, ids)?;
+        let (count, errors) = (staged.value, pim_errors(staged.errors));
+        Ok(PimMessagesDone { count, errors })
+    }
+
+    /// Stages the move of the messages of `ids` to `trash`, else to the
+    /// collection the store records the trash role on, or their removal
+    /// when already there; `None` without a trash.
+    pub async fn message_delete<V>(
+        &mut self,
+        io: Io<V>,
+        mailbox: &str,
+        ids: &[&str],
+        trash: Option<&str>,
+    ) -> Result<Option<PimMessagesDeleted>> {
+        let trash = match trash {
+            Some(trash) => trash.to_string(),
+            None => match self.client.role_mailbox_id(&MailboxRole::Trash)? {
+                Some(trash) => trash,
+                None => return Ok(None),
+            },
+        };
+
+        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
+        let trash = self.client.resolve_mailbox_id(&trash)?;
+        let (deletion, done) = match mailbox == trash {
+            true => {
+                let staged = self.client.delete_messages(&mailbox, ids)?;
+                let (count, errors) = (staged.value, pim_errors(staged.errors));
+                (PimDeletion::Removed, PimMessagesDone { count, errors })
+            }
+            false => {
+                let moved = self.message_move(io, &mailbox, &trash, ids).await?;
+                (PimDeletion::Trashed, moved)
+            }
+        };
+
+        Ok(Some(PimMessagesDeleted {
+            deletion,
+            count: done.count,
+            errors: done.errors,
+        }))
+    }
+}
+
+/// The contract's item errors of the client's, `message-not-found` kept,
+/// any other code read as `backend`.
+fn pim_errors(errors: Vec<ItemError>) -> Vec<(Option<String>, PimError)> {
+    let errors = errors.into_iter().map(|err| {
+        let code = match err.code {
+            Some(ErrorCode::MessageNotFound) => PimErrorCode::MessageNotFound,
+            _ => PimErrorCode::Backend,
+        };
+        let text = err.error;
+        let sources = err.sources;
+        (
+            err.id,
+            PimError {
+                code,
+                text,
+                sources,
+            },
+        )
+    });
+    errors.collect()
 }

@@ -271,53 +271,6 @@ impl MaildirClient {
         Ok(stored.id)
     }
 
-    /// Copies the messages of `ids` `from` holds to `to`, returning how
-    /// many it found beside the unknown ids.
-    pub fn copy_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let source = self.resolve_maildir(Path::new(from))?;
-        let target = self.resolve_maildir(Path::new(to))?;
-        let (found, errors) = self.found(&source, ids)?;
-
-        for id in &found {
-            let (session, unique) = (&self.session, MaildirUnique::draw());
-            let copy = self
-                .app
-                .maildir_entry_copy(session, id, &source, &target, None, unique);
-            copy?;
-        }
-
-        Ok(Outcome {
-            value: found.len(),
-            errors,
-        })
-    }
-
-    /// Moves the messages of `ids` `from` holds to `to`, returning how
-    /// many it found beside the unknown ids.
-    ///
-    /// A move within one Maildir changes nothing, the ids kept, rather
-    /// than re-delivering each message under a new id.
-    pub fn move_messages(&mut self, from: &str, to: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let source = self.resolve_maildir(Path::new(from))?;
-        let target = self.resolve_maildir(Path::new(to))?;
-        let (found, errors) = self.found(&source, ids)?;
-
-        if source.path() != target.path() {
-            for id in &found {
-                let (session, unique) = (&self.session, MaildirUnique::draw());
-                let moved = self
-                    .app
-                    .maildir_entry_move(session, id, &source, &target, None, unique);
-                moved?;
-            }
-        }
-
-        Ok(Outcome {
-            value: found.len(),
-            errors,
-        })
-    }
-
     /// The path of `maildir` relative to the root, empty for the root,
     /// which io-maildir resolves names by.
     pub fn relative_name(&self, maildir: &Maildir) -> String {
@@ -326,22 +279,6 @@ impl MaildirClient {
             .relative(maildir.path())
             .map(|name| name.to_string())
             .unwrap_or_default()
-    }
-
-    /// Permanently unlinks the messages of `ids`, returning how many it
-    /// found beside the unknown ids.
-    pub fn delete_messages(&mut self, mailbox: &str, ids: &[&str]) -> Result<Outcome<usize>> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        let (found, errors) = self.found(&maildir, ids)?;
-
-        for id in &found {
-            self.app.maildir_entry_delete(&maildir, id)?;
-        }
-
-        Ok(Outcome {
-            value: found.len(),
-            errors,
-        })
     }
 
     /// The ids of `ids` `maildir` holds, each entry once, every id checked
@@ -550,25 +487,6 @@ mod tests {
         assert_eq!(stored.value, 1);
         assert_eq!(missing(&stored), [Some(String::from("nope"))]);
         assert_eq!(stored.errors[0].code, Some(ErrorCode::MessageNotFound));
-
-        let copied = client.copy_messages("A", "B", &["nope"]).unwrap();
-        assert_eq!(copied.value, 0);
-        assert_eq!(missing(&copied), [Some(String::from("nope"))]);
-        assert!(
-            client
-                .list_envelopes("B", None, None, false)
-                .unwrap()
-                .value
-                .is_empty()
-        );
-
-        let copied = client.copy_messages("A", "B", &[&id, "nope"]).unwrap();
-        assert_eq!(copied.value, 1);
-        assert_eq!(missing(&copied), [Some(String::from("nope"))]);
-
-        let deleted = client.delete_messages("B", &["nope"]).unwrap();
-        assert_eq!(deleted.value, 0);
-        assert_eq!(missing(&deleted), [Some(String::from("nope"))]);
     }
 
     #[test]
@@ -616,25 +534,6 @@ mod tests {
 
         assert_eq!(page.value.envelopes.len(), 1);
         assert!(!page.value.more);
-    }
-
-    #[test]
-    fn a_move_within_one_maildir_keeps_the_id() {
-        let (dir, mut client, id) = fixture();
-        let path = dir.path().join("A").to_string_lossy().into_owned();
-
-        assert_eq!(client.move_messages("A", &path, &[&id]).unwrap().value, 1);
-        assert_eq!(
-            client
-                .move_messages("A/", "A", &[&id, "nope"])
-                .unwrap()
-                .value,
-            1
-        );
-
-        let envelopes = client.list_envelopes("A", None, None, false).unwrap().value;
-        assert_eq!(envelopes.len(), 1);
-        assert_eq!(envelopes[0].id, id);
     }
 
     #[test]

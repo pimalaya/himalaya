@@ -1,23 +1,12 @@
 //! # Message add
 //!
 //! The `message add` command, appending a raw RFC 5322 message to a
-//! mailbox.
+//! mailbox; it runs over the PIM contract ([`crate::pim::message_add`]).
 
-use anyhow::Result;
 use clap::Parser;
-use pimalaya_cli::printer::Printer;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        client::EmailClient,
-        email::flag::Flag,
-        flag::arg::FlagArg,
-        message::{
-            arg::MessageArg,
-            handler::{self, MessageRouteOutput},
-        },
-    },
+use crate::unified::{
+    capability::Capability, email::flag::Flag, flag::arg::FlagArg, message::arg::MessageArg,
 };
 
 /// Add a raw RFC 5322 message to a mailbox as it is.
@@ -44,50 +33,15 @@ pub struct MessageAddCommand {
 }
 
 impl MessageAddCommand {
-    /// Appends the message, sends it when asked, and reports its new id.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let raw = self.message.parse()?;
-        let flags: Vec<Flag> = self.flag.iter().map(Into::into).collect();
-        let queued = client.queues_writes();
-        let outcome = handler::apply(account, client, raw, &flags, Some(&self.mailbox), self.send)?;
-
-        let Some(output) = MessageRouteOutput::new(outcome, queued) else {
-            unreachable!("--mailbox is mandatory: handler::apply saves, or sends and fails")
+    /// The capabilities the command reaches: the addition, or the send
+    /// and its copy with `--send`, then the flags it sets.
+    pub fn capabilities(&self) -> Vec<Capability> {
+        let mut capabilities = match self.send {
+            true => vec![Capability::SubmitCopy, Capability::Submit],
+            false => vec![Capability::MessageAdd],
         };
-
-        output.print(printer)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::unified::message::handler::{MessageRouteOutput, Outcome};
-
-    /// A queued add carries the receipt keys of every send and save, its
-    /// send not done yet.
-    #[test]
-    fn a_queued_add_says_it_is_queued() {
-        let output = |queued| {
-            let id = Some("d1@x.org".into());
-            MessageRouteOutput::new(Outcome::Saved { id, sent: true }, queued).unwrap()
-        };
-
-        assert_eq!(
-            output(true).to_string(),
-            "Message queued for saving and sending\n"
-        );
-        assert_eq!(
-            output(false).to_string(),
-            "Message d1@x.org successfully saved and sent\n"
-        );
-        assert_eq!(
-            serde_json::to_string(&output(true)).unwrap(),
-            r#"{"id":"d1@x.org","saved":true,"sent":false,"queued":true,"errors":[]}"#
-        );
+        let flags = self.flag.iter().map(Flag::from);
+        capabilities.extend(flags.filter_map(|flag| flag.capability()));
+        capabilities
     }
 }

@@ -33,7 +33,7 @@ use crate::{
     net::{self, NetBackend},
     secret,
     server::parse_server,
-    unified::email::mailbox::{MailboxIndex, MailboxRole},
+    unified::email::mailbox::MailboxIndex,
 };
 
 /// The size the read buffers start at, in octets.
@@ -101,11 +101,6 @@ impl JmapClient {
     /// here, the server only answering `invalidArguments` for it.
     pub fn resolve_mailbox_id(&mut self, mailbox: &str) -> Result<String> {
         resolve_listed(self.mailbox_index()?, mailbox)
-    }
-
-    /// The id of the mailbox carrying `role`, `None` when none does.
-    pub fn role_mailbox_id(&mut self, role: &MailboxRole) -> Result<Option<String>> {
-        self.mailbox_index()?.with_role(role)
     }
 
     /// Drops the cached mailboxes, so the next lookup sees a mailbox
