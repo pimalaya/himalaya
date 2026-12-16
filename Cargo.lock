@@ -968,7 +968,6 @@ name = "io-gmail"
 version = "0.10.0"
 dependencies = [
  "base64-codec",
- "chrono",
  "io-free",
  "io-http",
  "io-net",
