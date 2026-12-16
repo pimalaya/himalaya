@@ -45,7 +45,7 @@ impl EnvelopeCommand {
         client: &mut EmailClient,
     ) -> Result<()> {
         match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
+            Self::List(_) => unreachable!("envelope list runs over the PIM contract"),
             Self::Search(cmd) => cmd.execute(printer, account, client),
         }
     }

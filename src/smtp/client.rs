@@ -13,9 +13,7 @@ use std::{borrow::Cow, net::Ipv4Addr};
 
 use anyhow::{Result, anyhow};
 use io_free::buffer::ReadBuffers;
-#[cfg(feature = "imap")]
-use io_net_std::view::NetProfileView;
-use io_net_std::view::NetView;
+use io_net_std::view::{NetProfileView, NetView};
 use io_sasl::mechanism::Sasl;
 use io_smtp::{
     client::{SmtpRun, SmtpSession},
@@ -120,7 +118,6 @@ pub fn smtp_view(config: &SmtpConfig, secrets: &mut SecretResolver) -> Result<Ne
 
 /// The [`net::SMTP`] profile of [`smtp_view`], holding the view's deadlines
 /// it sets none of, for the App of another session to add at the send.
-#[cfg(feature = "imap")]
 pub fn smtp_profile(config: &SmtpConfig, secrets: &mut SecretResolver) -> Result<NetProfileView> {
     let mut view = smtp_view(config, secrets)?;
     let mut profile = view

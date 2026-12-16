@@ -1,345 +1,1008 @@
-//! # PIM send
+//! # PIM
 //!
-//! `message send` over SMTP through io-pim: the backends this build
-//! compiles in, the conversion of the `smtp` block into io-smtp's, and the
-//! send run on an [`App`].
+//! `mailbox list`, `envelope list` and `message send` over io-pim's
+//! contract: the account's storage opened as one of the backends the
+//! libraries bind (IMAP, JMAP, Maildir) before the command, its secrets
+//! resolved ahead, the configuration converted by hand, and the contract's
+//! answers converted into Himalaya's output.
 //!
-//! With an IMAP store, the send runs on the App of the storage's session
-//! and files its copy there through `mail.message.add`, SMTP connecting
-//! with its own profile. The other stores keep their own path.
-//!
-//! The credentials are resolved before the send, so each reaches io-pim as
-//! a raw value.
+//! The storage a command reaches is the one [`Resolution`] picks, so
+//! `--backend` and the refusals stay the unified commands'. A storage not
+//! on the contract yet (mbox, pimdir, Gmail, Graph) is refused.
 
-use std::{error::Error, fmt, net::Ipv4Addr};
+use std::{collections::HashMap, fmt, iter};
+#[cfg(network)]
+use std::{net::Ipv4Addr, sync::Arc};
 
 use anyhow::{Result, anyhow};
-use io_free::run::Run;
+use chrono::{DateTime, FixedOffset, Local};
+use io_free::{buffer::ReadBuffers, io::Io, run::Run};
+#[cfg(feature = "jmap")]
+use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 #[cfg(feature = "imap")]
 use io_imap::{
-    client::{ImapSession, error::ImapClientError},
     pim::{ImapPimBackend, ImapPimConfig},
-    send::ImapCommandError,
+    send::IMAP_MAX_MESSAGE_LEN,
     session::{ImapSessionOpenOptions, ImapSessionTransport},
 };
-use io_pim::{
-    error::{PimError, PimSource},
-    mail::send::{PimMailSendCopy, PimMailSendOutput, PimMailSendParams, pim_mail_send},
-    pim::Pim,
-    pim_backend,
-    secret::raw::PimSecretRaw,
+#[cfg(feature = "jmap")]
+use io_jmap::pim::{JmapPimAuth, JmapPimBackend, JmapPimConfig};
+#[cfg(feature = "maildir")]
+use io_maildir::{
+    maildir::resolve::maildir_resolve, options::MaildirOptions, pim::MaildirPimBackend,
+    store::MaildirStore,
 };
+#[cfg(network)]
+use io_net::connect::NetProfile;
+use io_pim::{
+    error::{self as pim, PimError, PimErrorCode},
+    mail::{
+        envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
+        flag::{PimFlag, PimFlagIana},
+        mailbox::{PimMailbox, PimMailboxList, PimMailboxRole, PimMailboxes},
+        message::{PimMessageAdd, PimSent, PimSubmit, pim_file},
+    },
+};
+#[cfg(network)]
+use io_pim::{
+    sasl::{PimSasl, PimSaslUser},
+    secret::{PimSecret, PimSecretMemo},
+};
+#[cfg(feature = "smtp")]
 use io_smtp::{
-    message::SmtpMessageSendError,
-    pim::{SmtpPimBackend, SmtpPimConfig, sasl::SmtpPimSasl, submit::SmtpPimAddressError},
+    pim::SmtpPimBackend,
+    send::SMTP_MAX_REPLY_LEN,
     session::{SmtpSessionOpenOptions, transport::SmtpSessionTransport},
 };
+use pimalaya_cli::{
+    error::with_code,
+    listing::{Listing, ListingPage},
+    printer::Printer,
+    sanitize,
+};
+#[cfg(network)]
 use pimalaya_config::secret::{Secret, SecretResolver};
+use schemars::JsonSchema;
+use serde::Serialize;
 
+#[cfg(feature = "maildir")]
+use crate::config::maildir::MaildirLayoutConfig;
 use crate::{
+    account::context::Account,
     app::{App, AppVocab},
-    config::{sasl::SaslConfig, smtp::SmtpConfig},
-    net, secret,
-    smtp::{backend::recipient_refused, client::parse_smtp_server},
-    unified::email::submission::SubmissionEnvelope,
+    cli::resolve_account,
+    error::{ErrorCode, ItemError, page_token_invalid, partial_when, write_item_errors},
+    listing::counts,
+    session::SessionAccount,
+    unified::{
+        backend::Backend,
+        capability::{Capability, Resolution, missing},
+        envelope::list::EnvelopeListCommand,
+        mailbox::list::MailboxListCommand,
+        message::send::MessageSendCommand,
+    },
+};
+#[cfg(feature = "imap")]
+use crate::{
+    config::imap::ImapConfig, imap::client::parse_imap_server, imap::id::resolve_auto_id_params,
+};
+#[cfg(feature = "jmap")]
+use crate::{
+    config::jmap::{JmapAuthConfig, JmapConfig},
+    jmap::client::parse_server_url,
+};
+#[cfg(network)]
+use crate::{
+    config::sasl::SaslConfig,
+    net::{self, NetBackend},
+    secret,
+};
+#[cfg(feature = "smtp")]
+use crate::{
+    config::smtp::SmtpConfig,
+    smtp::client::{parse_smtp_server, smtp_profile},
 };
 
-pim_backend! {
-    /// The io-pim backends this build compiles in.
-    pub enum HimalayaBackend {
-        Smtp(SmtpPimBackend<PimSecretRaw, AppVocab>),
-        #[cfg(feature = "imap")]
-        Imap(ImapPimBackend<PimSecretRaw, AppVocab>),
-    }
-}
+/// The size each read buffer starts at, in octets.
+const BUFFER_SIZE: usize = 16 * 1024;
 
-/// A send through the `smtp` block of an account, on the App it is lent.
-pub struct PimSend<'r> {
-    app: &'r mut App<'static>,
-    smtp: SmtpConfig,
-    secrets: &'r SecretResolver,
-}
-
-impl<'r> PimSend<'r> {
-    /// A send on `app`, whose view holds the SMTP profile, its credentials
-    /// taken from `secrets`, which resolved them before.
-    ///
-    /// See [`smtp_view`](crate::smtp::client::smtp_view).
-    pub fn new(app: &'r mut App<'static>, smtp: SmtpConfig, secrets: &'r SecretResolver) -> Self {
-        Self { app, smtp, secrets }
-    }
-
-    /// Submits `raw` through the `smtp` block, then ends the session.
-    pub fn send_message(&mut self, raw: &[u8]) -> Result<()> {
-        let config = self.smtp_config()?;
-        let mut backends = [HimalayaBackend::Smtp(SmtpPimBackend::new(config))];
-        let params = submission(raw, None)?;
-
-        self.send(&mut backends, &params).map(drop)
-    }
-
-    /// Submits `raw` through the `smtp` block, then adds its copy to
-    /// `collection` with `flags` on the IMAP `session` of the App.
-    ///
-    /// Fails when the submission fails or the session was lost before: a
-    /// refused copy is [`PimMailSendOutput::Unfiled`], one losing the
-    /// connection marks the session lost through [`ImapSession::run`].
+/// The storage of the account, a backend of the contract.
+pub enum Storage {
+    /// An IMAP account.
     #[cfg(feature = "imap")]
-    pub fn send_and_file(
-        &mut self,
-        session: &mut ImapSession,
-        transport: &ImapSessionTransport,
-        raw: &[u8],
-        collection: String,
-        flags: Vec<String>,
-    ) -> Result<PimMailSendOutput> {
-        if session.is_lost() {
-            return Err(ImapClientError::ConnectionLost.into());
+    Imap(ImapPimBackend),
+    /// A JMAP account.
+    #[cfg(feature = "jmap")]
+    Jmap(Box<JmapPimBackend>),
+    /// A Maildir store.
+    #[cfg(feature = "maildir")]
+    Maildir(MaildirPimBackend),
+}
+
+impl Storage {
+    /// Opens the IMAP session or reads the JMAP one before the command: an
+    /// unreachable server fails it before anything else runs.
+    async fn open(&mut self, io: Io<AppVocab>) -> pim::Result<()> {
+        match *self {
+            #[cfg(feature = "imap")]
+            Self::Imap(ref mut imap) => drop(imap.session(io).await?),
+            #[cfg(feature = "jmap")]
+            Self::Jmap(ref mut jmap) => drop(jmap.session(io).await?),
+            #[cfg(feature = "maildir")]
+            Self::Maildir(_) => {}
+        }
+        Ok(())
+    }
+}
+
+/// The dispatch: each capability of the storage handed to its backend,
+/// named by its trait, its method, its arguments past `io` and its
+/// output.
+macro_rules! dispatch {
+    ($($trait:ident::$method:ident($($arg:ident: $ty:ty),*) -> $output:ty;)*) => {$(
+        impl $trait<AppVocab> for Storage {
+            async fn $method(&mut self, io: Io<AppVocab>, $($arg: $ty),*) -> pim::Result<$output> {
+                match *self {
+                    #[cfg(feature = "imap")]
+                    Self::Imap(ref mut imap) => imap.$method(io, $($arg),*).await,
+                    #[cfg(feature = "jmap")]
+                    Self::Jmap(ref mut jmap) => jmap.$method(io, $($arg),*).await,
+                    #[cfg(feature = "maildir")]
+                    Self::Maildir(ref mut maildir) => maildir.$method(io, $($arg),*).await,
+                }
+            }
+        }
+    )*};
+}
+
+dispatch! {
+    PimMailboxList::mailbox_list(counts: bool) -> PimMailboxes;
+    PimEnvelopeList::envelope_list(
+        mailbox: &str, page: u32, size: Option<u32>, attachment: bool
+    ) -> PimEnvelopes;
+    PimMessageAdd::message_add(mailbox: &str, message: &[u8], flags: &[PimFlag]) -> Option<String>;
+}
+
+/// The `mailbox list` output.
+#[derive(Serialize, JsonSchema)]
+pub struct MailboxListOutput {
+    /// The name of the account listed.
+    #[serde(skip)]
+    pub account: String,
+    /// The storage backend the account resolved to.
+    #[serde(skip)]
+    pub backend: Option<&'static str>,
+    /// Whether the counts are printed.
+    #[serde(skip)]
+    pub counts: bool,
+    /// The mailboxes, in the order the backend returned them.
+    pub mailboxes: Vec<Mailbox>,
+    /// The error of each mailbox the account could not read, in the
+    /// order met.
+    pub errors: Vec<ItemError>,
+}
+
+/// A mailbox.
+#[derive(Serialize, JsonSchema)]
+pub struct Mailbox {
+    /// The id commands take.
+    pub id: String,
+    /// The name shown.
+    pub name: String,
+    /// The role, `null` for none.
+    pub role: Option<&'static str>,
+    /// The number of messages, with `--counts`.
+    pub total: Option<u64>,
+    /// The number of unread messages, with `--counts`.
+    pub unread: Option<u64>,
+}
+
+impl MailboxListOutput {
+    /// The output of `listing`, each item error under Himalaya's code.
+    fn new(
+        account: String,
+        backend: Option<&'static str>,
+        counts: bool,
+        listing: PimMailboxes,
+    ) -> Self {
+        let mailboxes = listing.mailboxes.into_iter().map(|m| Mailbox {
+            id: m.id,
+            name: m.name,
+            role: m.role.map(PimMailboxRole::name),
+            total: m.total,
+            unread: m.unread,
+        });
+        Self {
+            account,
+            backend,
+            counts,
+            mailboxes: mailboxes.collect(),
+            errors: item_errors(listing.errors),
+        }
+    }
+}
+
+impl fmt::Display for MailboxListOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut listing = Listing::new(&self.account, self.backend);
+
+        for mailbox in &self.mailboxes {
+            let id = sanitize::text(&mailbox.id).into_owned();
+            let mut row = vec![id, mailbox.role.unwrap_or_default().to_string()];
+            if self.counts {
+                row.push(counts(mailbox.unread, mailbox.total));
+            }
+            row.push(sanitize::text(&mailbox.name).into_owned());
+            listing.items.push(row);
         }
 
-        let store = ImapPimConfig {
-            transport: transport.clone(),
-            session: ImapSessionOpenOptions::default(),
-            sasl: None,
-        };
-        let store = ImapPimBackend::with_session(store, session.handle);
-        let config = self.smtp_config()?;
+        for error in &self.errors {
+            listing.errors.push(error);
+        }
 
-        let mut backends = [
-            HimalayaBackend::Smtp(SmtpPimBackend::new(config)),
-            HimalayaBackend::Imap(store),
+        write!(f, "{listing}")
+    }
+}
+
+/// The `envelope list` output, the rows of the plain listing computed up
+/// front.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvelopeListOutput {
+    /// The name of the account listed.
+    #[serde(skip)]
+    pub account: String,
+    /// The storage backend the account resolved to.
+    #[serde(skip)]
+    pub backend: Option<&'static str>,
+    /// The mailbox listed, its alias resolved.
+    #[serde(skip)]
+    pub mailbox: String,
+    /// The page listed.
+    #[serde(skip)]
+    pub page: ListingPage,
+    /// The cells of the plain listing.
+    #[serde(skip)]
+    pub rows: Vec<[String; 5]>,
+    /// The envelopes of this page.
+    pub envelopes: Vec<Envelope>,
+    /// The cursor of the next page, `null` once the listing is complete,
+    /// given back through `--page-token`.
+    pub next_page: Option<String>,
+    /// How many messages the mailbox holds, `null` when the backend does
+    /// not answer it within the listing.
+    pub total: Option<u64>,
+    /// The error of each envelope the page could not list, in the order
+    /// met.
+    pub errors: Vec<ItemError>,
+}
+
+/// An envelope.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Envelope {
+    /// The id commands take.
+    pub id: String,
+    /// The bare `Message-ID`.
+    pub message_id: Option<String>,
+    /// The bare ids of `In-Reply-To`.
+    pub in_reply_to: Vec<String>,
+    /// The flags.
+    pub flags: Vec<Flag>,
+    /// The subject.
+    pub subject: Option<String>,
+    /// The senders.
+    pub from: Vec<Address>,
+    /// The recipients.
+    pub to: Vec<Address>,
+    /// The date.
+    pub date: Option<DateTime<FixedOffset>>,
+    /// The size, in octets.
+    pub size: Option<u64>,
+    /// Whether the message holds an attachment, `null` when not asked.
+    pub has_attachment: Option<bool>,
+}
+
+/// A flag.
+#[derive(Serialize, JsonSchema)]
+pub struct Flag {
+    /// The flag as the backend spells it.
+    pub raw: String,
+    /// The IANA keyword it stands for.
+    pub iana: Option<&'static str>,
+}
+
+/// An address.
+#[derive(Serialize, JsonSchema)]
+pub struct Address {
+    /// The display name.
+    pub name: Option<String>,
+    /// The address.
+    pub email: String,
+}
+
+/// How the plain listing prints an envelope: its date format, whether in
+/// the local zone, and whether the recipients stand for the senders.
+struct Rows<'a> {
+    datetime_fmt: &'a str,
+    local_tz: bool,
+    recipient: bool,
+}
+
+impl Rows<'_> {
+    /// The cells of an envelope, sanitized: its id, its flags (`*` unread,
+    /// `R` answered, `!` flagged, `@` attachment), its date, its senders
+    /// or `to` its recipients, its subject.
+    fn row(&self, envelope: &PimEnvelope) -> [String; 5] {
+        let has = |iana| envelope.flags.iter().any(|flag| flag.iana == Some(iana));
+        let marks = [
+            (!has(PimFlagIana::Seen), '*'),
+            (has(PimFlagIana::Answered), 'R'),
+            (has(PimFlagIana::Flagged), '!'),
+            (envelope.has_attachment == Some(true), '@'),
         ];
-        let copy = PimMailSendCopy { collection, flags };
-        let params = submission(raw, Some(copy))?;
-        let sent = self.send(&mut backends, &params)?;
+        let flags = marks.map(|(on, mark)| if on { mark } else { ' ' });
 
-        if let Some(err) = copy_lost_the_connection(&sent) {
-            let _ = self.app.run(|_| session.run(async { Err::<(), _>(err) }));
-        }
-
-        Ok(sent)
-    }
-
-    /// Sends `params` through `backends`, then closes them.
-    fn send(
-        &mut self,
-        backends: &mut [HimalayaBackend],
-        params: &PimMailSendParams<'_>,
-    ) -> Result<PimMailSendOutput> {
-        let sent = self.app.run(|_| pim_mail_send(backends, params));
-
-        for backend in backends.iter_mut() {
-            self.app.run(|_| backend.close());
-        }
-
-        sent.map_err(pim_error)
-    }
-
-    /// The SMTP backend's view of the `smtp` block.
-    fn smtp_config(&self) -> Result<SmtpPimConfig<PimSecretRaw>> {
-        let server = parse_smtp_server(&self.smtp.server)?;
-        let transport = SmtpSessionTransport::from_url(&server)?;
-
-        let sasl = match self.smtp.sasl.clone() {
-            Some(_) if matches!(transport, SmtpSessionTransport::Unix(_)) => None,
-            Some(sasl) => Some(self.smtp_sasl(sasl)?),
-            None => None,
+        let date = match envelope.date {
+            None => String::new(),
+            Some(date) if self.local_tz => {
+                let date = date.with_timezone(&Local);
+                date.format(self.datetime_fmt).to_string()
+            }
+            Some(date) => date.format(self.datetime_fmt).to_string(),
         };
 
-        Ok(SmtpPimConfig {
-            transport,
-            domain: Ipv4Addr::new(127, 0, 0, 1).into(),
-            session: SmtpSessionOpenOptions {
-                starttls: self.smtp.starttls,
-                alpn: self.smtp.alpn.clone(),
-                profile: net::SMTP,
-                ..Default::default()
-            },
-            sasl,
-        })
-    }
+        let names = |addresses: &[PimAddress]| {
+            let names = addresses.iter().map(|address| match &address.name {
+                Some(name) if !name.is_empty() => name.as_str(),
+                _ => address.email.as_str(),
+            });
+            names.collect::<Vec<_>>().join(", ")
+        };
+        let names = match (self.recipient, envelope.to.is_empty()) {
+            (false, _) => names(&envelope.from),
+            (true, true) => String::new(),
+            (true, false) => format!("to {}", names(&envelope.to)),
+        };
 
-    fn smtp_sasl(&self, config: SaslConfig) -> Result<SmtpPimSasl<PimSecretRaw>> {
-        Ok(match config {
-            SaslConfig::Anonymous(c) => SmtpPimSasl::Anonymous(c.message),
-            SaslConfig::Login(c) => SmtpPimSasl::Login {
-                username: c.username,
-                password: self.secret(&c.password)?,
-            },
-            SaslConfig::Plain(c) => SmtpPimSasl::Plain {
-                authzid: c.authzid,
-                authcid: c.authcid,
-                passwd: self.secret(&c.passwd)?,
-            },
-            SaslConfig::Oauthbearer(c) => SmtpPimSasl::Oauthbearer {
-                username: c.username,
-                token: self.secret(&c.token)?,
-            },
-            SaslConfig::Xoauth2(c) => SmtpPimSasl::Xoauth2 {
-                username: c.username,
-                token: self.secret(&c.token)?,
-            },
-            SaslConfig::ScramSha256(c) => SmtpPimSasl::ScramSha256 {
-                username: c.username,
-                password: self.secret(&c.password)?,
-            },
-        })
-    }
-
-    /// The resolved value of `secret`.
-    fn secret(&self, secret: &Secret) -> Result<PimSecretRaw> {
-        secret::get(self.secrets, secret).map(PimSecretRaw)
+        let subject = envelope.subject.as_deref().unwrap_or_default();
+        let cells = [&envelope.id, &names, subject].map(|text| sanitize::text(text).into_owned());
+        let [id, names, subject] = cells;
+        [id, String::from_iter(flags), date, names, subject]
     }
 }
 
-/// The IMAP error when the copy of `sent` lost the connection, the storage
-/// session then being rebuilt; `None` for any other outcome.
-#[cfg(feature = "imap")]
-fn copy_lost_the_connection(sent: &PimMailSendOutput) -> Option<ImapClientError> {
-    let PimMailSendOutput::Unfiled(err) = sent else {
-        return None;
-    };
-    let err = err.backend()?.downcast_ref::<ImapCommandError>()?;
-    let err = ImapClientError::from(err.clone());
-    err.is_connection_lost().then_some(err)
-}
+impl EnvelopeListOutput {
+    /// The output of `listing`, page `page` of `size` of `mailbox`, each
+    /// item error under Himalaya's code.
+    fn new(
+        account: String,
+        backend: Option<&'static str>,
+        mailbox: String,
+        (page, size): (u32, Option<u32>),
+        rows: Rows,
+        listing: PimEnvelopes,
+    ) -> Self {
+        let rows = Vec::from_iter(listing.envelopes.iter().map(|envelope| rows.row(envelope)));
+        let address = |a: PimAddress| Address {
+            name: a.name,
+            email: a.email,
+        };
+        let envelopes = listing.envelopes.into_iter().map(|e| Envelope {
+            id: e.id,
+            message_id: e.message_id,
+            in_reply_to: e.in_reply_to,
+            flags: Vec::from_iter(e.flags.into_iter().map(|flag| Flag {
+                raw: flag.raw,
+                iana: flag.iana.map(PimFlagIana::name),
+            })),
+            subject: e.subject,
+            from: e.from.into_iter().map(address).collect(),
+            to: e.to.into_iter().map(address).collect(),
+            date: e.date,
+            size: e.size,
+            has_attachment: e.has_attachment,
+        });
 
-/// The failure of a submission as Himalaya reports it.
-///
-/// A refused recipient is coded `recipient-refused`, a bad envelope
-/// address named, any other cause as the backend wrote it.
-fn pim_error(err: PimError) -> anyhow::Error {
-    let Some(source) = err.backend() else {
-        return err.into();
-    };
+        let next_page = listing.more.then(|| (page + 1).to_string());
+        let page = match size {
+            Some(size) => ListingPage::Numbered {
+                page: page.into(),
+                size: size.into(),
+            },
+            None => ListingPage::All,
+        };
 
-    if let Some(err) = source.downcast_ref::<SmtpMessageSendError>()
-        && let Some(refused) = recipient_refused(err)
-    {
-        return refused;
-    }
-
-    if let Some(err) = source.downcast_ref::<SmtpPimAddressError>() {
-        return anyhow!("{err}: {}", err.err);
-    }
-
-    match err {
-        PimError::Refused(source) | PimError::Failed(source) => {
-            anyhow::Error::new(PimCause(source))
+        Self {
+            account,
+            backend,
+            mailbox,
+            page,
+            rows,
+            envelopes: envelopes.collect(),
+            next_page,
+            total: listing.total,
+            errors: item_errors(listing.errors),
         }
-        PimError::Unsupported => err.into(),
     }
 }
 
-/// The submission of `raw`, its envelope read from its headers, with the
-/// copy asked, if any.
-fn submission(raw: &[u8], copy: Option<PimMailSendCopy>) -> Result<PimMailSendParams<'_>> {
-    let envelope = SubmissionEnvelope::parse(raw)?;
+impl fmt::Display for EnvelopeListOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut listing = Listing::new(&self.account, self.backend);
+        listing.head("Mailbox", &self.mailbox);
 
-    Ok(PimMailSendParams {
-        from: envelope.from,
-        rcpts: envelope.rcpts,
-        message: raw,
-        copy,
+        for row in &self.rows {
+            listing.items.push(row);
+        }
+
+        let (count, next) = (self.rows.len(), self.next_page.as_deref());
+        listing.page(self.page, count, ["envelope", "envelopes"], next);
+
+        for error in &self.errors {
+            listing.errors.push(error);
+        }
+
+        write!(f, "{listing}")
+    }
+}
+
+/// The `message send` receipt: the copy's id and whether one was saved,
+/// the message sent and never queued, and the failure of a copy saved
+/// after the send.
+#[derive(Serialize, JsonSchema)]
+pub struct SendOutput {
+    /// The id of the saved copy, `null` when not saved or not returned by
+    /// the backend.
+    pub id: Option<String>,
+    /// Whether a copy was saved to a mailbox.
+    pub saved: bool,
+    /// Whether the message was sent.
+    pub sent: bool,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+    /// What failed after the message went out (its copy): the command then
+    /// exits 3, and sending again would send twice.
+    pub errors: Vec<ItemError>,
+}
+
+impl SendOutput {
+    /// The receipt of `sent`, its copy asked in `mailbox`.
+    fn new(sent: PimSent, mailbox: Option<&str>) -> Self {
+        let (id, saved, errors) = match sent {
+            PimSent::Sent => (None, false, Vec::new()),
+            PimSent::Filed(id) => (id, true, Vec::new()),
+            PimSent::Unfiled(err) => {
+                let mailbox = mailbox.unwrap_or_default();
+                let error = ItemError {
+                    id: None,
+                    code: code(err.code),
+                    error: format!("Message sent, but saving a copy to {mailbox} failed"),
+                    sources: iter::once(err.text).chain(err.sources).collect(),
+                };
+                (None, false, vec![error])
+            }
+        };
+
+        Self {
+            id,
+            saved,
+            sent: true,
+            queued: false,
+            errors,
+        }
+    }
+}
+
+impl fmt::Display for SendOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let done = if self.saved { "saved and sent" } else { "sent" };
+        match &self.id {
+            Some(id) => writeln!(f, "Message {id} successfully {done}")?,
+            None => writeln!(f, "Message successfully {done}")?,
+        }
+        write_item_errors(f, &self.errors)
+    }
+}
+
+/// An account opened for a command: its merged settings, the storage
+/// resolved, the `smtp` block when it sends, and the App the command runs
+/// on, its read buffer bound.
+struct Opened {
+    name: String,
+    account: Account,
+    resolution: Resolution,
+    storage: Option<Storage>,
+    #[cfg(feature = "smtp")]
+    smtp: Option<SmtpConfig>,
+    app: App<'static>,
+    limit: usize,
+    #[cfg(network)]
+    resolver: SecretResolver,
+    #[cfg(network)]
+    memo: Arc<PimSecretMemo>,
+}
+
+/// Lists the mailboxes of the account, the role aliases laid over them.
+pub fn mailbox_list(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MailboxListCommand,
+) -> Result<()> {
+    let mut opened = open(session, &[Capability::MailboxList], false)?;
+    let app = &mut opened.app;
+    let storage = stored(&mut opened.storage)?;
+    let listing = app.run(|io| storage.mailbox_list(io, cmd.counts));
+    let mut listing = listing.map_err(report)?;
+    let aliases = &opened.account.mailbox_alias;
+    alias_roles(aliases, &mut listing.mailboxes, |_alias| {
+        #[cfg(feature = "maildir")]
+        if let Storage::Maildir(maildir) = &*storage {
+            let found = app.run(|io| maildir_resolve(io, &maildir.store, _alias));
+            return found.ok().map(|maildir| maildir.path().to_string());
+        }
+        None
+    });
+
+    let backend = opened.resolution.storage.map(Backend::as_str);
+    let output = MailboxListOutput::new(opened.name, backend, cmd.counts, listing);
+    printer.out(&output)?;
+    partial_when(&output.errors)
+}
+
+/// Lists one page of envelopes of a mailbox, most recent first.
+pub fn envelope_list(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: EnvelopeListCommand,
+) -> Result<()> {
+    let mut opened = open(session, &[Capability::EnvelopeList], false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let page = match &cmd.page_token.token {
+        None => cmd.page,
+        Some(token) => {
+            let page = token.parse().ok().filter(|page: &u32| *page > 0);
+            page.ok_or_else(|| page_token_invalid(token))?
+        }
+    };
+    let size = cmd.page_size.unwrap_or(account.envelopes_list_page_size());
+    let size = Some(size).filter(|size| *size > 0);
+    let mailbox = cmd.mailbox.resolve(account);
+    let attachment = cmd.has_attachment;
+    let listing = app.run(|io| storage.envelope_list(io, &mailbox, page, size, attachment));
+    let listing = listing.map_err(report)?;
+    let rows = Rows {
+        datetime_fmt: account.datetime_fmt(),
+        local_tz: account.datetime_local_tz(),
+        recipient: cmd.recipient,
+    };
+
+    let backend = opened.resolution.storage.map(Backend::as_str);
+    let page = (page, size);
+    let name = opened.name.clone();
+    let output = EnvelopeListOutput::new(name, backend, mailbox, page, rows, listing);
+    printer.out(&output)?;
+    partial_when(&output.errors)
+}
+
+/// Sends a raw message through the storage when it submits (JMAP), else
+/// through the `smtp` block, then files its copy where asked.
+pub fn message_send(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MessageSendCommand,
+) -> Result<()> {
+    let mut capabilities = vec![Capability::Submit];
+    if cmd.save.is_some() {
+        capabilities.insert(0, Capability::SubmitCopy);
+    }
+    let mut opened = open(session, &capabilities, cmd.no_save)?;
+    let (name, sender) = (&opened.name, opened.resolution.sender);
+    if !matches!(sender, Some(Backend::Jmap | Backend::Smtp)) {
+        let backend = sender.map_or("", Backend::as_str);
+        let text = format!("Account `{name}` cannot `submit` over {backend} in this build yet");
+        return Err(missing(text));
+    }
+
+    if let Some(storage) = &mut opened.storage {
+        opened.app.run(|io| storage.open(io)).map_err(report)?;
+    }
+
+    let message = cmd.message.parse()?;
+    let account = &opened.account;
+    let save = account.resolve_save(cmd.save.as_deref(), cmd.no_save, true);
+    let mailbox = save.map(|mailbox| account.resolve_mailbox(mailbox).to_string());
+    if mailbox.is_some() {
+        opened.resolution.require(&[Capability::MessageAdd])?;
+    }
+
+    #[cfg(feature = "smtp")]
+    let mut smtp = match opened.smtp.take() {
+        Some(config) => {
+            let (smtp, profile) = smtp_backend(config, &mut opened.resolver, &opened.memo)?;
+            opened.app.modules.net.profile_add(net::SMTP, profile)?;
+            let limit = opened.limit.max(2 * SMTP_MAX_REPLY_LEN);
+            opened.app.buffers = ReadBuffers::new(BUFFER_SIZE, limit);
+            Some(smtp)
+        }
+        None => None,
+    };
+
+    let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
+    let storage = opened.storage.as_mut();
+    let mailbox = mailbox.as_deref();
+    let sent = opened.app.run(|io| {
+        send(
+            io,
+            #[cfg(feature = "smtp")]
+            smtp.as_mut(),
+            storage,
+            mailbox,
+            &message,
+            &flags,
+        )
+    });
+
+    let output = SendOutput::new(sent.map_err(report)?, mailbox);
+    printer.out(&output)?;
+    partial_when(&output.errors)
+}
+
+/// Submits `message` through `smtp` when given, else through the storage
+/// when it submits (JMAP), then files its copy in `mailbox` with `flags`.
+async fn send(
+    io: Io<AppVocab>,
+    #[cfg(feature = "smtp")] smtp: Option<&mut SmtpPimBackend>,
+    mut storage: Option<&mut Storage>,
+    mailbox: Option<&str>,
+    message: &[u8],
+    flags: &[PimFlag],
+) -> pim::Result<PimSent> {
+    #[cfg(feature = "smtp")]
+    let submitted = match smtp {
+        Some(smtp) => smtp.submit(io, message).await.map(|()| true)?,
+        None => false,
+    };
+    #[cfg(not(feature = "smtp"))]
+    let submitted = false;
+
+    if !submitted {
+        match &mut storage {
+            #[cfg(feature = "jmap")]
+            Some(Storage::Jmap(jmap)) => jmap.submit(io, message).await?,
+            _ => return Err(PimError::new(PimErrorCode::Unsupported, "submit")),
+        }
+    }
+
+    Ok(pim_file(io, storage.zip(mailbox), message, flags).await)
+}
+
+/// Resolves the account the session names, refuses the first of
+/// `capabilities` it does not serve (and `--no-save` when `no_copy` and
+/// its sender keeps a copy anyway), then builds its storage: secrets
+/// resolved ahead, the configuration converted by hand.
+fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> Result<Opened> {
+    let (config, name, mut account_config) = resolve_account(session.config_paths, session.name)?;
+    let resolution = Resolution::of(&name, &account_config, session.backend);
+
+    if resolution.storage.is_none() && resolution.sender.is_none() {
+        let compiled = Backend::COMPILED.iter().copied();
+        let supported = Vec::from_iter(compiled.filter(|b| *b != Backend::Sieve));
+        return Err(account_config.no_backend_error(&name, session.backend, &supported));
+    }
+
+    resolution.require(capabilities)?;
+    if no_copy {
+        resolution.require_no_copy()?;
+    }
+
+    #[cfg(network)]
+    let (mut resolver, memo) = (SecretResolver::new(), Arc::default());
+    #[cfg(feature = "smtp")]
+    let smtp = account_config.smtp.take();
+
+    let (storage, mut app, limit) = match resolution.storage {
+        None => (None, App::local(), BUFFER_SIZE),
+        #[cfg(feature = "maildir")]
+        Some(Backend::Maildir) => {
+            let config = account_config.maildir.take();
+            let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `maildir`"))?;
+            let store = MaildirStore {
+                root: config.root.as_path().into(),
+                maildirpp: config.layout == MaildirLayoutConfig::MaildirPlusPlus,
+                separator: ':',
+            };
+            let options = MaildirOptions {
+                dovecot_keywords: config.keywords.dovecot,
+                keywords_header: config.keywords.header.map(Into::into),
+                ..Default::default()
+            };
+            let maildir = Storage::Maildir(MaildirPimBackend { store, options });
+            (Some(maildir), App::local(), BUFFER_SIZE)
+        }
+        #[cfg(feature = "jmap")]
+        Some(Backend::Jmap) => {
+            let config = account_config.jmap.take();
+            let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `jmap`"))?;
+            let (jmap, app) = jmap_backend(config, &mut resolver, &memo)?;
+            let limit = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
+            (Some(Storage::Jmap(Box::new(jmap))), app, limit)
+        }
+        #[cfg(feature = "imap")]
+        Some(Backend::Imap) => {
+            let config = account_config.imap.take();
+            let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `imap`"))?;
+            let (imap, app) = imap_backend(config, &mut resolver, &memo)?;
+            (Some(Storage::Imap(imap)), app, 2 * IMAP_MAX_MESSAGE_LEN)
+        }
+        Some(backend) => {
+            let capability = capabilities.last().map(ToString::to_string);
+            let capability = capability.unwrap_or_default();
+            let text =
+                format!("Account `{name}` cannot `{capability}` over {backend} in this build yet");
+            return Err(missing(text));
+        }
+    };
+
+    app.buffers = ReadBuffers::new(BUFFER_SIZE, limit);
+    let account = Account::from(config).merge(Account::from(account_config));
+
+    Ok(Opened {
+        name,
+        account,
+        resolution,
+        storage,
+        #[cfg(feature = "smtp")]
+        smtp,
+        app,
+        limit,
+        #[cfg(network)]
+        resolver,
+        #[cfg(network)]
+        memo,
     })
 }
 
-/// A backend's error, carried into anyhow with its causes.
-struct PimCause(PimSource);
-
-impl fmt::Debug for PimCause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
-    }
+/// The storage of an account the resolver gave one, which it refused
+/// otherwise.
+fn stored(storage: &mut Option<Storage>) -> Result<&mut Storage> {
+    let text = "No storage backend is configured for this account";
+    storage.as_mut().ok_or_else(|| anyhow!(text))
 }
 
-impl fmt::Display for PimCause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
-    }
+/// The library configuration of an `imap` block, the SASL secret and the
+/// proxy password resolved up front in the account's `resolver`, none
+/// over a unix socket; with the App on its network settings.
+#[cfg(feature = "imap")]
+fn imap_backend(
+    config: ImapConfig,
+    resolver: &mut SecretResolver,
+    memo: &Arc<PimSecretMemo>,
+) -> Result<(ImapPimBackend, App<'static>)> {
+    let server = parse_imap_server(&config.server)?;
+    let sasl = config.sasl.filter(|_| server.scheme() != "unix");
+    let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
+    let secrets = sasl.as_ref().and_then(SaslConfig::secret);
+    secret::resolve(resolver, secrets.into_iter().chain(password))?;
+
+    let backend = NetBackend {
+        profile: NetProfile::default(),
+        tls: &config.tls,
+        proxy: config.proxy.as_ref(),
+    };
+    let view = net::view([backend], resolver)?;
+
+    let config = ImapPimConfig {
+        transport: ImapSessionTransport::from_url(&server)?,
+        session: ImapSessionOpenOptions {
+            starttls: config.starttls,
+            auto_id: resolve_auto_id_params(&config.id)?,
+            sasl_ir: config.sasl_ir,
+            alpn: config.alpn,
+            ..Default::default()
+        },
+        sasl: sasl
+            .map(|sasl| pim_sasl(sasl, resolver, memo))
+            .transpose()?,
+    };
+
+    let session = None;
+    Ok((ImapPimBackend { config, session }, App::open(view)))
 }
 
-impl Error for PimCause {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.0.source()
-    }
+/// The library configuration of an `smtp` block, greeting as 127.0.0.1,
+/// its secrets resolved in the account's `resolver`, a command the
+/// storage ran not run again; with the settings of its network profile.
+#[cfg(feature = "smtp")]
+fn smtp_backend(
+    config: SmtpConfig,
+    resolver: &mut SecretResolver,
+    memo: &Arc<PimSecretMemo>,
+) -> Result<(SmtpPimBackend, io_net_std::view::NetProfileView)> {
+    let profile = smtp_profile(&config, resolver)?;
+    let server = parse_smtp_server(&config.server)?;
+    let sasl = config.sasl.filter(|_| server.scheme() != "unix");
+    let backend = SmtpPimBackend {
+        transport: SmtpSessionTransport::from_url(&server)?,
+        domain: Ipv4Addr::new(127, 0, 0, 1).into(),
+        session: SmtpSessionOpenOptions {
+            starttls: config.starttls,
+            alpn: config.alpn,
+            profile: net::SMTP,
+            ..Default::default()
+        },
+        sasl: sasl
+            .map(|sasl| pim_sasl(sasl, resolver, memo))
+            .transpose()?,
+    };
+    Ok((backend, profile))
 }
 
-#[cfg(test)]
-mod tests {
-    #[cfg(feature = "imap")]
-    use io_imap::{
-        send::{ImapCommandError, ImapCommandFailure, ImapSendError, ImapStatusError},
-        types::response::StatusKind,
-    };
-    use io_pim::{
-        capability::{MAIL_MESSAGE_ADD, MAIL_SUBMIT, MAIL_SUBMIT_COPY},
-        pim::Pim,
-    };
-    #[cfg(feature = "imap")]
-    use io_pim::{error::PimError, mail::send::PimMailSendOutput};
-    use io_smtp::{
-        pim::{SmtpPimBackend, SmtpPimConfig},
-        session::{SmtpSessionOpenOptions, transport::SmtpSessionTransport},
-    };
+/// The library configuration of a `jmap` block, its secret and the proxy
+/// password resolved up front in the account's `resolver`; with the App
+/// on its network settings.
+#[cfg(feature = "jmap")]
+fn jmap_backend(
+    config: JmapConfig,
+    resolver: &mut SecretResolver,
+    memo: &Arc<PimSecretMemo>,
+) -> Result<(JmapPimBackend, App<'static>)> {
+    let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
+    secret::resolve(resolver, config.auth.secrets().chain(password))?;
 
-    #[cfg(feature = "imap")]
-    use crate::pim::copy_lost_the_connection;
-    use crate::{
-        pim::HimalayaBackend,
-        unified::{
-            backend::Backend,
-            capability::{Capability, Support, support},
+    let backend = NetBackend {
+        profile: NetProfile::default(),
+        tls: &config.tls,
+        proxy: config.proxy.as_ref(),
+    };
+    let view = net::view([backend], resolver)?;
+
+    let auth = match config.auth {
+        JmapAuthConfig::Header(token) => JmapPimAuth::Header(pim_secret(token, resolver, memo)?),
+        JmapAuthConfig::Bearer { token } => JmapPimAuth::Bearer(pim_secret(token, resolver, memo)?),
+        JmapAuthConfig::Basic { username, password } => JmapPimAuth::Basic {
+            username,
+            password: pim_secret(password, resolver, memo)?,
         },
     };
 
-    /// What the SMTP backend states agrees with Himalaya's own table:
-    /// it submits, and leaves the copy and additions to Himalaya.
-    #[test]
-    fn the_smtp_table_agrees_with_what_the_backend_states() {
-        let smtp = HimalayaBackend::Smtp(SmtpPimBackend::new(SmtpPimConfig {
-            transport: SmtpSessionTransport::Unix(String::from("/dev/null")),
-            domain: "localhost".try_into().unwrap(),
-            session: SmtpSessionOpenOptions::default(),
-            sasl: None,
-        }));
-        let states = |capability| smtp.capabilities().contains(&capability);
+    let config = JmapPimConfig {
+        server: parse_server_url(&config.server)?,
+        alpn: config.alpn,
+        auth,
+        identity_id: config.identity_id,
+        drafts_mailbox_id: config.drafts_mailbox_id,
+        sent_mailbox_id: config.sent_mailbox_id,
+    };
+    let session = None;
+    Ok((JmapPimBackend { config, session }, App::open(view)))
+}
 
-        for (capability, row) in [
-            (MAIL_SUBMIT, Capability::Submit),
-            (MAIL_SUBMIT_COPY, Capability::SubmitCopy),
-            (MAIL_MESSAGE_ADD, Capability::MessageAdd),
-        ] {
-            let full = matches!(support(Backend::Smtp, row), Support::Full);
-            assert_eq!(states(capability), full, "{capability}");
+/// The contract's view of a secret, the value of a command, resolved,
+/// kept in the account's memo.
+#[cfg(network)]
+fn pim_secret(
+    secret: Secret,
+    resolver: &SecretResolver,
+    memo: &Arc<PimSecretMemo>,
+) -> Result<PimSecret> {
+    Ok(match &secret {
+        Secret::Raw(raw) => PimSecret::Raw(raw.clone()),
+        Secret::Command(command) => {
+            let value = secret::get(resolver, &secret)?;
+            let memo = memo.clone();
+            let mut values = memo
+                .lock()
+                .map_err(|_| anyhow!("The secret memo is poisoned"))?;
+            values.insert(command.argv(), value);
+            drop(values);
+            let argv = command.argv();
+            PimSecret::Command { argv, memo }
+        }
+    })
+}
+
+/// The contract's view of a `sasl` block, its secret as [`pim_secret`]
+/// gives it.
+#[cfg(network)]
+fn pim_sasl(
+    sasl: SaslConfig,
+    resolver: &SecretResolver,
+    memo: &Arc<PimSecretMemo>,
+) -> Result<PimSasl> {
+    let user = |username, secret| -> Result<PimSaslUser> {
+        let secret = pim_secret(secret, resolver, memo)?;
+        Ok(PimSaslUser { username, secret })
+    };
+
+    Ok(match sasl {
+        SaslConfig::Anonymous(c) => PimSasl::Anonymous(c.message),
+        SaslConfig::Login(c) => PimSasl::Login(user(c.username, c.password)?),
+        SaslConfig::Plain(c) => PimSasl::Plain {
+            authzid: c.authzid,
+            user: user(c.authcid, c.passwd)?,
+        },
+        SaslConfig::Oauthbearer(c) => PimSasl::Oauthbearer(user(c.username, c.token)?),
+        SaslConfig::Xoauth2(c) => PimSasl::Xoauth2(user(c.username, c.token)?),
+        SaslConfig::ScramSha256(c) => PimSasl::ScramSha256(user(c.username, c.password)?),
+    })
+}
+
+/// Overlays the `mailbox.alias.<role>` entries onto the roles listed: the
+/// aliased mailbox, by id, by the id `resolve` gives, else by a unique
+/// name, takes the role from any other.
+fn alias_roles(
+    aliases: &HashMap<String, String>,
+    mailboxes: &mut [PimMailbox],
+    mut resolve: impl FnMut(&str) -> Option<String>,
+) {
+    for (key, alias) in aliases {
+        let Some(role) = PimMailboxRole::known(key) else {
+            continue;
+        };
+
+        let resolved = resolve(alias);
+        let by_id = |m: &&PimMailbox| m.id == *alias || resolved.as_ref() == Some(&m.id);
+        let id = match mailboxes.iter().find(by_id) {
+            Some(mailbox) => mailbox.id.clone(),
+            None => {
+                let mut named = mailboxes.iter().filter(|m| m.name == *alias);
+                match (named.next(), named.next()) {
+                    (Some(mailbox), None) => mailbox.id.clone(),
+                    _ => continue,
+                }
+            }
+        };
+
+        for mailbox in mailboxes.iter_mut() {
+            if mailbox.id == id {
+                mailbox.role = Some(role);
+            } else if mailbox.role == Some(role) {
+                mailbox.role = None;
+            }
         }
     }
+}
 
-    /// A copy losing the IMAP connection loses the storage's session, so
-    /// that it is built again; a refused or filed copy keeps it.
-    #[cfg(feature = "imap")]
-    #[test]
-    fn a_copy_losing_the_connection_leaves_the_session_lost() {
-        let append = |failure| ImapCommandError {
-            command: "APPEND",
-            failure,
-        };
+/// Himalaya's item errors of the contract's, under its codes.
+fn item_errors(errors: Vec<(Option<String>, PimError)>) -> Vec<ItemError> {
+    let errors = errors.into_iter().map(|(id, err)| ItemError {
+        id,
+        code: code(err.code),
+        error: err.text,
+        sources: err.sources,
+    });
+    errors.collect()
+}
 
-        let eof = append(ImapCommandFailure::Send(ImapSendError::Eof));
-        let lost = PimMailSendOutput::Unfiled(PimError::failed(eof));
-        let err = copy_lost_the_connection(&lost).unwrap();
-        assert!(err.is_connection_lost(), "{err:?}");
-
-        let status = ImapStatusError {
-            kind: StatusKind::No,
-            code: None,
-            text: String::from("refused"),
-        };
-        let no = append(ImapCommandFailure::No(Box::new(status)));
-        let refused = PimMailSendOutput::Unfiled(PimError::refused(no));
-        assert!(copy_lost_the_connection(&refused).is_none());
-
-        let filed = PimMailSendOutput::Filed(Some(String::from("7")));
-        assert!(copy_lost_the_connection(&filed).is_none());
+/// Himalaya's code of a contract code, `None` for those it prints as
+/// `null`.
+fn code(code: PimErrorCode) -> Option<ErrorCode> {
+    match code {
+        PimErrorCode::MailboxUnreadable => Some(ErrorCode::MailboxUnreadable),
+        PimErrorCode::MailboxNotFound => Some(ErrorCode::MailboxNotFound),
+        PimErrorCode::MessageUnreadable => Some(ErrorCode::MessageUnreadable),
+        PimErrorCode::RecipientRefused => Some(ErrorCode::RecipientRefused),
+        PimErrorCode::PermissionDenied => Some(ErrorCode::PermissionDenied),
+        PimErrorCode::QuotaExceeded => Some(ErrorCode::QuotaExceeded),
+        PimErrorCode::RateLimited => Some(ErrorCode::RateLimited),
+        PimErrorCode::Unsupported => Some(ErrorCode::CapabilityMissing),
+        PimErrorCode::Secret
+        | PimErrorCode::Session
+        | PimErrorCode::Backend
+        | PimErrorCode::MessageInvalid => None,
     }
+}
+
+/// A failure as Himalaya reports it: the text, then each source, under
+/// its code.
+fn report(err: PimError) -> anyhow::Error {
+    let code = code(err.code);
+    let mut chain = iter::once(err.text).chain(err.sources).rev();
+    let innermost = anyhow!(chain.next().unwrap_or_default());
+    let err = chain.fold(innermost, |err, text| err.context(text));
+    with_code(err, move |_| code)
 }

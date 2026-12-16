@@ -125,7 +125,7 @@ impl MessageCommand {
             Self::Parse(cmd) => cmd.execute(printer),
             Self::Read(cmd) => cmd.execute(printer, account, client),
             Self::Reply(cmd) => cmd.execute(printer, account, client),
-            Self::Send(cmd) => cmd.execute(printer, account, client),
+            Self::Send(_) => unreachable!("message send runs over the PIM contract"),
         }
     }
 }

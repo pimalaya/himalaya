@@ -62,6 +62,7 @@ use crate::{
 #[cfg(any(backend, feature = "smtp"))]
 use crate::{
     account::context::Account,
+    pim,
     unified::capability::{self, Capability, Resolution},
 };
 
@@ -299,6 +300,12 @@ impl Command {
         let account = session.account;
 
         match self {
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Mailbox(MailboxCommand::List(cmd)) => pim::mailbox_list(printer, account, cmd),
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Envelope(EnvelopeCommand::List(cmd)) => pim::envelope_list(printer, account, cmd),
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Message(MessageCommand::Send(cmd)) => pim::message_send(printer, account, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(cmd) => run_shared(
                 printer,

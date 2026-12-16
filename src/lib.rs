@@ -134,7 +134,7 @@ pub mod msgraph;
 pub mod net;
 #[cfg(any(feature = "gmail", feature = "msgraph"))]
 pub mod output;
-#[cfg(feature = "smtp")]
+#[cfg(any(backend, feature = "smtp"))]
 pub mod pim;
 #[cfg(feature = "pimdir")]
 pub mod pimdir;

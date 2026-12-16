@@ -55,7 +55,7 @@ impl MailboxCommand {
         client: &mut EmailClient,
     ) -> Result<()> {
         match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
+            Self::List(_) => unreachable!("mailbox list runs over the PIM contract"),
             Self::Create(cmd) => cmd.execute(printer, account, client),
             Self::Rename(cmd) => cmd.execute(printer, account, client),
             Self::Delete(cmd) => cmd.execute(printer, account, client),

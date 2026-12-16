@@ -1,33 +1,26 @@
 //! # Envelope list
 //!
-//! The `envelope list` command, listing one page of a mailbox.
+//! The `envelope list` command, listing one page of a mailbox over the PIM
+//! contract ([`crate::pim::envelope_list`]), and the listing output
+//! `envelope search` prints.
 
 use std::{collections::BTreeSet, fmt};
 
-use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local};
 use clap::{Parser, value_parser};
 use pimalaya_cli::{
     clap::args::PageTokenArg,
     listing::{Listing, ListingPage},
-    printer::Printer,
     sanitize,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ItemError, page_token_invalid, partial_when},
+    error::ItemError,
     unified::{
         backend::Backend,
-        client::EmailClient,
-        email::{
-            address::Address,
-            envelope::{Envelope, EnvelopePage},
-            flag::Flag,
-            outcome::Outcome,
-        },
+        email::{address::Address, envelope::Envelope, flag::Flag},
         mailbox::arg::MailboxArg,
     },
 };
@@ -65,60 +58,6 @@ pub struct EnvelopeListCommand {
     /// costs one extra lookup per envelope.
     #[arg(long = "has-attachment")]
     pub has_attachment: bool,
-}
-
-impl EnvelopeListCommand {
-    /// Lists one page of the mailbox and prints it.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let page = match &self.page_token.token {
-            Some(token) => token
-                .parse()
-                .ok()
-                .filter(|page: &u32| *page > 0)
-                .ok_or_else(|| page_token_invalid(token))?,
-            None => self.page,
-        };
-        let page_size = self
-            .page_size
-            .or(Some(account.envelopes_list_page_size()))
-            .filter(|p| *p > 0);
-        let mailbox = self.mailbox.resolve(account);
-
-        let (
-            Outcome {
-                value: EnvelopePage { envelopes, more },
-                errors,
-            },
-            total,
-        ) = client.list_envelopes(&mailbox, Some(page), page_size, self.has_attachment)?;
-
-        let next_page = more.then(|| (page + 1).to_string());
-        let resolution = client.resolution();
-
-        let output = EnvelopeListOutput {
-            datetime_fmt: account.datetime_fmt().to_string(),
-            datetime_local_tz: account.datetime_local_tz(),
-            account: resolution.account.clone(),
-            backend: resolution.storage,
-            mailbox,
-            query: None,
-            page: Some(page),
-            page_size,
-            recipient: self.recipient,
-            envelopes,
-            next_page,
-            total,
-            errors,
-        };
-
-        printer.out(&output)?;
-        partial_when(&output.errors)
-    }
 }
 
 /// The `envelope list` output, the envelopes of one page and the cursor

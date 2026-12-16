@@ -17,20 +17,12 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, anyhow, bail};
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use io_imap::send::ImapCommandError;
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use io_net_std::NetProfileAddError;
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use io_pim::mail::send::PimMailSendOutput;
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use log::debug;
+#[cfg(feature = "smtp")]
+use io_smtp::client::SmtpRun;
 use pimalaya_config::secret::SecretResolver;
 
 #[cfg(feature = "gmail")]
 use crate::gmail::client::GmailClient;
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use crate::imap::backend::{flag_from, parse_mailbox};
 #[cfg(feature = "imap")]
 use crate::imap::client::ImapClient;
 #[cfg(feature = "jmap")]
@@ -59,9 +51,7 @@ use crate::{
     },
 };
 #[cfg(feature = "smtp")]
-use crate::{app::App, config::smtp::SmtpConfig, pim::PimSend, smtp::client::smtp_view};
-#[cfg(all(feature = "smtp", feature = "imap"))]
-use crate::{net, smtp::client::smtp_profile};
+use crate::{config::smtp::SmtpConfig, smtp::client::SmtpClient};
 
 /// What a send did with the copy it was asked to file.
 #[cfg_attr(not(any(feature = "gmail", feature = "pimdir")), allow(dead_code))]
@@ -320,53 +310,6 @@ impl EmailClient {
             BackendClient::Mbox(client) => client.delete_mailbox(&mailbox).map(|()| mailbox),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client.delete_mailbox(&mailbox).map(|_| mailbox),
-            #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
-        }
-    }
-
-    /// Lists one page of envelopes from `mailbox`, with its message count
-    /// when the listing's own exchanges answer it.
-    ///
-    /// `None` otherwise: Gmail's count is an estimate, Graph's a request.
-    pub fn list_envelopes(
-        &mut self,
-        mailbox: &str,
-        page: Option<u32>,
-        page_size: Option<u32>,
-        with_attachment: bool,
-    ) -> Result<(Outcome<EnvelopePage>, Option<u64>)> {
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        let mailbox = mailbox.as_str();
-        match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => {
-                client.list_envelopes_counted(mailbox, page, page_size, with_attachment)
-            }
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => {
-                client.list_envelopes_counted(mailbox, page, page_size, with_attachment)
-            }
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client
-                .list_envelopes(mailbox, page, page_size, with_attachment)
-                .map(|envelopes| (envelopes, None)),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(client) => client
-                .list_envelopes(mailbox, page, page_size, with_attachment)
-                .map(|envelopes| (Outcome::from(envelopes), None)),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => {
-                client.list_envelopes_counted(mailbox, page, page_size, with_attachment)
-            }
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => {
-                client.list_envelopes_counted(mailbox, page, page_size, with_attachment)
-            }
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client
-                .list_envelopes_counted(mailbox, page, page_size, with_attachment)
-                .map(|(envelopes, total)| (Outcome::from(envelopes), total)),
             #[cfg(not(backend))]
             _ => bail!("No storage backend is configured for this account"),
         }
@@ -779,106 +722,15 @@ impl EmailClient {
 
         #[cfg(feature = "smtp")]
         if let Some(config) = self.smtp.as_deref().cloned() {
-            #[cfg(feature = "imap")]
-            if let (Some(mailbox), true, Some(BackendClient::Imap(_))) =
-                (mailbox, copy, &self.storage)
-            {
-                return self.send_and_file_over_imap(config, mailbox, flags, raw);
-            }
-
-            let view = smtp_view(&config, &mut self.resolver)?;
-            let mut app = App::open(view);
-            let mut send = PimSend::new(&mut app, config, &self.resolver);
-            return send.send_message(raw).map(|()| SentCopy::Owed);
+            let mut smtp = SmtpClient::new(config, &mut self.resolver)?;
+            smtp.send_message(raw.to_vec())?;
+            let _ = smtp.app.smtp_quit(&mut smtp.session);
+            return Ok(SentCopy::Owed);
         }
 
         bail!(
             "No send-capable backend (JMAP/Gmail/Graph/pimdir) or SMTP is configured for this account"
         )
-    }
-
-    /// Sends `raw` through SMTP and adds its copy to `mailbox` on the
-    /// storage's IMAP session, the send running on its App.
-    ///
-    /// [`Self::add_message`]'s checks come first, a failing one sending
-    /// with no copy; a copy without UID is looked up by `Message-ID` (filed
-    /// even if that fails), a refused APPEND (told by its label) explained.
-    #[cfg(all(feature = "smtp", feature = "imap"))]
-    fn send_and_file_over_imap(
-        &mut self,
-        smtp: SmtpConfig,
-        mailbox: &str,
-        flags: &[Flag],
-        raw: &[u8],
-    ) -> Result<SentCopy> {
-        let context = || format!("Message sent, but saving a copy to {mailbox} failed");
-
-        let mut capabilities = vec![Capability::MessageAdd];
-        capabilities.extend(flags.iter().filter_map(Flag::capability));
-        let target = self
-            .require(&capabilities)
-            .and_then(|()| self.resolve_mailbox_id(mailbox))
-            .and_then(|id| parse_mailbox(&id).map(|_| id));
-
-        let profile = smtp_profile(&smtp, &mut self.resolver)?;
-
-        let Some(BackendClient::Imap(client)) = &mut self.storage else {
-            bail!("Cannot file a sent copy without an IMAP session");
-        };
-
-        let ImapClient {
-            app,
-            session,
-            transport,
-            ..
-        } = &mut **client;
-
-        match app.modules.net.profile_add(net::SMTP, profile) {
-            Ok(()) => {}
-            Err(NetProfileAddError::Exists(_)) => {
-                debug!("keep the SMTP profile an earlier send added");
-            }
-        }
-
-        let mut send = PimSend::new(app, smtp, &self.resolver);
-
-        let target = match target {
-            Ok(target) => target,
-            Err(err) => {
-                send.send_message(raw)?;
-                return Ok(SentCopy::Unfiled(err.context(context())));
-            }
-        };
-
-        let flags = flags.iter().map(|f| flag_from(f).to_string()).collect();
-        let sent = send.send_and_file(session, transport, raw, target.clone(), flags)?;
-
-        Ok(match sent {
-            PimMailSendOutput::Filed(Some(uid)) => SentCopy::Filed(Some(uid)),
-            PimMailSendOutput::Filed(None) => match client.appended_uid(&target, raw) {
-                Ok(uid) => SentCopy::Filed(uid),
-                Err(err) => {
-                    debug!("copy filed, its UID lookup failed: {err:#}");
-                    SentCopy::Filed(None)
-                }
-            },
-            PimMailSendOutput::Sent => {
-                let err = anyhow!("The send filed no copy");
-                SentCopy::Unfiled(err.context(context()))
-            }
-            PimMailSendOutput::Unfiled(err) => {
-                let append = err
-                    .backend()
-                    .and_then(|source| source.downcast_ref::<ImapCommandError>())
-                    .filter(|err| err.command == "APPEND")
-                    .cloned();
-                let err = match append {
-                    Some(append) => client.explain_append(&target, append),
-                    None => anyhow::Error::new(err),
-                };
-                SentCopy::Unfiled(err.context(context()))
-            }
-        })
     }
 
     /// Maps a human mailbox name onto the backend-native id every
@@ -903,23 +755,6 @@ impl EmailClient {
             BackendClient::Maildir(client) => client.resolve_mailbox_id(mailbox),
             #[allow(unreachable_patterns)]
             _ => Ok(mailbox.to_string()),
-        }
-    }
-
-    /// The id a role alias names on a backend taking several spellings
-    /// of one mailbox, `None` elsewhere or when it names none.
-    ///
-    /// Only Maildir resolves, locally: the other backends compare the
-    /// alias with the listed ids and names as it is.
-    pub fn alias_mailbox_id(&mut self, alias: &str) -> Option<String> {
-        match self.storage.as_mut()? {
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client.resolve_mailbox_id(alias).ok(),
-            #[allow(unreachable_patterns)]
-            _ => {
-                let _ = alias;
-                None
-            }
         }
     }
 
@@ -1161,38 +996,6 @@ mod tests {
 
         let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
         assert!(client.send_message(None, &[], &raw, false).is_err());
-        assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n");
-    }
-
-    /// The `smtp` proxy's password command runs at the send filing its
-    /// copy on the IMAP session, never when that session opens.
-    #[test]
-    fn the_smtp_proxy_password_command_runs_at_the_send() {
-        let dir = tempfile::tempdir().unwrap();
-        let runs = dir.path().join("runs");
-        let command = format!("echo run >> '{}'; echo secret", runs.display());
-
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-
-        let account_config: AccountConfig = toml::from_str(&format!(
-            "imap.server = \"{imap}\"\n\
-             smtp.server = \"smtp://{closed}\"\n\
-             smtp.proxy.url = \"socks5://{closed}\"\n\
-             smtp.proxy.username = \"alice\"\n\
-             smtp.proxy.password.command = \"{command}\"\n",
-            imap = serve_imap(),
-        ))
-        .unwrap();
-
-        let (_, mut client) =
-            EmailClient::new(Config::default(), "alice", account_config, Backend::Auto).unwrap();
-        assert!(!runs.exists(), "the command ran when the session opened");
-
-        let raw = b"From: a@x.org\r\nTo: b@x.org\r\n\r\nhi\r\n".to_vec();
-        assert!(client.send_message(Some("Sent"), &[], &raw, true).is_err());
         assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n");
     }
 

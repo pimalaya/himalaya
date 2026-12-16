@@ -67,10 +67,7 @@ pub fn registry() -> JsonSchemaRegistry {
 
     #[cfg(any(backend, feature = "smtp"))]
     {
-        insert!(
-            "himalaya-mailbox-list",
-            crate::unified::mailbox::list::MailboxListOutput
-        );
+        insert!("himalaya-mailbox-list", crate::pim::MailboxListOutput);
         insert!(
             "himalaya-mailbox-create",
             crate::unified::mailbox::create::MailboxCreateOutput
@@ -83,10 +80,7 @@ pub fn registry() -> JsonSchemaRegistry {
             "himalaya-mailbox-delete",
             crate::unified::mailbox::delete::MailboxDeleteOutput
         );
-        insert!(
-            "himalaya-envelope-list",
-            crate::unified::envelope::list::EnvelopeListOutput
-        );
+        insert!("himalaya-envelope-list", crate::pim::EnvelopeListOutput);
         insert!(
             "himalaya-envelope-search",
             crate::unified::envelope::list::EnvelopeListOutput
@@ -115,10 +109,7 @@ pub fn registry() -> JsonSchemaRegistry {
             "himalaya-message-move",
             crate::unified::message::mv::MessageMoveOutput
         );
-        insert!(
-            "himalaya-message-send",
-            crate::unified::message::handler::MessageRouteOutput
-        );
+        insert!("himalaya-message-send", crate::pim::SendOutput);
         insert!(
             "himalaya-message-read",
             ViewOrRaw<crate::unified::message::read::MessageReadOutput>

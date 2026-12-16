@@ -16,16 +16,21 @@ default = ["rustls-ring", "imap", "smtp", "jmap", "gmail", "msgraph", "maildir",
 native-tls = ["io-net-std?/native-tls"]
 rustls-aws = ["io-net-std?/rustls-aws"]
 rustls-ring = ["io-net-std?/rustls-ring"]
-imap = ["dep:io-imap", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-random-std", "dep:io-sasl", "dep:mime-rs", "dep:secrecy", "dep:url", "io-imap/client", "io-imap/scram", "io-imap/url", "pimalaya-config/net-std"]
-smtp = ["dep:io-smtp", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-pim", "dep:io-random-std", "dep:io-sasl", "dep:mime-rs", "dep:secrecy", "dep:url", "io-smtp/client", "io-smtp/scram", "io-smtp/pim", "io-smtp/url", "io-imap?/pim", "pimalaya-config/net-std"]
-jmap = ["dep:io-jmap", "dep:idna_adapter", "dep:io-http", "dep:io-net", "dep:io-net-std", "dep:mime-rs", "dep:secrecy", "dep:url", "io-jmap/client", "io-jmap/schemars", "pimalaya-config/net-std"]
+imap = ["dep:io-imap", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-random-std", "dep:io-sasl", "dep:mime-rs", "dep:secrecy", "dep:url", "io-imap/client", "io-imap/pim", "io-imap/scram", "io-imap/url", "pimalaya-config/net-std"]
+smtp = ["dep:io-smtp", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-random-std", "dep:io-sasl", "dep:mime-rs", "dep:secrecy", "dep:url", "io-smtp/client", "io-smtp/scram", "io-smtp/pim", "io-smtp/url", "pimalaya-config/net-std"]
+jmap = ["dep:io-jmap", "dep:idna_adapter", "dep:io-http", "dep:io-net", "dep:io-net-std", "dep:mime-rs", "dep:secrecy", "dep:url", "io-jmap/client", "io-jmap/pim", "io-jmap/schemars", "pimalaya-config/net-std"]
 gmail = ["dep:io-gmail", "dep:idna_adapter", "dep:io-http", "dep:io-net", "dep:io-net-std", "dep:mime-rs", "dep:secrecy", "dep:url", "io-gmail/client", "io-gmail/schemars", "io-http/serde", "pimalaya-config/net-std"]
 msgraph = ["dep:io-msgraph", "dep:idna_adapter", "dep:io-http", "dep:io-net", "dep:io-net-std", "dep:mime-rs", "dep:secrecy", "dep:url", "io-msgraph/client", "io-msgraph/schemars", "io-http/serde", "pimalaya-config/net-std"]
-maildir = ["dep:io-maildir", "dep:mime-rs", "io-maildir/client", "io-maildir/std", "io-pimdir/mail"]
+maildir = ["dep:io-maildir", "dep:mime-rs", "io-maildir/client", "io-maildir/pim", "io-maildir/std", "io-pimdir/mail"]
 mbox = ["dep:io-mbox", "dep:mime-rs", "dep:sha2", "io-mbox/client", "io-mbox/std", "io-mbox/serde", "io-pimdir/mail"]
 sieve = ["dep:io-managesieve", "dep:idna_adapter", "dep:io-net", "dep:io-net-std", "dep:io-random-std", "dep:io-sasl", "dep:secrecy", "dep:url", "io-managesieve/client", "io-managesieve/scram", "io-managesieve/url", "pimalaya-config/net-std"]
 pimdir = ["dep:mime-rs", "io-pimdir/client", "io-pimdir/search", "io-pimdir/mail", "pimalaya-cli/prompt"]
 vendored = ["io-net-std?/vendored", "io-pimdir/vendored"]
+
+[[example]]
+name = "flat"
+path = "examples/flat/main.rs"
+required-features = ["imap", "smtp", "maildir", "jmap"]
 
 [profile.release]
 lto = "fat"
@@ -40,6 +45,8 @@ pimalaya-cli = { version = "0.8.1", default-features = false, features = ["build
 io-env = { version = "0.1", default-features = false }
 io-oauth = { version = "0.8", default-features = false, features = ["client", "jwt-bearer", "std"] }
 io-pimdir = { version = "1.0.0", default-features = false, features = ["indexer", "search"] }
+io-process = { version = "0.1", default-features = false }
+io-random = { version = "0.1", default-features = false }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 tempfile = { version = "3", default-features = false }
 toml = { version = "1.1", default-features = false, features = ["parse", "serde"] }
@@ -67,7 +74,7 @@ io-mbox = { version = "0.2", default-features = false, optional = true }
 io-msgraph = { version = "0.11.1", default-features = false, optional = true }
 io-net = { version = "0.1", default-features = false, optional = true }
 io-net-std = { version = "0.1", default-features = false, optional = true }
-io-pim = { version = "0.1", default-features = false, optional = true }
+io-pim = { version = "0.1", default-features = false }
 io-pimdir = { version = "1.0.0", default-features = false }
 io-process-std = { version = "0.1", default-features = false }
 io-random-std = { version = "0.1", default-features = false, optional = true }
@@ -91,30 +98,30 @@ simd-cpu = { version = "0.1", default-features = false, features = ["std"] }
 url = { version = "2.5", default-features = false, optional = true }
 
 [patch.crates-io]
-io-env = { git = "https://github.com/pimalaya/io-env", branch = "master" }
-io-env-std = { git = "https://github.com/pimalaya/io-env-std", branch = "master" }
-io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
-io-fs = { git = "https://github.com/pimalaya/io-fs", branch = "master" }
-io-fs-std = { git = "https://github.com/pimalaya/io-fs-std", branch = "master" }
-io-gmail = { git = "https://github.com/pimalaya/io-gmail", branch = "coroutine-v2" }
-io-http = { git = "https://github.com/pimalaya/io-http", branch = "coroutine-v2" }
-io-imap = { git = "https://github.com/pimalaya/io-imap", branch = "coroutine-v2" }
-io-jmap = { git = "https://github.com/pimalaya/io-jmap", branch = "coroutine-v2" }
-io-maildir = { git = "https://github.com/pimalaya/io-maildir", branch = "coroutine-v2" }
-io-managesieve = { git = "https://github.com/pimalaya/io-managesieve", branch = "coroutine-v2" }
-io-mbox = { git = "https://github.com/pimalaya/io-mbox", branch = "coroutine-v2" }
-io-msgraph = { git = "https://github.com/pimalaya/io-msgraph", branch = "coroutine-v2" }
-io-net = { git = "https://github.com/pimalaya/io-net", branch = "master" }
-io-net-std = { git = "https://github.com/pimalaya/io-net-std", branch = "master" }
-io-notify = { git = "https://github.com/pimalaya/io-notify", branch = "master" }
-io-oauth = { git = "https://github.com/pimalaya/io-oauth", branch = "coroutine-v2" }
-io-pim.git = "https://github.com/pimalaya/io-pim"
-io-process = { git = "https://github.com/pimalaya/io-process", branch = "master" }
-io-process-std = { git = "https://github.com/pimalaya/io-process-std", branch = "master" }
-io-random = { git = "https://github.com/pimalaya/io-random", branch = "master" }
-io-random-std = { git = "https://github.com/pimalaya/io-random-std", branch = "master" }
-io-smtp = { git = "https://github.com/pimalaya/io-smtp", branch = "coroutine-v2" }
-io-socks = { git = "https://github.com/pimalaya/io-socks", branch = "master" }
-io-time = { git = "https://github.com/pimalaya/io-time", branch = "master" }
-io-time-std = { git = "https://github.com/pimalaya/io-time-std", branch = "master" }
-pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "coroutine-v2" }
+io-env = { path = "../io-env" }
+io-env-std = { path = "../io-env-std" }
+io-free = { path = "../io-free" }
+io-fs = { path = "../io-fs" }
+io-fs-std = { path = "../io-fs-std" }
+io-gmail = { path = "../io-gmail" }
+io-http = { path = "../io-http" }
+io-imap = { path = "../io-imap" }
+io-jmap = { path = "../io-jmap" }
+io-maildir = { path = "../io-maildir" }
+io-managesieve = { path = "../io-managesieve" }
+io-mbox = { path = "../io-mbox" }
+io-msgraph = { path = "../io-msgraph" }
+io-net = { path = "../io-net" }
+io-net-std = { path = "../io-net-std" }
+io-notify = { path = "../io-notify" }
+io-oauth = { path = "../io-oauth" }
+io-pim = { path = "../io-pim" }
+io-process = { path = "../io-process" }
+io-process-std = { path = "../io-process-std" }
+io-random = { path = "../io-random" }
+io-random-std = { path = "../io-random-std" }
+io-smtp = { path = "../io-smtp" }
+io-socks = { path = "../io-socks" }
+io-time = { path = "../io-time" }
+io-time-std = { path = "../io-time-std" }
+pimalaya-config = { path = "../config" }

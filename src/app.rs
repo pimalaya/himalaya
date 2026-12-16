@@ -12,9 +12,9 @@
 //! handles into it. What reaches no network (the configuration loader, the
 //! secret commands, the local stores) runs on [`App::local`].
 //!
-//! A send on the App of an IMAP session adds its SMTP profile then
+//! A send on the App of a storage adds its SMTP profile then
 //! (`NetHostStd::profile_add`), so the `smtp` proxy's password command runs
-//! at the send, never when the session opens.
+//! at the send, never when the storage opens.
 
 #[cfg(network)]
 use std::sync::Arc;

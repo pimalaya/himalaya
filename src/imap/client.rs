@@ -51,10 +51,6 @@ pub struct ImapClient {
     pub app: App<'static>,
     /// The session, a handle into the catalogue's net module.
     pub session: ImapSession,
-    /// How the session connected, which a send filing its copy reopens
-    /// nothing with.
-    #[cfg(feature = "smtp")]
-    pub transport: ImapSessionTransport,
     capabilities: Vec<Capability<'static>>,
     sort_fallback: Option<bool>,
 }
@@ -62,9 +58,6 @@ pub struct ImapClient {
 impl ImapClient {
     /// Resolves the credentials of `config` into `secrets`, then opens the
     /// session with the settings of the `imap` block alone.
-    ///
-    /// A send filing its copy here adds the [`net::SMTP`] profile to the
-    /// catalogue's net module at the send (`NetHostStd::profile_add`).
     pub fn new(config: ImapConfig, secrets: &mut SecretResolver) -> Result<Self> {
         secret::resolve(secrets, imap_secrets(&config)?)?;
         let backend = NetBackend {
@@ -113,8 +106,6 @@ impl ImapClient {
         Ok(Self {
             app,
             session,
-            #[cfg(feature = "smtp")]
-            transport,
             capabilities,
             sort_fallback,
         })

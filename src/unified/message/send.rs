@@ -1,19 +1,12 @@
 //! # Message send
 //!
 //! The `message send` command, pushing a raw RFC 5322 message through the
-//! account's outgoing backend.
+//! account's outgoing backend over the PIM contract
+//! ([`crate::pim::message_send`]).
 
-use anyhow::Result;
 use clap::Parser;
-use pimalaya_cli::printer::Printer;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        client::EmailClient,
-        message::{arg::MessageArg, handler},
-    },
-};
+use crate::unified::message::arg::MessageArg;
 
 /// Send a raw RFC 5322 message as it is.
 ///
@@ -39,18 +32,4 @@ pub struct MessageSendCommand {
     pub no_save: bool,
     #[command(flatten)]
     pub message: MessageArg,
-}
-
-impl MessageSendCommand {
-    /// Sends the message, saving a copy when asked.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let raw = self.message.parse()?;
-        let save = account.resolve_save(self.save.as_deref(), self.no_save, true);
-        handler::route(printer, account, client, raw, save, true)
-    }
 }
