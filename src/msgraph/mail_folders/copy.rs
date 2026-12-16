@@ -8,7 +8,7 @@ use clap::Parser;
 use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, receipt::IdReceipt};
 
 /// Copy a Microsoft Graph mail folder into another folder (`POST
 /// /me/mailFolders/{id}/copy`).
@@ -24,10 +24,10 @@ pub struct MsgraphMailFolderCopyCommand {
 
 impl MsgraphMailFolderCopyCommand {
     /// Copies the folder into the destination one.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let folder = client
             .app
-            .msgraph_mail_folder_copy(&mut client.session, &self.id, &self.destination)?
+            .msgraph_mail_folder_copy(client.session, &self.id, &self.destination)?
             .response;
 
         printer.out(IdReceipt {

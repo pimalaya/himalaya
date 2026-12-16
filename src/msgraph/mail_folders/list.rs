@@ -26,8 +26,8 @@ use crate::{
     account::context::Account,
     listing,
     msgraph::{
-        client::MsgraphClient,
         messages::list::{next_page, raw_page, resume, skip_of},
+        raw::MsgraphRaw,
     },
     unified::backend::Backend,
 };
@@ -64,7 +64,7 @@ impl MsgraphMailFolderListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
         let params = MsgraphMailFolderListParams {
             top: self.top,

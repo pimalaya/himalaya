@@ -8,7 +8,7 @@ use clap::Parser;
 use io_msgraph::v1::{client::MsgraphRun, rest::users::mail_folders::MsgraphMailFolder};
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, receipt::IdReceipt};
 
 /// Rename a Microsoft Graph mail folder (`PATCH /me/mailFolders/{id}`).
 #[derive(Debug, Parser)]
@@ -23,14 +23,14 @@ pub struct MsgraphMailFolderRenameCommand {
 
 impl MsgraphMailFolderRenameCommand {
     /// Patches the display name of the folder.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let folder = MsgraphMailFolder {
             display_name: self.name.clone(),
             ..Default::default()
         };
         client
             .app
-            .msgraph_mail_folder_update(&mut client.session, &self.id, &folder)?;
+            .msgraph_mail_folder_update(client.session, &self.id, &folder)?;
 
         printer.out(IdReceipt {
             id: self.id,

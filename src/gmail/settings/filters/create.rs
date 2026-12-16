@@ -11,7 +11,7 @@ use io_gmail::v1::{
 };
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Create a Gmail filter (users.settings.filters.create).
 #[derive(Debug, Parser)]
@@ -47,7 +47,7 @@ pub struct GmailSettingsFilterCreateCommand {
 
 impl GmailSettingsFilterCreateCommand {
     /// Creates the filter and reports its new id.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let filter = GmailFilter {
             id: String::new(),
             criteria: Some(GmailFilterCriteria {
@@ -69,9 +69,7 @@ impl GmailSettingsFilterCreateCommand {
             }),
         };
 
-        let created = client
-            .app
-            .gmail_filter_create(&mut client.session, &filter)?;
+        let created = client.app.gmail_filter_create(client.session, &filter)?;
 
         printer.out(IdReceipt {
             id: created.id,

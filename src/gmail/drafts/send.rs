@@ -7,7 +7,7 @@ use clap::Parser;
 use io_gmail::v1::{client::GmailRun, rest::drafts::GmailDraft};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Send a Gmail draft (users.drafts.send).
 #[derive(Debug, Parser)]
@@ -19,13 +19,13 @@ pub struct GmailDraftSendCommand {
 
 impl GmailDraftSendCommand {
     /// Sends the draft and reports the message it became.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let draft = GmailDraft {
             id: self.id.clone(),
             message: None,
         };
 
-        let message_id = client.app.gmail_draft_send(&mut client.session, &draft)?;
+        let message_id = client.app.gmail_draft_send(client.session, &draft)?;
 
         printer.out(IdReceipt {
             id: message_id.id,

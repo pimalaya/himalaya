@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    gmail::{client::GmailClient, settings::convert::yes_no},
+    gmail::{raw::GmailRaw, settings::convert::yes_no},
     unified::message::read::sanitize_body,
 };
 
@@ -24,7 +24,7 @@ pub struct GmailSettingsVacationGetCommand;
 
 impl GmailSettingsVacationGetCommand {
     /// Fetches the vacation responder and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let settings = client.raw_get(&["settings", "vacation"])?;
         printer.out(GmailSettingsVacationGetOutput(Value::Object(settings)))
     }

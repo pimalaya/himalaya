@@ -10,7 +10,7 @@ use io_gmail::v1::{
 };
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Create a Gmail forwarding address
 /// (users.settings.forwardingAddresses.create).
@@ -23,7 +23,7 @@ pub struct GmailSettingsForwardingAddressCreateCommand {
 
 impl GmailSettingsForwardingAddressCreateCommand {
     /// Registers the forwarding address and reports its status.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let address = GmailForwardingAddress {
             forwarding_email: self.email.clone(),
             verification_status: None,
@@ -31,7 +31,7 @@ impl GmailSettingsForwardingAddressCreateCommand {
 
         let created = client
             .app
-            .gmail_forwarding_address_create(&mut client.session, &address)?;
+            .gmail_forwarding_address_create(client.session, &address)?;
 
         printer.out(IdReceipt {
             id: created.forwarding_email,

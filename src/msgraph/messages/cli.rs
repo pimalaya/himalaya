@@ -9,7 +9,6 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     msgraph::{
-        client::MsgraphClient,
         messages::{
             copy::MsgraphMessageCopyCommand, create::MsgraphMessageCreateCommand,
             delete::MsgraphMessageDeleteCommand, get::MsgraphMessageGetCommand,
@@ -17,6 +16,7 @@ use crate::{
             send::MsgraphMessageSendCommand, send_draft::MsgraphMessageSendDraftCommand,
             update::MsgraphMessageUpdateCommand,
         },
+        raw::MsgraphRaw,
     },
 };
 
@@ -43,7 +43,7 @@ impl MsgraphMessagesCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

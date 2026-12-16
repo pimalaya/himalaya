@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::gmail::{client::GmailClient, labels::list::label_cells};
+use crate::gmail::{labels::list::label_cells, raw::GmailRaw};
 
 /// Get a Gmail label by identifier (users.labels.get).
 ///
@@ -25,7 +25,7 @@ pub struct GmailLabelGetCommand {
 
 impl GmailLabelGetCommand {
     /// Fetches the label and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let label = client.raw_get(&["labels", &self.id])?;
         printer.out(GmailLabelGetOutput(Value::Object(label)))
     }

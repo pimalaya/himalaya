@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::msgraph::client::MsgraphClient;
+use crate::msgraph::raw::MsgraphRaw;
 
 /// Get the Microsoft Graph user profile (`GET /me`).
 ///
@@ -21,7 +21,7 @@ pub struct MsgraphProfileGetCommand;
 
 impl MsgraphProfileGetCommand {
     /// Fetches the signed-in user and prints the profile.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let user = client.raw_get(&[])?;
         printer.out(MsgraphProfileOutput(user))
     }

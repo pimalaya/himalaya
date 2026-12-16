@@ -14,9 +14,9 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::gmail::{
-    client::{GmailClient, raw_url},
     format::{FormatArg, snippet_text},
     messages::get::message_headers,
+    raw::{GmailRaw, raw_url},
 };
 
 /// Get a single Gmail thread with all its messages
@@ -45,7 +45,7 @@ pub struct GmailThreadGetCommand {
 
 impl GmailThreadGetCommand {
     /// Fetches the thread and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let url = self.url(&client.session.user_id)?;
         let thread = client.raw_get_at(url)?;
 

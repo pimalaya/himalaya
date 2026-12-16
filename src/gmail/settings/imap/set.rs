@@ -8,7 +8,7 @@ use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::gmail::{
-    client::GmailClient,
+    raw::GmailRaw,
     settings::convert::{ExpungeBehaviorArg, enabled_flag},
     settings::imap::get::GmailSettingsImapGetOutput,
     settings::raw_put,
@@ -40,8 +40,8 @@ pub struct GmailSettingsImapSetCommand {
 
 impl GmailSettingsImapSetCommand {
     /// Applies the IMAP settings.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let mut settings = client.app.gmail_imap_get(&mut client.session)?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        let mut settings = client.app.gmail_imap_get(client.session)?;
 
         if let Some(enabled) = enabled_flag(self.enable, self.disable) {
             settings.enabled = enabled;

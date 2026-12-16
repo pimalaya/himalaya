@@ -7,9 +7,7 @@ use clap::Parser;
 use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{
-    msgraph::client::MsgraphClient, receipt::IdReceipt, unified::message::arg::MessageArg,
-};
+use crate::{msgraph::raw::MsgraphRaw, receipt::IdReceipt, unified::message::arg::MessageArg};
 
 /// Create a Microsoft Graph draft message from raw MIME (`POST
 /// /me/messages`).
@@ -25,11 +23,11 @@ pub struct MsgraphMessageCreateCommand {
 
 impl MsgraphMessageCreateCommand {
     /// Creates the draft from the given MIME bytes.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let raw = self.message.parse()?;
         let message = client
             .app
-            .msgraph_message_create_mime(&mut client.session, self.folder.as_deref(), &raw)?
+            .msgraph_message_create_mime(client.session, self.folder.as_deref(), &raw)?
             .response;
         printer.out(IdReceipt {
             id: message.id,

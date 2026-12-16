@@ -23,7 +23,7 @@ use pimalaya_cli::{
 use pimalaya_config::toml::{ConfigMissingError, TomlConfig};
 
 #[cfg(feature = "gmail")]
-use crate::gmail::{cli::GmailCommand, client::build_gmail_client};
+use crate::gmail::cli::{GmailCommand, gmail_account_open};
 #[cfg(feature = "imap")]
 use crate::imap::cli::{ImapCommand, imap_account_open};
 #[cfg(feature = "jmap")]
@@ -33,7 +33,7 @@ use crate::maildir::cli::{MaildirCommand, maildir_account_open};
 #[cfg(feature = "mbox")]
 use crate::mbox::cli::{MboxCommand, mbox_account_open};
 #[cfg(feature = "msgraph")]
-use crate::msgraph::{cli::MsgraphCommand, client::build_msgraph_client};
+use crate::msgraph::cli::{MsgraphCommand, msgraph_account_open};
 #[cfg(any(backend, feature = "smtp"))]
 use crate::pim;
 #[cfg(feature = "pimdir")]
@@ -272,7 +272,7 @@ impl Command {
                 account.run(
                     printer,
                     &mut session.gmail,
-                    build_gmail_client,
+                    gmail_account_open,
                     |printer, account, client| cmd.execute(printer, account, client),
                 )
             }),
@@ -281,7 +281,7 @@ impl Command {
                 account.run(
                     printer,
                     &mut session.msgraph,
-                    build_msgraph_client,
+                    msgraph_account_open,
                     |printer, account, client| cmd.execute(printer, account, client),
                 )
             }),

@@ -13,7 +13,7 @@ use secrecy::SecretString;
 use serde_json::Value;
 
 use crate::{
-    gmail::client::GmailClient,
+    gmail::raw::GmailRaw,
     raw_json::{RawJsonOutput, api_url},
 };
 
@@ -45,7 +45,7 @@ impl GmailRequestCommand {
     }
 
     /// Sends the request and prints the raw response.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let request = self.request(&client.session.http_auth)?;
         let response: Value = client.send(request)?;
         printer.out(RawJsonOutput { response })

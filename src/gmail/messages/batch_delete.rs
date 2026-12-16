@@ -8,7 +8,7 @@ use clap::Parser;
 use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdsReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdsReceipt};
 
 /// Permanently delete several Gmail messages at once
 /// (users.messages.batchDelete).
@@ -21,10 +21,10 @@ pub struct GmailMessageBatchDeleteCommand {
 
 impl GmailMessageBatchDeleteCommand {
     /// Deletes every named message for good.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         client
             .app
-            .gmail_message_batch_delete(&mut client.session, &self.ids)?;
+            .gmail_message_batch_delete(client.session, &self.ids)?;
 
         printer.out(IdsReceipt {
             ids: self.ids,

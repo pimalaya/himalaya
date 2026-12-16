@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::gmail::client::GmailClient;
+use crate::gmail::raw::GmailRaw;
 
 /// Get the Gmail display language settings.
 #[derive(Debug, Parser)]
@@ -21,7 +21,7 @@ pub struct GmailSettingsLanguageGetCommand;
 
 impl GmailSettingsLanguageGetCommand {
     /// Fetches the display language and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let settings = client.raw_get(&["settings", "language"])?;
         printer.out(GmailSettingsLanguageGetOutput(Value::Object(settings)))
     }

@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     account::context::Account,
-    gmail::{client::GmailClient, format::str_of},
+    gmail::{format::str_of, raw::GmailRaw},
     unified::backend::Backend,
 };
 
@@ -56,7 +56,7 @@ impl GmailMessagesListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let params = GmailMessageListParams {
             q: self.query.as_deref(),
@@ -134,7 +134,7 @@ impl fmt::Display for GmailMessageListOutput {
 mod tests {
     use serde_json::{Value, json};
 
-    use crate::gmail::{client::raw_page, messages::list::GmailMessageListOutput};
+    use crate::gmail::{messages::list::GmailMessageListOutput, raw::raw_page};
 
     /// The output of the page Gmail sent as `page`.
     fn output(page: Value) -> Value {

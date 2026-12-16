@@ -12,7 +12,7 @@ use io_msgraph::v1::{
 };
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, receipt::IdReceipt};
 
 /// Update a Microsoft Graph message (`PATCH /me/messages/{id}`): mark
 /// read/unread, set importance or replace categories.
@@ -47,7 +47,7 @@ pub struct MsgraphMessageUpdateCommand {
 
 impl MsgraphMessageUpdateCommand {
     /// Applies the patches to the message.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let mut patch = MsgraphMessage::default();
 
         if self.read {
@@ -68,7 +68,7 @@ impl MsgraphMessageUpdateCommand {
 
         let message = client
             .app
-            .msgraph_message_update(&mut client.session, &self.id, &patch)?
+            .msgraph_message_update(client.session, &self.id, &patch)?
             .response;
 
         printer.out(IdReceipt {

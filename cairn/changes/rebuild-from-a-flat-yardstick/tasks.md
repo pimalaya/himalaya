@@ -76,4 +76,7 @@ change: rebuild-from-a-flat-yardstick
   - [x] SMTP: the raw `smtp` commands and `account check` on the binding session, src/smtp/client.rs unreferenced (2026-12-16)
   - [x] Maildir: the raw `maildir` commands and `account check` on the binding store, src/maildir/client.rs and src/maildir/backend.rs unreferenced (2026-12-16)
   - [x] mbox: the raw `mbox` commands on the binding store, their v3 cache kept in src/mbox/cache.rs, src/mbox/client.rs and src/mbox/backend.rs unreferenced (2026-12-16)
+  - [x] Gmail: the raw `gmail` commands and `account check` on the binding session, `vacation` back on their slot as in v3, src/gmail/client.rs unreferenced; offline parity 332 of 332 with Graph (2026-12-16)
+  - [x] Graph: the raw `msgraph` commands and `account check` on the binding session, the listing rows on the binding's envelope, src/msgraph/client.rs and src/msgraph/backend.rs unreferenced (2026-12-16)
+  - [ ] Live parity of the raw `gmail` and `msgraph` commands, `vacation` and `account check` on the Google and Microsoft test accounts: plan in the journal, waits on the owner's grant
 - [ ] Git pins, relock, spec fold and log

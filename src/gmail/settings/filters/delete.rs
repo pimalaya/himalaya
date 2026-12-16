@@ -8,7 +8,7 @@ use clap::Parser;
 use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Delete a Gmail filter (users.settings.filters.delete).
 #[derive(Debug, Parser)]
@@ -20,10 +20,8 @@ pub struct GmailSettingsFilterDeleteCommand {
 
 impl GmailSettingsFilterDeleteCommand {
     /// Deletes the filter.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        client
-            .app
-            .gmail_filter_delete(&mut client.session, &self.id)?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        client.app.gmail_filter_delete(client.session, &self.id)?;
 
         printer.out(IdReceipt {
             id: self.id,

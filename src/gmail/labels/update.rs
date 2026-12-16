@@ -7,7 +7,7 @@ use clap::Parser;
 use io_gmail::v1::{client::GmailRun, rest::labels::GmailLabel};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Rename a Gmail label (users.labels.patch).
 ///
@@ -24,9 +24,9 @@ pub struct GmailLabelUpdateCommand {
 
 impl GmailLabelUpdateCommand {
     /// Renames the label.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let label = self.patch();
-        client.app.gmail_label_patch(&mut client.session, &label)?;
+        client.app.gmail_label_patch(client.session, &label)?;
 
         printer.out(IdReceipt {
             id: self.id,

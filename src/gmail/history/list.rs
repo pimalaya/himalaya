@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::{account::context::Account, gmail::client::GmailClient, unified::backend::Backend};
+use crate::{account::context::Account, gmail::raw::GmailRaw, unified::backend::Backend};
 
 /// List the changes applied to the mailbox since a given history id.
 ///
@@ -52,7 +52,7 @@ impl GmailHistoryListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let types: Vec<GmailHistoryType> =
             self.history_types.iter().copied().map(Into::into).collect();

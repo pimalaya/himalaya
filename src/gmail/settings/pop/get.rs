@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::gmail::{
-    client::GmailClient,
+    raw::GmailRaw,
     settings::convert::{access_window_wire, disposition_wire},
 };
 
@@ -23,7 +23,7 @@ pub struct GmailSettingsPopGetCommand;
 
 impl GmailSettingsPopGetCommand {
     /// Fetches the POP settings and prints them.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let settings = client.raw_get(&["settings", "pop"])?;
         printer.out(GmailSettingsPopGetOutput(Value::Object(settings)))
     }

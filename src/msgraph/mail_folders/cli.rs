@@ -9,13 +9,13 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     msgraph::{
-        client::MsgraphClient,
         mail_folders::{
             child_folders::MsgraphChildFoldersListCommand, copy::MsgraphMailFolderCopyCommand,
             create::MsgraphMailFolderCreateCommand, delete::MsgraphMailFolderDeleteCommand,
             get::MsgraphMailFolderGetCommand, list::MsgraphMailFolderListCommand,
             r#move::MsgraphMailFolderMoveCommand, rename::MsgraphMailFolderRenameCommand,
         },
+        raw::MsgraphRaw,
     },
 };
 
@@ -42,7 +42,7 @@ impl MsgraphMailFoldersCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

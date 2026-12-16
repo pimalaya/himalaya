@@ -12,7 +12,7 @@ use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{msgraph::client::MsgraphClient, unified::message::arg::MessageArg};
+use crate::{msgraph::raw::MsgraphRaw, unified::message::arg::MessageArg};
 
 /// Send a Microsoft Graph message from raw MIME (`POST /me/sendMail`);
 /// Graph saves it to Sent Items.
@@ -24,11 +24,9 @@ pub struct MsgraphMessageSendCommand {
 
 impl MsgraphMessageSendCommand {
     /// Sends the given MIME bytes.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let raw = self.message.parse()?;
-        client
-            .app
-            .msgraph_mail_send_mime(&mut client.session, &raw)?;
+        client.app.msgraph_mail_send_mime(client.session, &raw)?;
         printer.out(MsgraphMessageSendOutput { id: None })
     }
 }

@@ -21,7 +21,6 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     gmail::{
-        client::GmailClient,
         messages::{
             batch_delete::GmailMessageBatchDeleteCommand,
             batch_modify::GmailMessageBatchModifyCommand, delete::GmailMessageDeleteCommand,
@@ -30,6 +29,7 @@ use crate::{
             modify::GmailMessageModifyCommand, send::GmailMessageSendCommand,
             trash::GmailMessageTrashCommand, untrash::GmailMessageUntrashCommand,
         },
+        raw::GmailRaw,
     },
 };
 
@@ -57,7 +57,7 @@ impl GmailMessagesCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

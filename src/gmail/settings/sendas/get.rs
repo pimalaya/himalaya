@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     gmail::{
-        client::GmailClient,
+        raw::GmailRaw,
         settings::convert::{verification_status_wire, yes_no},
     },
     unified::message::read::sanitize_body,
@@ -31,7 +31,7 @@ pub struct GmailSettingsSendAsGetCommand {
 
 impl GmailSettingsSendAsGetCommand {
     /// Fetches the send-as alias and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let send_as = client.raw_get(&["settings", "sendAs", &self.email])?;
         printer.out(GmailSettingsSendAsGetOutput(Value::Object(send_as)))
     }

@@ -10,7 +10,7 @@ use clap::Parser;
 use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, output::write_bytes_or_save};
+use crate::{msgraph::raw::MsgraphRaw, output::write_bytes_or_save};
 
 /// Download an attachment's content (`GET
 /// /me/messages/{id}/attachments/{aid}/$value`), then print or save its
@@ -30,10 +30,10 @@ pub struct MsgraphAttachmentGetCommand {
 
 impl MsgraphAttachmentGetCommand {
     /// Downloads the attachment and writes or prints its bytes.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let bytes = client
             .app
-            .msgraph_attachment_get_raw(&mut client.session, &self.message_id, &self.id)?
+            .msgraph_attachment_get_raw(client.session, &self.message_id, &self.id)?
             .response;
 
         write_bytes_or_save(

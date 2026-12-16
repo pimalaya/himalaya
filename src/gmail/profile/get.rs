@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::gmail::client::GmailClient;
+use crate::gmail::raw::GmailRaw;
 
 /// Get the Gmail profile: email address, message/thread totals and the
 /// current history id.
@@ -22,7 +22,7 @@ pub struct GmailProfileGetCommand;
 
 impl GmailProfileGetCommand {
     /// Fetches the profile and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let profile = client.raw_get(&["profile"])?;
         printer.out(GmailProfileOutput(Value::Object(profile)))
     }

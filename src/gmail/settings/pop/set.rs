@@ -8,7 +8,7 @@ use io_gmail::v1::rest::settings::GmailPopSettings;
 use pimalaya_cli::printer::Printer;
 
 use crate::gmail::{
-    client::GmailClient,
+    raw::GmailRaw,
     settings::convert::{DispositionArg, PopAccessWindowArg},
     settings::pop::get::GmailSettingsPopGetOutput,
     settings::raw_put,
@@ -27,7 +27,7 @@ pub struct GmailSettingsPopSetCommand {
 
 impl GmailSettingsPopSetCommand {
     /// Applies the POP settings.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let settings = GmailPopSettings {
             access_window: self.access_window.map(Into::into),
             disposition: self.disposition.map(Into::into),

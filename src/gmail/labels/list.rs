@@ -12,9 +12,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::{
-    account::context::Account, gmail::client::GmailClient, listing, unified::backend::Backend,
-};
+use crate::{account::context::Account, gmail::raw::GmailRaw, listing, unified::backend::Backend};
 
 /// List all Gmail labels (users.labels.list).
 ///
@@ -29,7 +27,7 @@ impl GmailLabelsListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let page = client.raw_list_at(&["labels"], "labels", Vec::new())?;
 

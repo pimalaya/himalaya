@@ -8,7 +8,7 @@ use clap::Parser;
 use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Delete a Gmail delegate (users.settings.delegates.delete).
 #[derive(Debug, Parser)]
@@ -20,10 +20,10 @@ pub struct GmailSettingsDelegateDeleteCommand {
 
 impl GmailSettingsDelegateDeleteCommand {
     /// Removes the delegate.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         client
             .app
-            .gmail_delegate_delete(&mut client.session, &self.email)?;
+            .gmail_delegate_delete(client.session, &self.email)?;
 
         printer.out(IdReceipt {
             id: self.email,

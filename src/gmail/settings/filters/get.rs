@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::gmail::{
-    client::GmailClient,
+    raw::GmailRaw,
     settings::filters::summary::{action_summary, criteria_summary},
 };
 
@@ -28,7 +28,7 @@ pub struct GmailSettingsFilterGetCommand {
 
 impl GmailSettingsFilterGetCommand {
     /// Fetches the filter and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let filter = client.raw_get(&["settings", "filters", &self.id])?;
         printer.out(GmailSettingsFilterGetOutput(Value::Object(filter)))
     }

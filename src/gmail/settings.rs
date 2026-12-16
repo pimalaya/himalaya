@@ -24,7 +24,7 @@ use secrecy::SecretString;
 use crate::{
     account::context::Account,
     gmail::{
-        client::GmailClient,
+        raw::GmailRaw,
         settings::{
             autoforwarding::GmailSettingsAutoForwardingCommand,
             delegates::GmailSettingsDelegatesCommand, filters::GmailSettingsFiltersCommand,
@@ -71,7 +71,7 @@ impl GmailSettingsCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::Vacation(cmd) => cmd.execute(printer, account, client),
@@ -90,7 +90,7 @@ impl GmailSettingsCommand {
 /// Replaces the settings at `users/<user>/settings/<path>`, returning
 /// Gmail's answer as sent.
 pub(crate) fn raw_put(
-    client: &mut GmailClient,
+    client: &mut GmailRaw<'_>,
     path: &str,
     settings: &impl serde::Serialize,
 ) -> Result<serde_json::Value> {

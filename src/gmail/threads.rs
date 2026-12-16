@@ -16,7 +16,7 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     gmail::{
-        client::GmailClient,
+        raw::GmailRaw,
         threads::{
             delete::GmailThreadDeleteCommand, get::GmailThreadGetCommand,
             list::GmailThreadsListCommand, modify::GmailThreadModifyCommand,
@@ -44,7 +44,7 @@ impl GmailThreadsCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

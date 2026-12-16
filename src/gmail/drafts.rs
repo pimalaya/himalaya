@@ -20,12 +20,12 @@ use serde::Serialize;
 use crate::{
     account::context::Account,
     gmail::{
-        client::GmailClient,
         drafts::{
             create::GmailDraftCreateCommand, delete::GmailDraftDeleteCommand,
             get::GmailDraftGetCommand, list::GmailDraftsListCommand, send::GmailDraftSendCommand,
             update::GmailDraftUpdateCommand,
         },
+        raw::GmailRaw,
     },
 };
 
@@ -48,7 +48,7 @@ impl GmailDraftsCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

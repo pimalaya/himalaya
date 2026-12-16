@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     account::context::Account,
-    msgraph::{client::MsgraphClient, messages::list::raw_page},
+    msgraph::{messages::list::raw_page, raw::MsgraphRaw},
     unified::backend::Backend,
 };
 
@@ -38,7 +38,7 @@ impl MsgraphAttachmentListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
         let path = format!("messages/{}/attachments", path_segment(&self.message_id)?);
         let mut page = raw_page(client, &path, &[])?;

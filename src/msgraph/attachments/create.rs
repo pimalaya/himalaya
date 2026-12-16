@@ -10,7 +10,7 @@ use clap::Parser;
 use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, receipt::IdReceipt};
 
 /// Add a file attachment to a message.
 ///
@@ -35,7 +35,7 @@ pub struct MsgraphAttachmentCreateCommand {
 
 impl MsgraphAttachmentCreateCommand {
     /// Posts the file onto the message as an attachment.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let content = std::fs::read(&self.path)?;
 
         let name = match self.name {
@@ -56,7 +56,7 @@ impl MsgraphAttachmentCreateCommand {
         let attachment = client
             .app
             .msgraph_attachment_create(
-                &mut client.session,
+                client.session,
                 &self.message_id,
                 &name,
                 &content,

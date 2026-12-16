@@ -8,10 +8,13 @@ use std::fmt;
 use anyhow::{Context, Result};
 use clap::Parser;
 use io_http::rfc3986::{query::http_query_serialize, redact::HttpUrlLog};
-use io_msgraph::v1::{
-    page::MsgraphPage,
-    rest::users::messages::{MsgraphMessage, MsgraphRecipient, list::MsgraphMessageListParams},
-    send::{MSGRAPH_API_BASE, MsgraphSendError, path_segment, user_path},
+use io_msgraph::{
+    pim::msgraph_pim_envelope,
+    v1::{
+        page::MsgraphPage,
+        rest::users::messages::{MsgraphMessage, MsgraphRecipient, list::MsgraphMessageListParams},
+        send::{MSGRAPH_API_BASE, MsgraphSendError, path_segment, user_path},
+    },
 };
 use pimalaya_cli::{
     clap::args::PageTokenArg,
@@ -24,9 +27,7 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::{
-    account::context::Account,
-    msgraph::{backend::envelope_from, client::MsgraphClient},
-    unified::{backend::Backend, envelope::list::envelope_cells},
+    account::context::Account, msgraph::raw::MsgraphRaw, pim::Rows, unified::backend::Backend,
 };
 
 /// List Microsoft Graph messages (`GET /me/messages` or, with
@@ -84,7 +85,7 @@ impl MsgraphMessageListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
         let quoted = self.search.as_deref().map(quote_search);
         let search = quoted.as_deref();
@@ -197,13 +198,16 @@ impl fmt::Display for MsgraphMessageListOutput {
             listing.head("Count", &count.to_string());
         }
 
+        let rows = Rows {
+            datetime_fmt: &self.datetime_fmt,
+            local_tz: self.datetime_local_tz,
+            recipient: false,
+        };
         for message in &self.messages {
             let message: MsgraphMessage =
                 serde_json::from_value(message.clone()).unwrap_or_default();
-            let envelope = envelope_from(message);
-            let fmt = &self.datetime_fmt;
-            let cells = envelope_cells(&envelope, fmt, self.datetime_local_tz);
-            listing.items.push(cells);
+            let envelope = msgraph_pim_envelope(message);
+            listing.items.push(rows.row(&envelope));
         }
 
         let count = self.messages.len();
@@ -217,7 +221,7 @@ impl fmt::Display for MsgraphMessageListOutput {
 /// One page of the collection at `path` under the mailbox owner, its items
 /// kept as Graph sent them.
 pub(crate) fn raw_page(
-    client: &mut MsgraphClient,
+    client: &mut MsgraphRaw<'_>,
     path: &str,
     params: &[(String, String)],
 ) -> Result<MsgraphPage<Value>> {
@@ -236,7 +240,7 @@ pub(crate) fn raw_page(
 /// A link off Graph's origin is refused before any request, so the bearer
 /// token never leaves it.
 pub(crate) fn resume<T: DeserializeOwned>(
-    client: &mut MsgraphClient,
+    client: &mut MsgraphRaw<'_>,
     link: &str,
 ) -> Result<MsgraphPage<T>> {
     let page = client

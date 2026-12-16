@@ -10,7 +10,7 @@ use io_gmail::v1::{
 };
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt, unified::message::arg::MessageArg};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt, unified::message::arg::MessageArg};
 
 /// Send a Gmail message (users.messages.send).
 #[derive(Debug, Parser)]
@@ -21,15 +21,13 @@ pub struct GmailMessageSendCommand {
 
 impl GmailMessageSendCommand {
     /// Sends the message and reports the id it landed under.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let raw = self.message.parse()?;
         let message = GmailMessage {
             raw: Some(encode_raw(&raw)),
             ..Default::default()
         };
-        let id = client
-            .app
-            .gmail_message_send(&mut client.session, &message)?;
+        let id = client.app.gmail_message_send(client.session, &message)?;
         printer.out(IdReceipt {
             id: id.id,
             done: "Gmail message successfully sent",

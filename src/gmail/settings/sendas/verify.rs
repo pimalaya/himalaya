@@ -8,7 +8,7 @@ use clap::Parser;
 use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Send a verification e-mail for a Gmail send-as alias
 /// (settings.sendAs.verify).
@@ -21,10 +21,10 @@ pub struct GmailSettingsSendAsVerifyCommand {
 
 impl GmailSettingsSendAsVerifyCommand {
     /// Asks Gmail to send the alias its verification mail.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         client
             .app
-            .gmail_send_as_verify(&mut client.session, &self.email)?;
+            .gmail_send_as_verify(client.session, &self.email)?;
 
         printer.out(IdReceipt {
             id: self.email,

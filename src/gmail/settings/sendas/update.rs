@@ -8,7 +8,7 @@ use clap::Parser;
 use io_gmail::v1::{client::GmailRun, rest::settings::send_as::GmailSendAs};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Update a Gmail send-as alias (settings.sendAs.update/patch).
 #[derive(Debug, Parser)]
@@ -36,7 +36,7 @@ pub struct GmailSettingsSendAsUpdateCommand {
 
 impl GmailSettingsSendAsUpdateCommand {
     /// Applies the patches to the send-as alias.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let send_as = GmailSendAs {
             send_as_email: self.email.clone(),
             display_name: self.display_name,
@@ -49,11 +49,11 @@ impl GmailSettingsSendAsUpdateCommand {
         if self.patch {
             client
                 .app
-                .gmail_send_as_patch(&mut client.session, &self.email, &send_as)?;
+                .gmail_send_as_patch(client.session, &self.email, &send_as)?;
         } else {
             client
                 .app
-                .gmail_send_as_update(&mut client.session, &self.email, &send_as)?;
+                .gmail_send_as_update(client.session, &self.email, &send_as)?;
         }
 
         printer.out(IdReceipt {

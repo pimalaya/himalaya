@@ -7,7 +7,7 @@ use clap::Parser;
 use io_gmail::v1::{client::GmailRun, rest::labels::GmailLabel};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Create a Gmail label (users.labels.create).
 #[derive(Debug, Parser)]
@@ -19,12 +19,12 @@ pub struct GmailLabelCreateCommand {
 
 impl GmailLabelCreateCommand {
     /// Creates the label and reports its new id.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let label = GmailLabel {
             name: self.name.clone(),
             ..Default::default()
         };
-        let label = client.app.gmail_label_create(&mut client.session, &label)?;
+        let label = client.app.gmail_label_create(client.session, &label)?;
 
         printer.out(IdReceipt {
             id: label.id,

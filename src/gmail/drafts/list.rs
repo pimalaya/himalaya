@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     account::context::Account,
-    gmail::{client::GmailClient, format::str_of},
+    gmail::{format::str_of, raw::GmailRaw},
     unified::backend::Backend,
 };
 
@@ -51,7 +51,7 @@ impl GmailDraftsListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let params = GmailDraftListParams {
             q: self.query.as_deref(),

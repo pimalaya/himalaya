@@ -15,9 +15,9 @@ use pimalaya_cli::{clap::args::PageTokenArg, printer::Printer};
 use crate::{
     account::context::Account,
     msgraph::{
-        client::MsgraphClient,
         mail_folders::list::MsgraphMailFolderListOutput,
         messages::list::{next_page, raw_page, resume, skip_of},
+        raw::MsgraphRaw,
     },
 };
 
@@ -59,7 +59,7 @@ impl MsgraphChildFoldersListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
         let params = MsgraphMailFolderListParams {
             top: self.top,

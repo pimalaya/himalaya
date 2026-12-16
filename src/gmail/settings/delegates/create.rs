@@ -8,7 +8,7 @@ use clap::Parser;
 use io_gmail::v1::{client::GmailRun, rest::settings::delegates::GmailDelegate};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, receipt::IdReceipt};
 
 /// Create a Gmail delegate (users.settings.delegates.create).
 #[derive(Debug, Parser)]
@@ -20,7 +20,7 @@ pub struct GmailSettingsDelegateCreateCommand {
 
 impl GmailSettingsDelegateCreateCommand {
     /// Creates the delegate and reports its status.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let delegate = GmailDelegate {
             delegate_email: self.email.clone(),
             verification_status: None,
@@ -28,7 +28,7 @@ impl GmailSettingsDelegateCreateCommand {
 
         let created = client
             .app
-            .gmail_delegate_create(&mut client.session, &delegate)?;
+            .gmail_delegate_create(client.session, &delegate)?;
 
         printer.out(IdReceipt {
             id: created.delegate_email,

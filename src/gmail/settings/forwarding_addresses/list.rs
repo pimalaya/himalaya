@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     account::context::Account,
-    gmail::{client::GmailClient, settings::convert::verification_status_wire},
+    gmail::{raw::GmailRaw, settings::convert::verification_status_wire},
     unified::backend::Backend,
 };
 
@@ -33,7 +33,7 @@ impl GmailSettingsForwardingAddressesListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let path = ["settings", "forwardingAddresses"];
         let page = client.raw_list_at(&path, "forwardingAddresses", Vec::new())?;

@@ -15,7 +15,7 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     gmail::{
-        client::GmailClient,
+        raw::GmailRaw,
         settings::delegates::{
             create::GmailSettingsDelegateCreateCommand, delete::GmailSettingsDelegateDeleteCommand,
             get::GmailSettingsDelegateGetCommand, list::GmailSettingsDelegatesListCommand,
@@ -40,7 +40,7 @@ impl GmailSettingsDelegatesCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use anyhow::Result;
+#[cfg(feature = "gmail")]
+use io_gmail::pim::GmailPimBackend;
 #[cfg(feature = "imap")]
 use io_imap::pim::ImapPimBackend;
 #[cfg(feature = "jmap")]
@@ -20,20 +22,20 @@ use io_jmap::pim::JmapPimBackend;
 use io_maildir::pim::MaildirPimBackend;
 #[cfg(feature = "mbox")]
 use io_mbox::pim::MboxPimBackend;
+#[cfg(feature = "msgraph")]
+use io_msgraph::pim::MsgraphPimBackend;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use pimalaya_cli::printer::Printer;
 
 #[cfg(any(
     feature = "imap",
     feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph",
     feature = "maildir",
     feature = "mbox"
 ))]
 use crate::app::App;
-#[cfg(feature = "gmail")]
-use crate::gmail::client::GmailClient;
-#[cfg(feature = "msgraph")]
-use crate::msgraph::client::MsgraphClient;
 #[cfg(any(backend, feature = "smtp"))]
 use crate::pim::Opened;
 #[cfg(feature = "pimdir")]
@@ -57,24 +59,22 @@ pub struct Session<'a> {
     /// The account the unified commands on the PIM contract run over.
     #[cfg(any(backend, feature = "smtp"))]
     pub pim: Option<Opened>,
-    /// The account the `vacation` commands run over, opened on the backend
-    /// keeping the auto-reply, but JMAP's, which shares the `jmap` slot.
-    #[cfg(any(backend, feature = "smtp"))]
-    pub vacation: Option<Opened>,
     /// The binding session of the `imap` commands, apart from the unified
     /// one so that the mailbox they select stays theirs.
     #[cfg(feature = "imap")]
     pub imap: Option<(Account, (ImapPimBackend, App<'static>))>,
-    /// The binding session of the `jmap` commands, apart from the unified
-    /// one as v3 kept its client.
+    /// The binding session of the `jmap` commands, which `vacation` shares,
+    /// apart from the unified one as v3 kept its client.
     #[cfg(feature = "jmap")]
     pub jmap: Option<(Account, (JmapPimBackend, App<'static>))>,
-    /// The client of the `gmail` commands.
+    /// The binding session of the `gmail` commands, which `vacation`
+    /// shares, apart from the unified one as v3 kept its client.
     #[cfg(feature = "gmail")]
-    pub gmail: Option<(Account, GmailClient)>,
-    /// The client of the `msgraph` commands.
+    pub gmail: Option<(Account, (GmailPimBackend, App<'static>))>,
+    /// The binding session of the `msgraph` commands, apart from the
+    /// unified one as v3 kept its client.
     #[cfg(feature = "msgraph")]
-    pub msgraph: Option<(Account, MsgraphClient)>,
+    pub msgraph: Option<(Account, (MsgraphPimBackend, App<'static>))>,
     /// The binding store of the `maildir` commands, apart from the
     /// unified one as v3 kept its client.
     #[cfg(feature = "maildir")]
@@ -141,8 +141,6 @@ impl<'a> Session<'a> {
             account,
             #[cfg(any(backend, feature = "smtp"))]
             pim: None,
-            #[cfg(any(backend, feature = "smtp"))]
-            vacation: None,
             #[cfg(feature = "imap")]
             imap: None,
             #[cfg(feature = "jmap")]

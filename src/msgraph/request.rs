@@ -12,7 +12,7 @@ use secrecy::SecretString;
 use serde_json::Value;
 
 use crate::{
-    msgraph::client::MsgraphClient,
+    msgraph::raw::MsgraphRaw,
     raw_json::{RawJsonOutput, api_url},
 };
 
@@ -43,7 +43,7 @@ impl MsgraphRequestCommand {
     }
 
     /// Sends the request and prints the raw response.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let request = self.request(&client.session.http_auth)?;
         let response: Value = client.raw(request)?.response;
         printer.out(RawJsonOutput { response })

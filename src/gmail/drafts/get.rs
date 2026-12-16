@@ -15,8 +15,8 @@ use url::Url;
 
 use crate::{
     gmail::{
-        client::{GmailClient, raw_url},
         format::{FormatArg, snippet_text, str_of},
+        raw::{GmailRaw, raw_url},
     },
     output::write_bytes_or_save,
 };
@@ -37,7 +37,7 @@ pub struct GmailDraftGetCommand {
 
 impl GmailDraftGetCommand {
     /// Fetches the draft and prints it at the requested detail.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let url = self.url(&client.session.user_id)?;
         let draft = client.raw_get_at(url)?;
 

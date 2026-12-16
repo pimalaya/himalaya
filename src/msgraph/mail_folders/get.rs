@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::{listing, msgraph::client::MsgraphClient};
+use crate::{listing, msgraph::raw::MsgraphRaw};
 
 /// Get a Microsoft Graph mail folder by id (`GET /me/mailFolders/{id}`).
 ///
@@ -25,7 +25,7 @@ pub struct MsgraphMailFolderGetCommand {
 
 impl MsgraphMailFolderGetCommand {
     /// Fetches the folder and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let folder = client.raw_get(&["mailFolders", &self.id])?;
         printer.out(MsgraphMailFolderGetOutput(folder))
     }

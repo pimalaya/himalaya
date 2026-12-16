@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use crate::{
     account::context::Account,
     gmail::{
-        client::GmailClient,
+        raw::GmailRaw,
         settings::filters::summary::{action_summary, criteria_summary},
     },
     unified::backend::Backend,
@@ -35,7 +35,7 @@ impl GmailSettingsFiltersListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let page = client.raw_list_at(&["settings", "filters"], "filter", Vec::new())?;
 

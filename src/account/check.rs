@@ -222,34 +222,40 @@ fn connect_jmap(
     Ok(())
 }
 
-/// Opens a Gmail client and fetches the account profile.
+/// Builds the Gmail session through the binding and fetches the account
+/// profile.
 #[cfg(feature = "gmail")]
 fn connect_gmail(
     gmail_config: &crate::config::gmail::GmailConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
+    use io_free::run::Run;
     use io_gmail::v1::client::GmailRun;
 
-    use crate::gmail::client::GmailClient;
+    use crate::pim::{gmail_open, report};
 
-    let mut client = GmailClient::new(gmail_config.clone(), resolver)?;
-    client.app.gmail_profile_get(&mut client.session)?;
+    let (mut gmail, mut app) = gmail_open(gmail_config.clone(), resolver)?;
+    let session = app.run(|io| gmail.session(io)).map_err(report)?;
+    app.gmail_profile_get(session)?;
 
     Ok(())
 }
 
-/// Opens a Microsoft Graph client and fetches the signed-in user.
+/// Builds the Microsoft Graph session through the binding and fetches the
+/// signed-in user.
 #[cfg(feature = "msgraph")]
 fn connect_msgraph(
     msgraph_config: &crate::config::msgraph::MsgraphConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
+    use io_free::run::Run;
     use io_msgraph::v1::client::MsgraphRun;
 
-    use crate::msgraph::client::MsgraphClient;
+    use crate::pim::{msgraph_open, report};
 
-    let mut client = MsgraphClient::new(msgraph_config.clone(), resolver)?;
-    client.app.msgraph_user_get(&mut client.session)?;
+    let (mut msgraph, mut app) = msgraph_open(msgraph_config.clone(), resolver)?;
+    let session = app.run(|io| msgraph.session(io)).map_err(report)?;
+    app.msgraph_user_get(session)?;
 
     Ok(())
 }

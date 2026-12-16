@@ -238,9 +238,9 @@ fn typed_code(err: &Error) -> Option<ErrorCode> {
         #[cfg(feature = "jmap")]
         crate::jmap::error::refusal_code,
         #[cfg(feature = "gmail")]
-        crate::gmail::client::refusal_code,
+        crate::gmail::error::refusal_code,
         #[cfg(feature = "msgraph")]
-        crate::msgraph::client::refusal_code,
+        crate::msgraph::error::refusal_code,
     ];
 
     err.chain()

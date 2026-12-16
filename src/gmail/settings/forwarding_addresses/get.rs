@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::gmail::{client::GmailClient, settings::convert::verification_status_wire};
+use crate::gmail::{raw::GmailRaw, settings::convert::verification_status_wire};
 
 /// Get a Gmail forwarding address by email address
 /// (users.settings.forwardingAddresses.get).
@@ -26,7 +26,7 @@ pub struct GmailSettingsForwardingAddressGetCommand {
 
 impl GmailSettingsForwardingAddressGetCommand {
     /// Fetches the forwarding address and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let address = client.raw_get(&["settings", "forwardingAddresses", &self.email])?;
         printer.out(GmailSettingsForwardingAddressGetOutput(Value::Object(
             address,

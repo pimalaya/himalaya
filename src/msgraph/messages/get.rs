@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    msgraph::{client::MsgraphClient, messages::list::recipient},
+    msgraph::{messages::list::recipient, raw::MsgraphRaw},
     output::write_bytes_or_save,
 };
 
@@ -33,11 +33,11 @@ pub struct MsgraphMessageGetCommand {
 
 impl MsgraphMessageGetCommand {
     /// Fetches the message, or its raw MIME bytes, and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         if self.raw {
             let bytes = client
                 .app
-                .msgraph_message_get_raw(&mut client.session, &self.id)?
+                .msgraph_message_get_raw(client.session, &self.id)?
                 .response;
             return write_bytes_or_save(printer, None, bytes, "message/rfc822");
         }

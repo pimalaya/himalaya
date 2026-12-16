@@ -94,7 +94,6 @@ use io_pim::{
         flag::{PimFlag, PimFlagIana, PimFlagOp, PimFlagged},
         mailbox::PimMailboxes,
         message::{PimDeletion, PimMessage, PimMessagesDeleted, PimMessagesDone},
-        vacation::{PimVacation, PimVacationPatch},
     },
 };
 #[cfg(feature = "smtp")]
@@ -129,6 +128,8 @@ use crate::config::mbox::{MboxConfig, MboxFormatConfig};
 use crate::config::msgraph::MsgraphConfig;
 #[cfg(feature = "smtp")]
 use crate::config::smtp::SmtpConfig;
+#[cfg(feature = "gmail")]
+use crate::gmail::cli::gmail_account_open;
 #[cfg(feature = "mbox")]
 use crate::mcp;
 #[cfg(any(
@@ -143,6 +144,8 @@ use crate::net::NetBackend;
 use crate::pimdir::{client::PimdirClient, pim::PimdirPimBackend};
 #[cfg(any(feature = "imap", feature = "jmap", feature = "smtp"))]
 use crate::server::parse_server;
+#[cfg(any(feature = "jmap", feature = "gmail"))]
+use crate::unified::vacation::{get::VacationGetOutput, set::VacationSetOutput};
 use crate::{
     account::context::Account,
     app::{App, AppVocab},
@@ -177,7 +180,7 @@ use crate::{
             read::MessageReadCommand,
             send::MessageSendCommand,
         },
-        vacation::{cli::VacationCommand, get::VacationGetOutput, set::VacationSetOutput},
+        vacation::cli::VacationCommand,
     },
 };
 #[cfg(feature = "imap")]
@@ -386,32 +389,6 @@ impl Storage {
                     .await
             }
         }
-    }
-
-    /// Reads the auto-reply, or changes what `patch` names then reads it,
-    /// on Gmail, refused on the others.
-    ///
-    /// JMAP runs on the `jmap` slot. The contract's errors are reported as
-    /// Himalaya's.
-    #[cfg_attr(not(feature = "gmail"), allow(unused_variables, unreachable_code))]
-    async fn vacation(
-        &mut self,
-        io: Io<AppVocab>,
-        account: &str,
-        patch: Option<PimVacationPatch>,
-    ) -> Result<PimVacation> {
-        let vacation: pim::Result<PimVacation> = match (self, patch) {
-            #[cfg(feature = "gmail")]
-            (Self::Gmail(gmail), None) => gmail.vacation_get(io).await,
-            #[cfg(feature = "gmail")]
-            (Self::Gmail(gmail), Some(patch)) => gmail.vacation_set(io, patch).await,
-            #[allow(unreachable_patterns)]
-            _ => {
-                let text = "cannot `vacation`: this build keeps no client for it";
-                return Err(capability::missing(format!("Account `{account}` {text}")));
-            }
-        };
-        vacation.map_err(report)
     }
 }
 
@@ -673,10 +650,10 @@ pub struct Address {
 
 /// How the plain listing prints an envelope: its date format, whether in
 /// the local zone, and whether the recipients stand for the senders.
-struct Rows<'a> {
-    datetime_fmt: &'a str,
-    local_tz: bool,
-    recipient: bool,
+pub(crate) struct Rows<'a> {
+    pub(crate) datetime_fmt: &'a str,
+    pub(crate) local_tz: bool,
+    pub(crate) recipient: bool,
 }
 
 impl Rows<'_> {
@@ -684,7 +661,7 @@ impl Rows<'_> {
     /// its senders or `to` its recipients, its subject.
     ///
     /// The flags read `*` unread, `R` answered, `!` flagged, `@` attachment.
-    fn row(&self, envelope: &PimEnvelope) -> [String; 5] {
+    pub(crate) fn row(&self, envelope: &PimEnvelope) -> [String; 5] {
         let has = |iana| envelope.flags.iter().any(|flag| flag.iana == Some(iana));
         let marks = [
             (!has(PimFlagIana::Seen), '*'),
@@ -1489,8 +1466,9 @@ pub fn attachment(
 /// configured backend `--backend` allows that keeps one.
 ///
 /// Whatever backend stores the mail: refused before anything opens, then
-/// kept by the session for the commands after it, dropped once one fails;
-/// over JMAP the session of the `jmap` commands, as v3 shared its client.
+/// run on the session of the `jmap` or `gmail` commands, as v3 shared its
+/// client, kept for the commands after it and dropped once one fails.
+#[cfg_attr(not(any(feature = "jmap", feature = "gmail")), allow(unused_variables))]
 pub fn vacation(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1499,60 +1477,51 @@ pub fn vacation(
     let account = session.account;
     let (_, name, account_config) = resolve_account(account.config_paths, account.name)?;
     let resolution = Resolution::of(&name, &account_config, account.backend);
-    let capabilities = [Capability::Vacation];
-    resolution.require(&capabilities)?;
+    resolution.require(&[Capability::Vacation])?;
 
-    #[cfg(feature = "jmap")]
-    if resolution.features == Some(Backend::Jmap) {
-        let slot = &mut session.jmap;
-        return account.run(
+    match resolution.features {
+        #[cfg(feature = "jmap")]
+        Some(Backend::Jmap) => account.run(
             printer,
-            slot,
+            &mut session.jmap,
             jmap_account_open,
-            |printer, _, (jmap, app)| {
-                vacation_print(printer, cmd, |patch| {
-                    app.run(|io| async move {
-                        match patch {
-                            None => jmap.vacation_get(io).await.map_err(report),
-                            Some(patch) => jmap.vacation_set(io, patch).await.map_err(report),
-                        }
-                    })
-                })
-            },
-        );
+            |printer, _, (jmap, app)| vacation_print(printer, cmd, jmap, app),
+        ),
+        #[cfg(feature = "gmail")]
+        Some(Backend::Gmail) => account.run(
+            printer,
+            &mut session.gmail,
+            gmail_account_open,
+            |printer, _, (gmail, app)| vacation_print(printer, cmd, gmail, app),
+        ),
+        _ => Err(capability::missing(format!(
+            "Account `{name}` cannot `vacation`: this build keeps no client for it"
+        ))),
     }
-
-    let opened = match &mut session.vacation {
-        Some(opened) => opened,
-        slot => slot.insert(open(account, &capabilities, false)?),
-    };
-    let (app, name) = (&mut opened.app, opened.name.as_str());
-    let storage = stored(&mut opened.storage)?;
-    let result = vacation_print(printer, cmd, |patch| {
-        app.run(|io| storage.vacation(io, name, patch))
-    });
-
-    if result.is_err() {
-        session.vacation = None;
-    }
-
-    result
 }
 
-/// Prints the auto-reply `vacation` reads, or changes with the patch of a
-/// `set` then reads.
-fn vacation_print(
+/// Prints the auto-reply `vacation` reads on `backend`, or changes with
+/// the patch of a `set` then reads.
+#[cfg(any(feature = "jmap", feature = "gmail"))]
+fn vacation_print<B>(
     printer: &mut impl Printer,
     cmd: VacationCommand,
-    vacation: impl FnOnce(Option<PimVacationPatch>) -> Result<PimVacation>,
-) -> Result<()> {
+    backend: &mut B,
+    app: &mut App<'static>,
+) -> Result<()>
+where
+    B: PimVacationGet<AppVocab> + PimVacationSet<AppVocab>,
+{
     match cmd {
         VacationCommand::Get(_) => {
-            let vacation = vacation(None)?.into();
+            let vacation = app.run(|io| backend.vacation_get(io)).map_err(report)?;
+            let vacation = vacation.into();
             printer.out(VacationGetOutput { vacation })
         }
         VacationCommand::Set(cmd) => {
-            let vacation = vacation(Some(cmd.patch()))?.into();
+            let patch = cmd.patch();
+            let vacation = app.run(|io| backend.vacation_set(io, patch));
+            let vacation = vacation.map_err(report)?.into();
             printer.out(VacationSetOutput { vacation })
         }
     }
@@ -1747,11 +1716,7 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
     #[cfg(feature = "smtp")]
     let smtp = account_config.smtp.take();
 
-    let backend = match capabilities {
-        [Capability::Vacation] => resolution.features,
-        _ => resolution.storage,
-    };
-    let (storage, mut app, limit) = match backend {
+    let (storage, mut app, limit) = match resolution.storage {
         #[cfg(feature = "maildir")]
         Some(Backend::Maildir) => {
             let config = account_config.maildir.take();
@@ -2181,6 +2146,19 @@ fn gmail_backend(
     ))
 }
 
+/// Builds the session of a `gmail` block through its binding, no request
+/// sent, for the raw `gmail` commands, `vacation` and `account check`.
+#[cfg(feature = "gmail")]
+pub fn gmail_open(
+    config: GmailConfig,
+    resolver: &mut SecretResolver,
+) -> Result<(GmailPimBackend, App<'static>)> {
+    let (mut gmail, mut app) = gmail_backend(config, resolver, &Arc::default())?;
+    app.buffers = ReadBuffers::new(BUFFER_SIZE, 16 * HTTP_DEFAULT_MAX_HEADERS_LEN);
+    app.run(|io| gmail.session(io)).map_err(report)?;
+    Ok((gmail, app))
+}
+
 /// The library configuration of an `msgraph` block, with the App on its
 /// network settings.
 ///
@@ -2216,6 +2194,19 @@ fn msgraph_backend(
         },
         App::open(view),
     ))
+}
+
+/// Builds the session of an `msgraph` block through its binding, no
+/// request sent, for the raw `msgraph` commands and `account check`.
+#[cfg(feature = "msgraph")]
+pub fn msgraph_open(
+    config: MsgraphConfig,
+    resolver: &mut SecretResolver,
+) -> Result<(MsgraphPimBackend, App<'static>)> {
+    let (mut msgraph, mut app) = msgraph_backend(config, resolver, &Arc::default())?;
+    app.buffers = ReadBuffers::new(BUFFER_SIZE, 16 * HTTP_DEFAULT_MAX_HEADERS_LEN);
+    app.run(|io| msgraph.session(io)).map_err(report)?;
+    Ok((msgraph, app))
 }
 
 /// The contract's view of a secret, the value of a command, resolved,

@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::gmail::{
-    client::GmailClient,
+    raw::GmailRaw,
     settings::convert::{disposition_wire, yes_no},
 };
 
@@ -24,7 +24,7 @@ pub struct GmailSettingsAutoForwardingGetCommand;
 
 impl GmailSettingsAutoForwardingGetCommand {
     /// Fetches the auto-forwarding settings and prints them.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let settings = client.raw_get(&["settings", "autoForwarding"])?;
         printer.out(GmailSettingsAutoForwardingGetOutput(Value::Object(
             settings,
