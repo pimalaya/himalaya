@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Error, Result, anyhow};
+use anyhow::{Context, Error, Result};
 use chrono::{DateTime, FixedOffset};
 use io_msgraph::v1::{
     client::MsgraphRun,
@@ -35,9 +35,7 @@ use pimalaya_cli::sanitize;
 use serde_json::{Value, json};
 
 use crate::{
-    error::{
-        ErrorCode, ItemError, existing_mailbox, message_not_found, missing_message, unknown_message,
-    },
+    error::{ErrorCode, ItemError, message_not_found, missing_message, unknown_message},
     msgraph::{
         client::{MsgraphClient, names_no_message, refusal_of},
         search,
@@ -471,100 +469,6 @@ impl MsgraphClient {
         Ok(deleted.after(found.errors))
     }
 
-    /// Creates the folder `name` at the top, or under `parent`, returning
-    /// its id.
-    ///
-    /// A child is created at the top then moved, io-msgraph creating only
-    /// top-level folders; a failed move leaves it there, the error says so.
-    /// A namesake, even hidden, is `mailbox-duplicate` before any request.
-    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
-        if let Some(parent) = parent
-            && self.holds_child(parent, name)?
-        {
-            let cause = anyhow!("Microsoft Graph folder `{parent}` holds `{name}`");
-            return Err(existing_mailbox(name, cause));
-        }
-
-        let folder = MsgraphMailFolder {
-            display_name: name.to_string(),
-            ..Default::default()
-        };
-
-        let created = match self
-            .app
-            .msgraph_mail_folder_create(&mut self.session, &folder)
-        {
-            Ok(created) => created.response,
-            Err(err) if duplicate_at_top(parent, &err) => {
-                return Err(existing_mailbox(name, err));
-            }
-            Err(err) => return Err(err.into()),
-        };
-        self.forget_mailboxes();
-
-        let Some(parent) = parent else {
-            return Ok(created.id);
-        };
-
-        let moved = self
-            .app
-            .msgraph_mail_folder_move(&mut self.session, &created.id, parent)
-            .with_context(|| {
-                format!("Folder `{name}` created at the top, not moved under `{parent}`")
-            })?
-            .response;
-
-        Ok(moved.id)
-    }
-
-    /// Whether the folder `parent` holds one named `name`, hidden ones
-    /// included, every page read.
-    fn holds_child(&mut self, parent: &str, name: &str) -> Result<bool> {
-        let params = MsgraphMailFolderListParams {
-            top: Some(100),
-            include_hidden_folders: Some(true),
-            ..Default::default()
-        };
-        let mut page = self
-            .app
-            .msgraph_mail_child_folder_list(&mut self.session, parent, &params)?
-            .response;
-
-        loop {
-            if holds_named(&page.value, name) {
-                return Ok(true);
-            }
-
-            let Some(next) = page.next_link else {
-                return Ok(false);
-            };
-            page = self.page_get(&next, None)?.response;
-        }
-    }
-
-    /// Renames the folder `mailbox` to `name`, its parent kept, returning
-    /// its unchanged id.
-    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
-        let folder = MsgraphMailFolder {
-            display_name: name.to_string(),
-            ..Default::default()
-        };
-
-        self.app
-            .msgraph_mail_folder_update(&mut self.session, mailbox, &folder)?;
-        self.forget_mailboxes();
-        Ok(mailbox.to_string())
-    }
-
-    /// Deletes the folder `mailbox` with the messages and the folders it
-    /// holds (`DELETE /mailFolders/{id}`).
-    pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<()> {
-        self.app
-            .msgraph_mail_folder_delete(&mut self.session, mailbox)?;
-        self.forget_mailboxes();
-        Ok(())
-    }
-
     /// Sends a raw RFC 5322 message via `POST /sendMail` (MIME form);
     /// Graph saves it to Sent Items.
     pub fn send_message(&mut self, raw: &[u8]) -> Result<()> {
@@ -593,24 +497,6 @@ fn read_error(id: &str, err: MsgraphSendError) -> anyhow::Error {
         true => unknown_message(id, err),
         false => err.into(),
     }
-}
-
-/// Whether Graph refused a folder creation as naming a folder it holds:
-/// `409 ErrorFolderExists`.
-fn names_existing_folder(err: &MsgraphSendError) -> bool {
-    err.api()
-        .is_some_and(|api| api.status == 409 && api.code == "ErrorFolderExists")
-}
-
-/// Whether `err` refusing a create at the top is a duplicate: a folder
-/// asked under `parent` is made at the top first, a namesake there no clash.
-fn duplicate_at_top(parent: Option<&str>, err: &MsgraphSendError) -> bool {
-    parent.is_none() && names_existing_folder(err)
-}
-
-/// Whether one of `folders` is named `name`.
-fn holds_named(folders: &[MsgraphMailFolder], name: &str) -> bool {
-    folders.iter().any(|folder| folder.display_name == name)
 }
 
 /// Whether the folder at path `name` is the one sought at `path` (any
@@ -1340,16 +1226,11 @@ mod page_tests {
 
 #[cfg(test)]
 mod read_tests {
-    use io_msgraph::v1::{
-        rest::users::mail_folders::MsgraphMailFolder,
-        send::{MsgraphApiError, MsgraphSendError},
-    };
+    use io_msgraph::v1::send::{MsgraphApiError, MsgraphSendError};
 
     use crate::{
-        error::{ErrorCode, existing_mailbox},
-        msgraph::backend::{
-            duplicate_at_top, holds_named, in_folder, not_in_folder, read_error, walk_step,
-        },
+        error::ErrorCode,
+        msgraph::backend::{in_folder, not_in_folder, read_error, walk_step},
     };
 
     /// Graph's answer `status` coded `code`.
@@ -1387,29 +1268,6 @@ mod read_tests {
         let err = read_error("m9", refused(500, "ErrorInternalServerError"));
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_ne!(code, Some(ErrorCode::MessageNotFound), "{err}");
-    }
-
-    /// A namesake at the top or under the parent is `mailbox-duplicate`, one
-    /// at the top of a folder asked under a parent is not.
-    #[test]
-    fn a_create_of_an_existing_folder_is_a_duplicate() {
-        let exists = refused(409, "ErrorFolderExists");
-        assert!(duplicate_at_top(None, &exists));
-        assert!(!duplicate_at_top(Some("I"), &exists));
-        assert!(!duplicate_at_top(None, &refused(409, "Conflict")));
-
-        let err = existing_mailbox("Kid", exists);
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MailboxDuplicate), "{err:#}");
-
-        let kid = MsgraphMailFolder {
-            id: String::from("K"),
-            display_name: String::from("Kid"),
-            ..Default::default()
-        };
-        let folders = [kid];
-        assert!(holds_named(&folders, "Kid"));
-        assert!(!holds_named(&folders, "Other"));
     }
 
     /// A path lists only the folders leading to it, never one off the path;

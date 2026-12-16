@@ -20,16 +20,14 @@ use io_gmail::v1::{
             list::GmailMessageListParams,
         },
     },
-    send::{GmailApiError, GmailSendError},
+    send::GmailApiError,
 };
 use mime::header::marker::IN_REPLY_TO;
 use pimalaya_cli::sanitize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 
 use crate::{
-    error::{
-        ErrorCode, ItemError, existing_mailbox, message_not_found, missing_message, unknown_message,
-    },
+    error::{ErrorCode, ItemError, message_not_found, missing_message, unknown_message},
     gmail::{
         client::{GmailClient, refusal_of},
         search,
@@ -41,7 +39,7 @@ use crate::{
                 Envelope, EnvelopePage, normalize_message_id, parse_message_ids, parse_rfc2822_date,
             },
             flag::{Flag, FlagOp, IanaFlag},
-            mailbox::{Mailbox, MailboxRole, child_path, renamed_path, validate_level},
+            mailbox::{Mailbox, MailboxRole},
             outcome::Outcome,
             search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
             vacation::{Vacation, VacationPatch, date_from_millis},
@@ -384,74 +382,6 @@ impl GmailClient {
         Ok(deleted.after(found.errors))
     }
 
-    /// Creates the label `name` at the top, or under `parent` as
-    /// `<parent>/<name>`, Gmail nesting labels by name, returning its id.
-    ///
-    /// Gmail answers a name a label holds already with a 409, which is
-    /// `mailbox-duplicate`.
-    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
-        validate_level(name, '/')?;
-
-        let name = match parent {
-            Some(parent) => {
-                let parent = self.app.gmail_label_get(&mut self.session, parent)?.name;
-                child_path(&parent, '/', name)
-            }
-            None => name.to_string(),
-        };
-
-        let label = GmailLabel {
-            name,
-            ..Default::default()
-        };
-
-        let label = match self.app.gmail_label_create(&mut self.session, &label) {
-            Ok(created) => created,
-            Err(err) if names_existing_label(&err) => {
-                return Err(existing_mailbox(&label.name, err));
-            }
-            Err(err) => return Err(err.into()),
-        };
-        self.forget_mailboxes();
-        Ok(label.id)
-    }
-
-    /// Renames the last level of the label `mailbox` to `name`, returning
-    /// its unchanged id.
-    ///
-    /// `labels.patch` keeps its colour and visibility. Gmail nests labels by
-    /// name alone, so each sublabel is renamed too, as IMAP `RENAME` does.
-    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
-        validate_level(name, '/')?;
-
-        let current = self.app.gmail_label_get(&mut self.session, mailbox)?.name;
-        let renamed = renamed_path(&current, '/', name);
-        let labels = self.app.gmail_label_list(&mut self.session)?.labels;
-
-        let mut renames = vec![(mailbox.to_string(), renamed.clone())];
-        renames.extend(sublabel_renames(&labels, &current, &renamed));
-
-        for (id, name) in renames {
-            let label = GmailLabel {
-                id,
-                name,
-                ..Default::default()
-            };
-            self.app.gmail_label_patch(&mut self.session, &label)?;
-        }
-
-        self.forget_mailboxes();
-        Ok(mailbox.to_string())
-    }
-
-    /// Deletes the label `mailbox` (`labels.delete`), its messages staying
-    /// under their other labels or in All Mail.
-    pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<()> {
-        self.app.gmail_label_delete(&mut self.session, mailbox)?;
-        self.forget_mailboxes();
-        Ok(())
-    }
-
     /// Reads the auto-reply (`settings.getVacation`), its window in UTC.
     pub fn get_vacation(&mut self) -> Result<Vacation> {
         let settings = self.app.gmail_vacation_get(&mut self.session)?;
@@ -638,30 +568,10 @@ fn include_spam_trash(mailbox: &str) -> bool {
     matches!(mailbox, SPAM | "TRASH")
 }
 
-/// The `(id, name)` patches moving the sublabels of the label `old` under
-/// `new`, Gmail nesting labels by their `/`-separated names.
-fn sublabel_renames(labels: &[GmailLabel], old: &str, new: &str) -> Vec<(String, String)> {
-    let prefix = format!("{old}/");
-
-    labels
-        .iter()
-        .filter_map(|label| {
-            let rest = label.name.strip_prefix(&prefix)?;
-            Some((label.id.clone(), format!("{new}/{rest}")))
-        })
-        .collect()
-}
-
 /// Whether Gmail refused a message id as unknown: `404` for an id of the
 /// right shape, `400 Invalid id value` for one it cannot parse.
 fn is_unknown_id(err: &GmailApiError) -> bool {
     err.status == 404 || (err.status == 400 && err.message == "Invalid id value")
-}
-
-/// Whether Gmail refused a label creation as naming a label it holds:
-/// `409 Label name exists or conflicts`.
-fn names_existing_label(err: &GmailSendError) -> bool {
-    err.api().is_some_and(|api| api.status == 409)
 }
 
 /// Sends `requests` at most [`BATCH_SIZE`] to a batch, retrying a part as
@@ -1015,7 +925,7 @@ mod tests {
 
     use io_gmail::v1::{
         batch::{GmailBatchRequest, GmailBatchResponse, GmailBatchResponseError},
-        rest::{labels::GmailLabel, messages::GmailMessage},
+        rest::messages::GmailMessage,
         send::GmailApiError,
     };
 
@@ -1023,7 +933,7 @@ mod tests {
         error::{ErrorCode, ItemError},
         gmail::backend::{
             batch_all, batch_item_error, is_unknown_id, label_patch, labelled, listed,
-            parse_addresses, reply_parents, sublabel_renames,
+            parse_addresses, reply_parents,
         },
         unified::email::flag::{Flag, FlagOp, IanaFlag},
     };
@@ -1161,14 +1071,6 @@ mod tests {
         assert_eq!(error.code, Some(ErrorCode::MessageNotFound));
     }
 
-    fn label(id: &str, name: &str) -> GmailLabel {
-        GmailLabel {
-            id: id.into(),
-            name: name.into(),
-            ..Default::default()
-        }
-    }
-
     fn api_error(status: u16, message: &str) -> GmailApiError {
         GmailApiError {
             status,
@@ -1269,25 +1171,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_moves_the_sublabels_and_only_them() {
-        let labels = [
-            label("1", "A/Sub"),
-            label("2", "A/Sub/Deep"),
-            label("3", "A/Sub/Deep/Er"),
-            label("4", "A/Subway"),
-            label("5", "B/A/Sub/X"),
-        ];
-
-        assert_eq!(
-            sublabel_renames(&labels, "A/Sub", "A/Sub2"),
-            [
-                ("2".to_string(), "A/Sub2/Deep".to_string()),
-                ("3".to_string(), "A/Sub2/Deep/Er".to_string()),
-            ]
-        );
-    }
-
-    #[test]
     fn unknown_ids_are_told_from_other_failures() {
         assert!(is_unknown_id(&api_error(
             404,
@@ -1308,13 +1191,9 @@ mod tests {
 
 #[cfg(test)]
 mod script_tests {
-    use io_gmail::v1::send::{GmailApiError, GmailSendError};
-
     use crate::{
-        error::{ErrorCode, existing_mailbox},
-        gmail::backend::{
-            holds_label, list_ids, names_existing_label, not_in_label, page_cut, page_window,
-        },
+        error::ErrorCode,
+        gmail::backend::{holds_label, list_ids, not_in_label, page_cut, page_window},
     };
 
     /// The ids of a listing as a closure answers them: each call's
@@ -1418,31 +1297,5 @@ mod script_tests {
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_eq!(code, Some(ErrorCode::MessageNotFound), "{err}");
         assert_eq!(err.to_string(), "Message `m1` not found in `sent`");
-    }
-
-    /// The error Gmail answers a creation with, `status` and `message`.
-    fn refused(status: u16, message: &str) -> GmailSendError {
-        GmailSendError::Api(Box::new(GmailApiError {
-            status,
-            message: message.into(),
-            ..Default::default()
-        }))
-    }
-
-    /// A label Gmail answers exists with its 409 is `mailbox-duplicate`,
-    /// Gmail's words kept; another refusal is no duplicate.
-    #[test]
-    fn a_create_of_an_existing_label_is_a_duplicate() {
-        let conflict = refused(409, "Label name exists or conflicts");
-        assert!(names_existing_label(&conflict));
-        assert!(!names_existing_label(&refused(403, "Forbidden")));
-
-        let err = existing_mailbox("Work", conflict);
-        let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-        assert_eq!(code, Some(ErrorCode::MailboxDuplicate), "{err:#}");
-        assert!(
-            format!("{err:#}").contains("exists or conflicts"),
-            "{err:#}"
-        );
     }
 }

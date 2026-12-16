@@ -1,11 +1,12 @@
 //! # PIM
 //!
-//! `mailbox list`, `envelope list` and `message send` over io-pim's
-//! contract: the account's storage opened as one of the backends the
-//! libraries bind (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in
-//! Himalaya) before the command, its secrets resolved ahead, the
-//! configuration converted by hand, and the contract's answers converted
-//! into Himalaya's output.
+//! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
+//! `envelope list` and `message send` over io-pim's contract: the
+//! account's storage opened as one of the backends the libraries bind
+//! (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in Himalaya)
+//! before the command, its secrets resolved ahead, the configuration
+//! converted by hand, and the contract's answers converted into
+//! Himalaya's output.
 //!
 //! The storage a command reaches is the one [`Resolution`] picks, so
 //! `--backend` and the refusals stay the unified commands'.
@@ -45,7 +46,10 @@ use io_pim::{
     mail::{
         envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
         flag::{PimFlag, PimFlagIana},
-        mailbox::{PimMailbox, PimMailboxList, PimMailboxRole, PimMailboxes},
+        mailbox::{
+            PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
+            PimMailboxRole, PimMailboxes,
+        },
         message::{PimMessageAdd, PimSent, PimSubmit, pim_file},
     },
 };
@@ -89,8 +93,12 @@ use crate::{
     unified::{
         backend::Backend,
         capability::{Capability, Resolution},
+        email::mailbox::validate_name,
         envelope::list::EnvelopeListCommand,
-        mailbox::list::MailboxListCommand,
+        mailbox::{
+            create::MailboxCreateCommand, delete::MailboxDeleteCommand, list::MailboxListCommand,
+            rename::MailboxRenameCommand,
+        },
         message::send::MessageSendCommand,
     },
 };
@@ -184,6 +192,17 @@ impl Storage {
             _ => false,
         }
     }
+
+    /// Whether the storage queues its writes for a sync engine (pimdir),
+    /// so a confirmation says queued rather than done.
+    fn queues(&self) -> bool {
+        match *self {
+            #[cfg(feature = "pimdir")]
+            Self::Pimdir(_) => true,
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    }
 }
 
 /// The dispatch: each capability of the storage handed to its backend,
@@ -216,6 +235,9 @@ macro_rules! dispatch {
 
 dispatch! {
     PimMailboxList::mailbox_list(counts: bool) -> PimMailboxes;
+    PimMailboxCreate::mailbox_create(name: &str, parent: Option<&str>) -> (Option<String>, String);
+    PimMailboxRename::mailbox_rename(mailbox: &str, name: &str) -> (Option<String>, String);
+    PimMailboxDelete::mailbox_delete(mailbox: &str) -> String;
     PimEnvelopeList::envelope_list(
         mailbox: &str, page: u32, size: Option<u32>, attachment: bool
     ) -> PimEnvelopes;
@@ -300,6 +322,82 @@ impl fmt::Display for MailboxListOutput {
         }
 
         write!(f, "{listing}")
+    }
+}
+
+/// The `mailbox create` output.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxCreateOutput {
+    /// The new mailbox's id, `null` when the backend queued the creation
+    /// for its sync engine, the id arriving with the sync.
+    pub id: Option<String>,
+    /// Its full name, the parent's path joined where the backend names
+    /// the hierarchy by path.
+    pub name: String,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+}
+
+impl fmt::Display for MailboxCreateOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = sanitize::text(&self.name);
+        match &self.id {
+            _ if self.queued => writeln!(f, "Mailbox `{name}` queued for creation"),
+            Some(id) => writeln!(
+                f,
+                "Successfully created mailbox `{name}` as `{}`",
+                sanitize::text(id)
+            ),
+            None => writeln!(f, "Successfully created mailbox `{name}`"),
+        }
+    }
+}
+
+/// The `mailbox rename` output.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxRenameOutput {
+    /// The mailbox's id once renamed, which a backend naming mailboxes by
+    /// path changes, `null` when the backend queued the rename.
+    pub id: Option<String>,
+    /// Its new full name, the parent kept where the backend names the
+    /// hierarchy by path.
+    pub name: String,
+    /// The mailbox as it was given, for the confirmation.
+    #[serde(skip)]
+    pub mailbox: String,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+}
+
+impl fmt::Display for MailboxRenameOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (mailbox, name) = (sanitize::text(&self.mailbox), sanitize::text(&self.name));
+        if self.queued {
+            return writeln!(f, "Rename of mailbox `{mailbox}` to `{name}` queued");
+        }
+        writeln!(f, "Successfully renamed mailbox `{mailbox}` to `{name}`")
+    }
+}
+
+/// The `mailbox delete` output.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxDeleteOutput {
+    /// The id of the mailbox deleted.
+    pub id: String,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+}
+
+impl fmt::Display for MailboxDeleteOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let id = sanitize::text(&self.id);
+        if self.queued {
+            return writeln!(f, "Deletion of mailbox `{id}` queued");
+        }
+        writeln!(f, "Successfully deleted mailbox `{id}`")
     }
 }
 
@@ -619,6 +717,69 @@ pub fn mailbox_list(
     let output = MailboxListOutput::new(opened.name, backend, cmd.counts, listing);
     printer.out(&output)?;
     partial_when(&output.errors)
+}
+
+/// Creates a mailbox at the top of the account or under `--parent`, its
+/// alias resolved.
+pub fn mailbox_create(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MailboxCreateCommand,
+) -> Result<()> {
+    let mut opened = open(session, &[Capability::MailboxCreate], false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+    validate_name(&cmd.name)?;
+
+    let parent = cmd.parent.as_deref();
+    let parent = parent.map(|parent| account.resolve_mailbox(parent).to_string());
+    let created = app.run(|io| storage.mailbox_create(io, &cmd.name, parent.as_deref()));
+    let (id, name) = created.map_err(report)?;
+    let queued = storage.queues();
+    printer.out(MailboxCreateOutput { id, name, queued })
+}
+
+/// Renames the last level of a mailbox, its alias resolved.
+pub fn mailbox_rename(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MailboxRenameCommand,
+) -> Result<()> {
+    let mut opened = open(session, &[Capability::MailboxRename], false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
+    validate_name(&cmd.name)?;
+    let renamed = app.run(|io| storage.mailbox_rename(io, &mailbox, &cmd.name));
+    let (id, name) = renamed.map_err(report)?;
+    let queued = storage.queues();
+    printer.out(MailboxRenameOutput {
+        id,
+        name,
+        mailbox,
+        queued,
+    })
+}
+
+/// Deletes a mailbox and the messages it holds, its alias resolved.
+pub fn mailbox_delete(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: MailboxDeleteCommand,
+) -> Result<()> {
+    let mut opened = open(session, &[Capability::MailboxDelete], false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let mailbox = account.resolve_mailbox(&cmd.mailbox).to_string();
+    let id = app.run(|io| storage.mailbox_delete(io, &mailbox));
+    let id = id.map_err(report)?;
+    let queued = storage.queues();
+    printer.out(MailboxDeleteOutput { id, queued })
 }
 
 /// Lists one page of envelopes of a mailbox, most recent first.
@@ -1181,6 +1342,7 @@ fn code(code: PimErrorCode) -> Option<ErrorCode> {
         PimErrorCode::PermissionDenied => Some(ErrorCode::PermissionDenied),
         PimErrorCode::QuotaExceeded => Some(ErrorCode::QuotaExceeded),
         PimErrorCode::RateLimited => Some(ErrorCode::RateLimited),
+        PimErrorCode::MailboxDuplicate => Some(ErrorCode::MailboxDuplicate),
         PimErrorCode::Unsupported => Some(ErrorCode::CapabilityMissing),
         PimErrorCode::Secret
         | PimErrorCode::Session

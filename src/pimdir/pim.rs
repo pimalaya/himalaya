@@ -1,8 +1,9 @@
 //! # pimdir PIM
 //!
 //! pimdir as a backend of io-pim's contract: [`PimdirPimBackend`] lists
-//! the mail collections and the envelopes of one, queues a message for
-//! the store's owner to send and stages one to add, through the client.
+//! the mail collections and the envelopes of one, queues the creation,
+//! renaming and deletion of a collection and a message to send for the
+//! store's owner, and stages a message to add, through the client.
 
 use std::mem;
 
@@ -12,7 +13,10 @@ use io_pim::{
     mail::{
         envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
         flag::{PimFlag, pim_flags},
-        mailbox::{PimMailbox, PimMailboxList, PimMailboxRole, PimMailboxes},
+        mailbox::{
+            PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
+            PimMailboxRole, PimMailboxes,
+        },
         message::{PimMessageAdd, PimSubmit},
     },
 };
@@ -54,6 +58,48 @@ impl<V> PimMailboxList<V> for PimdirPimBackend {
             mailboxes: mailboxes.collect(),
             errors: Vec::new(),
         })
+    }
+}
+
+impl<V> PimMailboxCreate<V> for PimdirPimBackend {
+    /// Queues the creation of `name` under the collection `parent` names
+    /// for the owner to perform; no id until the sync brings it.
+    async fn mailbox_create(
+        &mut self,
+        _io: Io<V>,
+        name: &str,
+        parent: Option<&str>,
+    ) -> Result<(Option<String>, String)> {
+        let parent = parent.map(|parent| self.client.resolve_mailbox_id(parent));
+        let parent = parent.transpose().map_err(failed)?;
+        let created = self.client.create_mailbox(name, parent.as_deref());
+        created.map_err(failed)?;
+        Ok((None, name.to_string()))
+    }
+}
+
+impl<V> PimMailboxRename<V> for PimdirPimBackend {
+    /// Queues the renaming of the collection the mailbox names for the
+    /// owner to perform; no id until the sync brings it.
+    async fn mailbox_rename(
+        &mut self,
+        _io: Io<V>,
+        mailbox: &str,
+        name: &str,
+    ) -> Result<(Option<String>, String)> {
+        let mailbox = self.client.resolve_mailbox_id(mailbox).map_err(failed)?;
+        self.client.rename_mailbox(&mailbox, name).map_err(failed)?;
+        Ok((None, name.to_string()))
+    }
+}
+
+impl<V> PimMailboxDelete<V> for PimdirPimBackend {
+    /// Queues the deletion of the collection the mailbox names for the
+    /// owner to perform, giving its id.
+    async fn mailbox_delete(&mut self, _io: Io<V>, mailbox: &str) -> Result<String> {
+        let mailbox = self.client.resolve_mailbox_id(mailbox).map_err(failed)?;
+        self.client.delete_mailbox(&mailbox).map_err(failed)?;
+        Ok(mailbox)
     }
 }
 
@@ -143,6 +189,7 @@ impl<V> PimMessageAdd<V> for PimdirPimBackend {
 fn failed(err: anyhow::Error) -> PimError {
     let code = match code(&err) {
         Some(ErrorCode::MailboxNotFound) => PimErrorCode::MailboxNotFound,
+        Some(ErrorCode::MailboxDuplicate) => PimErrorCode::MailboxDuplicate,
         Some(ErrorCode::MailboxUnreadable) => PimErrorCode::MailboxUnreadable,
         Some(ErrorCode::MessageUnreadable) => PimErrorCode::MessageUnreadable,
         Some(ErrorCode::PermissionDenied) => PimErrorCode::PermissionDenied,

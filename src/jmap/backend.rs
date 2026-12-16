@@ -29,18 +29,14 @@ use io_jmap::{
         },
         email_submission::{JMAP_SUBMISSION_CAPABILITY, JmapEmailSubmissionSetItemError},
         identity::get::JmapIdentityGetOptions,
-        mailbox::{
-            JmapMailbox, JmapMailboxRole,
-            get::JmapMailboxGetOptions,
-            set::{JmapMailboxCreate, JmapMailboxSetArgs, JmapMailboxUpdate},
-        },
+        mailbox::{JmapMailbox, JmapMailboxRole, get::JmapMailboxGetOptions},
         vacation_response::{JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate},
     },
 };
 use pimalaya_cli::{error::CodedError, sanitize};
 
 use crate::{
-    error::{ErrorCode, ItemError, existing_mailbox, message_not_found, missing_message},
+    error::{ErrorCode, ItemError, message_not_found, missing_message},
     jmap::{
         client::JmapClient,
         error::{format_set_error, set_error, set_item_error},
@@ -450,106 +446,6 @@ impl JmapClient {
         .after(errors))
     }
 
-    /// Creates `name` at the top or under `parent` (`Mailbox/set`
-    /// create), returning the new mailbox's id.
-    ///
-    /// No two siblings share a name (RFC 8621 section 2), so a refusal
-    /// coded no other way while one holds `name` is `mailbox-duplicate`.
-    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
-        let mailbox = JmapMailboxCreate {
-            name: Some(name.to_string()),
-            parent_id: parent.map(ToString::to_string),
-            ..Default::default()
-        };
-
-        let args = JmapMailboxSetArgs {
-            create: Some(BTreeMap::from([(String::from(CREATED), mailbox)])),
-            ..Default::default()
-        };
-
-        let mut output = self.app.jmap_mailbox_set(&mut self.state, args)?;
-        self.forget_mailboxes();
-
-        if let Some(err) = output.not_created.get(CREATED) {
-            let message = format!(
-                "Create JMAP mailbox `{name}` error{}",
-                format_set_error(err)
-            );
-            let sibling = self.holds_sibling(name, parent);
-            return Err(create_refusal(name, set_error(message, err), sibling));
-        }
-
-        output
-            .created
-            .remove(CREATED)
-            .and_then(|mailbox| mailbox.id)
-            .ok_or_else(|| anyhow!("JMAP server created mailbox `{name}` without naming its id"))
-    }
-
-    /// Whether a mailbox named `name` sits under `parent`, at the top when
-    /// `None`, as the server lists them, `false` when it lists none.
-    fn holds_sibling(&mut self, name: &str, parent: Option<&str>) -> bool {
-        let listed = self.app.jmap_mailbox_get(
-            &mut self.state,
-            JmapMailboxGetOptions {
-                ids: None,
-                properties: None,
-            },
-        );
-
-        listed.is_ok_and(|output| holds_named(&output.mailboxes, name, parent))
-    }
-
-    /// Renames `mailbox` to `name`, its parent kept (`Mailbox/set`
-    /// update), returning its id, which a rename leaves as it is.
-    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
-        let patch = JmapMailboxUpdate {
-            name: Some(name.to_string()),
-            ..Default::default()
-        };
-
-        let args = JmapMailboxSetArgs {
-            update: Some(BTreeMap::from([(mailbox.to_string(), patch)])),
-            ..Default::default()
-        };
-
-        let output = self.app.jmap_mailbox_set(&mut self.state, args)?;
-        self.forget_mailboxes();
-
-        if let Some(err) = output.not_updated.get(mailbox) {
-            let message = format!(
-                "Rename JMAP mailbox `{mailbox}` error{}",
-                format_set_error(err)
-            );
-            return Err(set_error(message, err));
-        }
-
-        Ok(mailbox.to_string())
-    }
-
-    /// Deletes `mailbox` with its messages (`onDestroyRemoveEmails`), one
-    /// also elsewhere staying there (RFC 8621 section 2.5).
-    pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<()> {
-        let args = JmapMailboxSetArgs {
-            destroy: Some(vec![mailbox.to_string()]),
-            on_destroy_remove_emails: Some(true),
-            ..Default::default()
-        };
-
-        let output = self.app.jmap_mailbox_set(&mut self.state, args)?;
-        self.forget_mailboxes();
-
-        if let Some(err) = output.not_destroyed.get(mailbox) {
-            let message = format!(
-                "Delete JMAP mailbox `{mailbox}` error{}",
-                format_set_error(err)
-            );
-            return Err(set_error(message, err));
-        }
-
-        Ok(())
-    }
-
     /// Reads the auto-reply (`VacationResponse/get`), the default one
     /// when the server holds none.
     ///
@@ -754,23 +650,6 @@ fn holds(email: &JmapEmail, mailbox: &str) -> bool {
 /// though JMAP ids are account-wide: `message-not-found` naming both.
 fn not_held(id: &str, mailbox: &str) -> anyhow::Error {
     message_not_found(format!("Message `{id}` not found in `{mailbox}`"))
-}
-
-/// Whether a mailbox among `mailboxes` is named `name` under `parent`,
-/// at the top when `None`.
-fn holds_named(mailboxes: &[JmapMailbox], name: &str, parent: Option<&str>) -> bool {
-    mailboxes.iter().any(|mailbox| {
-        mailbox.name.as_deref() == Some(name) && mailbox.parent_id.as_deref() == parent
-    })
-}
-
-/// The failure of a create of `name` refused with `err`:
-/// `mailbox-duplicate` when a `sibling` holds the name, `err` otherwise.
-fn create_refusal(name: &str, err: anyhow::Error, sibling: bool) -> anyhow::Error {
-    match sibling {
-        true => existing_mailbox(name, err),
-        false => err,
-    }
 }
 
 /// The `Email/query` of a listing of `mailbox`: the newest first, the
@@ -1392,9 +1271,7 @@ const CREATED: &str = "new";
 mod tests {
     use chrono::DateTime;
     use clap::ValueEnum;
-    use io_jmap::{
-        rfc8620::filter::JmapFilterOperatorKind, rfc8621::mailbox::set::JmapMailboxSetItemError,
-    };
+    use io_jmap::rfc8620::filter::JmapFilterOperatorKind;
     use io_pimdir::search::query::PimdirQuery;
     use jiff::tz::TimeZone;
     use serde_json::json;
@@ -1771,11 +1648,6 @@ mod tests {
         assert_eq!(flag.iana(), Some(IanaFlag::Flagged));
     }
 
-    /// The JMAP mailboxes of `value`, a JSON list.
-    fn mailboxes(value: serde_json::Value) -> Vec<JmapMailbox> {
-        serde_json::from_value(value).unwrap()
-    }
-
     /// An `Email/get` of an id the server does not find is `message-not-found`;
     /// one whose object does not deserialize is unreadable.
     #[test]
@@ -1802,38 +1674,6 @@ mod tests {
         let err = email_found(output, "E9").unwrap_err();
         let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
         assert_eq!(code, Some(ErrorCode::MessageUnreadable), "{err}");
-    }
-
-    /// A create refused while a sibling holds the name is `mailbox-duplicate`,
-    /// the server's words kept; a namesake elsewhere leaves it uncoded.
-    #[test]
-    fn a_create_of_an_existing_mailbox_is_a_duplicate() {
-        let listed = mailboxes(json!([
-            { "id": "I", "name": "Inbox", "role": "inbox" },
-            { "id": "A", "name": "Archive", "parentId": "I" },
-        ]));
-        assert!(holds_named(&listed, "Archive", Some("I")));
-        assert!(!holds_named(&listed, "Archive", None));
-
-        let refusal = || {
-            let err: JmapMailboxSetItemError = serde_json::from_value(json!({
-                "type": "invalidProperties",
-                "properties": ["name"],
-            }))
-            .unwrap();
-            let message = format!(
-                "Create JMAP mailbox `Archive` error{}",
-                format_set_error(&err)
-            );
-            set_error(message, &err)
-        };
-
-        for (sibling, code) in [(true, Some(ErrorCode::MailboxDuplicate)), (false, None)] {
-            let err = create_refusal("Archive", refusal(), sibling);
-            let found = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(found, code, "{err:#}");
-            assert!(format!("{err:#}").contains("invalidProperties"), "{err:#}");
-        }
     }
 
     /// A read asks the blob, mailboxes and keywords; an email its mailbox does

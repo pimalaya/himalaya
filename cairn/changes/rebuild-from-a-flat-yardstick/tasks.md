@@ -58,7 +58,7 @@ change: rebuild-from-a-flat-yardstick
 - [x] 0: the example transposed: io-pim contract, IMAP, Maildir, SMTP and JMAP bindings, Himalaya's three commands
 - [x] 0b: mbox, pimdir and Gmail on the three commands
 - [x] 0c: Graph on the three commands
-- [ ] 1: mailbox create, delete, rename
+- [x] 1: mailbox create, delete, rename
 - [ ] 2: flag add, remove, set
 - [ ] 3: message read, add, copy, move, delete; attachment list, download
 - [ ] 4: message write, reply, forward

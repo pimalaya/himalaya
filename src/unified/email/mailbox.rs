@@ -116,30 +116,10 @@ impl MailboxIndex {
 }
 
 /// The path of a mailbox named `name` under `parent`, for the backends
-/// naming the hierarchy by path (IMAP, Gmail, the local stores).
-#[cfg(any(
-    feature = "imap",
-    feature = "gmail",
-    feature = "maildir",
-    feature = "mbox"
-))]
+/// naming the hierarchy by path (mbox).
+#[cfg(feature = "mbox")]
 pub fn child_path(parent: &str, delimiter: char, name: &str) -> String {
     format!("{parent}{delimiter}{name}")
-}
-
-/// The path `mailbox` takes once its last level is renamed `name`, its
-/// parent kept.
-#[cfg(any(
-    feature = "imap",
-    feature = "gmail",
-    feature = "maildir",
-    feature = "mbox"
-))]
-pub fn renamed_path(mailbox: &str, delimiter: char, name: &str) -> String {
-    match mailbox.rsplit_once(delimiter) {
-        Some((parent, _)) => child_path(parent, delimiter, name),
-        None => name.to_string(),
-    }
 }
 
 /// Refuses a mailbox NAME no backend can take: an empty or blank one, or
@@ -161,12 +141,7 @@ pub fn validate_name(name: &str) -> Result<()> {
 
 /// Refuses a NAME holding `delimiter`, the backend's hierarchy separator,
 /// NAME being one level of the hierarchy.
-#[cfg(any(
-    feature = "imap",
-    feature = "gmail",
-    feature = "maildir",
-    feature = "mbox"
-))]
+#[cfg(feature = "maildir")]
 pub fn validate_level(name: &str, delimiter: char) -> Result<()> {
     if name.contains(delimiter) {
         bail!(
@@ -283,25 +258,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "imap")]
+    #[cfg(feature = "maildir")]
     #[test]
     fn a_level_holds_no_delimiter() {
         assert!(validate_level("a.b", '/').is_ok());
         assert!(validate_level("a.b", '.').is_err());
-    }
-
-    #[cfg(any(
-        feature = "imap",
-        feature = "gmail",
-        feature = "maildir",
-        feature = "mbox"
-    ))]
-    #[test]
-    fn a_renamed_path_keeps_its_parent() {
-        assert_eq!(child_path("Archive", '.', "2026"), "Archive.2026");
-        assert_eq!(renamed_path("Archive/2025", '/', "2026"), "Archive/2026");
-        assert_eq!(renamed_path("A/B/Old", '/', "New"), "A/B/New");
-        assert_eq!(renamed_path("Top", '/', "Renamed"), "Renamed");
     }
 
     #[cfg(any(feature = "imap", feature = "jmap", feature = "gmail"))]

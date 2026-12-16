@@ -297,14 +297,7 @@ pub fn mailbox_duplicate(name: &str) -> Error {
 
 /// The `mailbox-duplicate` failure of creating `name`, the backend's or
 /// store's answer `cause` kept in `sources`.
-#[cfg(any(
-    feature = "imap",
-    feature = "jmap",
-    feature = "gmail",
-    feature = "msgraph",
-    feature = "mbox",
-    feature = "pimdir"
-))]
+#[cfg(any(feature = "mbox", feature = "pimdir"))]
 pub fn existing_mailbox(name: &str, cause: impl Into<Error>) -> Error {
     with_code(cause.into(), |_| Some(ErrorCode::MailboxDuplicate))
         .context(mailbox_duplicate_sentence(name))

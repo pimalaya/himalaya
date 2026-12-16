@@ -295,7 +295,9 @@ fn run_vacation<P: Printer>(
 
 impl Command {
     /// Runs the subcommand over the session's client for it, built on
-    /// first use against the account `-a` names, or the default one.
+    /// first use against the account `-a` names, or the default one. A
+    /// mailbox write drops the session's email client, whose cached
+    /// mailbox names it may change.
     pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
         let account = session.account;
 
@@ -303,17 +305,24 @@ impl Command {
             #[cfg(any(backend, feature = "smtp"))]
             Self::Mailbox(MailboxCommand::List(cmd)) => pim::mailbox_list(printer, account, cmd),
             #[cfg(any(backend, feature = "smtp"))]
+            Self::Mailbox(MailboxCommand::Create(cmd)) => {
+                session.email = None;
+                pim::mailbox_create(printer, account, cmd)
+            }
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Mailbox(MailboxCommand::Rename(cmd)) => {
+                session.email = None;
+                pim::mailbox_rename(printer, account, cmd)
+            }
+            #[cfg(any(backend, feature = "smtp"))]
+            Self::Mailbox(MailboxCommand::Delete(cmd)) => {
+                session.email = None;
+                pim::mailbox_delete(printer, account, cmd)
+            }
+            #[cfg(any(backend, feature = "smtp"))]
             Self::Envelope(EnvelopeCommand::List(cmd)) => pim::envelope_list(printer, account, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Send(cmd)) => pim::message_send(printer, account, cmd),
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Mailbox(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(),
-                false,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Envelope(cmd) => run_shared(
                 printer,

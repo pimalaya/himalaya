@@ -44,7 +44,7 @@ use crate::{
         email::{
             envelope::EnvelopePage,
             flag::{Flag, FlagOp},
-            mailbox::{self, MailboxRole},
+            mailbox::MailboxRole,
             outcome::Outcome,
             search::query::SearchEmailsQuery,
         },
@@ -157,139 +157,6 @@ impl EmailClient {
                 resolver,
             },
         ))
-    }
-
-    /// Creates `name` at the top or under `parent`: its id (`None` when
-    /// queued) and its full name where the hierarchy is named by path.
-    pub fn create_mailbox(
-        &mut self,
-        name: &str,
-        parent: Option<&str>,
-    ) -> Result<(Option<String>, String)> {
-        self.require(&[Capability::MailboxCreate])?;
-        mailbox::validate_name(name)?;
-
-        let parent = match parent {
-            Some(parent) => Some(self.resolve_mailbox_id(parent)?),
-            None => None,
-        };
-        let parent = parent.as_deref();
-
-        match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.create_mailbox(name, parent).map(named),
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client
-                .create_mailbox(name, parent)
-                .map(|id| (Some(id), name.into())),
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client
-                .create_mailbox(name, parent)
-                .map(|id| (Some(id), name.into())),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(client) => client
-                .create_mailbox(name, parent)
-                .map(|id| (Some(id), name.into())),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client
-                .create_mailbox(name, parent)
-                .map(|(id, name)| (Some(id), name)),
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => {
-                mailbox::validate_level(name, '/')?;
-                client.create_mailbox(name, parent).map(named)
-            }
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client
-                .create_mailbox(name, parent)
-                .map(|_| (None, name.into())),
-            #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
-        }
-    }
-
-    /// Renames the last level of `mailbox` to `name`: its new id (`None`
-    /// when queued) and its full name where the hierarchy is named by path.
-    #[cfg_attr(
-        not(any(
-            feature = "imap",
-            feature = "jmap",
-            feature = "gmail",
-            feature = "msgraph",
-            feature = "maildir",
-            feature = "mbox",
-            feature = "pimdir"
-        )),
-        allow(unused_variables)
-    )]
-    pub fn rename_mailbox(
-        &mut self,
-        mailbox: &str,
-        name: &str,
-    ) -> Result<(Option<String>, String)> {
-        self.require(&[Capability::MailboxRename])?;
-        mailbox::validate_name(name)?;
-
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        let mailbox = mailbox.as_str();
-        match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.rename_mailbox(mailbox, name).map(named),
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client
-                .rename_mailbox(mailbox, name)
-                .map(|id| (Some(id), name.into())),
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client
-                .rename_mailbox(mailbox, name)
-                .map(|id| (Some(id), name.into())),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(client) => client
-                .rename_mailbox(mailbox, name)
-                .map(|id| (Some(id), name.into())),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client
-                .rename_mailbox(mailbox, name)
-                .map(|(id, name)| (Some(id), name)),
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => {
-                mailbox::validate_level(name, '/')?;
-                client.rename_mailbox(mailbox, name).map(named)
-            }
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client
-                .rename_mailbox(mailbox, name)
-                .map(|_| (None, name.into())),
-            #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
-        }
-    }
-
-    /// Deletes `mailbox` and the messages it holds, returning its id, the
-    /// one `mailbox list` prints.
-    #[cfg_attr(not(backend), allow(unreachable_code))]
-    pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<String> {
-        self.require(&[Capability::MailboxDelete])?;
-
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        match self.storage_mut()? {
-            #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.delete_mailbox(&mailbox).map(|()| mailbox),
-            #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client.delete_mailbox(&mailbox).map(|()| mailbox),
-            #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client.delete_mailbox(&mailbox).map(|()| mailbox),
-            #[cfg(feature = "msgraph")]
-            BackendClient::Msgraph(client) => client.delete_mailbox(&mailbox).map(|()| mailbox),
-            #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client.delete_mailbox(&mailbox),
-            #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => client.delete_mailbox(&mailbox).map(|()| mailbox),
-            #[cfg(feature = "pimdir")]
-            BackendClient::Pimdir(client) => client.delete_mailbox(&mailbox).map(|_| mailbox),
-            #[cfg(not(backend))]
-            _ => bail!("No storage backend is configured for this account"),
-        }
     }
 
     /// Searches a mailbox with the unified query, one page of it.
@@ -760,13 +627,6 @@ impl EmailClient {
             .as_mut()
             .ok_or_else(|| anyhow!("No storage backend is configured for this account"))
     }
-}
-
-/// The id and full name of a mailbox on a backend whose id is its full
-/// name (IMAP, mbox).
-#[cfg(any(feature = "imap", feature = "mbox"))]
-fn named(id: String) -> (Option<String>, String) {
-    (Some(id.clone()), id)
 }
 
 /// Opens the storage backend the resolver picked, taking its block out

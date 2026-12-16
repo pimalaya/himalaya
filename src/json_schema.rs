@@ -68,18 +68,9 @@ pub fn registry() -> JsonSchemaRegistry {
     #[cfg(any(backend, feature = "smtp"))]
     {
         insert!("himalaya-mailbox-list", crate::pim::MailboxListOutput);
-        insert!(
-            "himalaya-mailbox-create",
-            crate::unified::mailbox::create::MailboxCreateOutput
-        );
-        insert!(
-            "himalaya-mailbox-rename",
-            crate::unified::mailbox::rename::MailboxRenameOutput
-        );
-        insert!(
-            "himalaya-mailbox-delete",
-            crate::unified::mailbox::delete::MailboxDeleteOutput
-        );
+        insert!("himalaya-mailbox-create", crate::pim::MailboxCreateOutput);
+        insert!("himalaya-mailbox-rename", crate::pim::MailboxRenameOutput);
+        insert!("himalaya-mailbox-delete", crate::pim::MailboxDeleteOutput);
         insert!("himalaya-envelope-list", crate::pim::EnvelopeListOutput);
         insert!(
             "himalaya-envelope-search",

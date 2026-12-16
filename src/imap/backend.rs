@@ -47,10 +47,7 @@ use mime::header::marker::MESSAGE_ID;
 use pimalaya_cli::error::CodedError;
 
 use crate::{
-    error::{
-        ErrorCode, ItemError, existing_mailbox, mailbox_not_found, message_not_found,
-        missing_message, unknown_mailbox,
-    },
+    error::{ErrorCode, ItemError, message_not_found, missing_message, unknown_mailbox},
     imap::{
         client::ImapClient,
         utils::{output_data, to_addresses},
@@ -63,9 +60,7 @@ use crate::{
                 parse_rfc2822_date,
             },
             flag::{Flag, FlagOp, IanaFlag},
-            mailbox::{
-                Mailbox, MailboxIndex, MailboxRole, child_path, renamed_path, validate_level,
-            },
+            mailbox::{Mailbox, MailboxIndex, MailboxRole},
             outcome::Outcome,
             search::{
                 error::unsupported,
@@ -467,7 +462,7 @@ impl ImapClient {
                 non_sync: false,
             },
         );
-        let (_, appenduid) = appended.map_err(|err| self.explain(mailbox, err, None))?;
+        let (_, appenduid) = appended.map_err(|err| self.explain(mailbox, err))?;
 
         if let Some((_, uid)) = appenduid {
             return Ok(Some(uid.to_string()));
@@ -517,7 +512,7 @@ impl ImapClient {
             target,
             ImapMessageCopyOptions { uid: true },
         );
-        let copy_uid = copied.map_err(|err| self.explain(to, err, None))?;
+        let copy_uid = copied.map_err(|err| self.explain(to, err))?;
 
         let copied = self.copied_uids(copy_uid, sequence_set, ids.len())?;
         Ok(found_uids(ids, &copied))
@@ -550,7 +545,7 @@ impl ImapClient {
                 target,
                 ImapMessageMoveOptions { uid: true },
             );
-            let copy_uid = moved.map_err(|err| self.explain(to, err, None))?;
+            let copy_uid = moved.map_err(|err| self.explain(to, err))?;
             let mut outcome = found_uids(ids, &present);
             if let Some(copy_uid) = copy_uid
                 && copy_uid.count() < present.len() as u64
@@ -566,7 +561,7 @@ impl ImapClient {
             target,
             ImapMessageCopyOptions { uid: true },
         );
-        let copy_uid = copied.map_err(|err| self.explain(to, err, None))?;
+        let copy_uid = copied.map_err(|err| self.explain(to, err))?;
         let copied = self.copied_uids(copy_uid, sequence_set, ids.len())?;
         let outcome = found_uids(ids, &copied);
         if copied.is_empty() {
@@ -596,132 +591,18 @@ impl ImapClient {
         Ok(outcome)
     }
 
-    /// Creates the one level `name` at the top or under `parent`, returning
-    /// its full name; a NAME holding the delimiter is refused.
-    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
-        let delimiter = self.delimiter()?;
-        if let Some(delimiter) = delimiter {
-            validate_level(name, delimiter)?;
-        }
-
-        let path = match parent {
-            None => name.to_string(),
-            Some(parent) => {
-                let Some(delimiter) = delimiter else {
-                    bail!("IMAP mailbox `{parent}` holds no other: the server keeps no hierarchy");
-                };
-                let Some((parent, holds_others)) = self
-                    .mailbox_rows()?
-                    .into_iter()
-                    .find(|(known, _)| same_name(known, parent))
-                else {
-                    return Err(mailbox_not_found(format!(
-                        "IMAP mailbox `{parent}` not found"
-                    )));
-                };
-                if !holds_others {
-                    bail!("IMAP mailbox `{parent}` can hold no other (\\Noinferiors)");
-                }
-                child_path(&parent, delimiter, name)
-            }
-        };
-
-        match self
-            .app
-            .imap_mailbox_create(&mut self.session, parse_mailbox(&path)?)
-        {
-            Ok(()) => Ok(path),
-            Err(err) => Err(self.create_refusal(&path, err)),
-        }
-    }
-
-    /// A refused `CREATE`, `mailbox-duplicate` on `ALREADYEXISTS` (RFC 5530
-    /// §3) or on an uncoded refusal of a mailbox the server lists.
-    fn create_refusal(&mut self, path: &str, err: ImapClientError) -> anyhow::Error {
-        let (exists, refused) = match err.status() {
-            Some(status) => {
-                let exists = matches!(
-                    &status.code,
-                    Some(Code::Other(code)) if code.inner().eq_ignore_ascii_case(b"ALREADYEXISTS")
-                );
-                (
-                    exists,
-                    status.kind == StatusKind::No && status.code.is_none(),
-                )
-            }
-            None => return err.into(),
-        };
-
-        let listed = !exists
-            && refused
-            && self
-                .mailbox_rows()
-                .is_ok_and(|rows| rows.iter().any(|(known, _)| same_name(known, path)));
-
-        match exists || listed {
-            true => existing_mailbox(path, err),
-            false => err.into(),
-        }
-    }
-
-    /// Renames the last level of `mailbox` to `name`, returning its new full
-    /// name; a NAME holding the delimiter is refused.
-    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
-        let path = match self.delimiter()? {
-            Some(delimiter) => {
-                validate_level(name, delimiter)?;
-                renamed_path(mailbox, delimiter, name)
-            }
-            None => name.to_string(),
-        };
-
-        if let Err(err) = self.app.imap_mailbox_rename(
-            &mut self.session,
-            parse_mailbox(mailbox)?,
-            parse_mailbox(&path)?,
-        ) {
-            return Err(self.explain(mailbox, err, None));
-        }
-
-        Ok(path)
-    }
-
-    /// Deletes `mailbox` and the messages it holds (RFC 3501 section
-    /// 6.3.4).
-    ///
-    /// A server keeping inferior names refuses a mailbox holding others,
-    /// which the error then names rather than the server's own text.
-    pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<()> {
-        let Err(err) = self
-            .app
-            .imap_mailbox_delete(&mut self.session, parse_mailbox(mailbox)?)
-        else {
-            return Ok(());
-        };
-
-        let delimiter = self.delimiter().ok().flatten();
-        Err(self.explain(mailbox, err, delimiter))
-    }
-
     /// Explains the server's refusal of a command addressing `mailbox`.
     ///
     /// `NONEXISTENT` (RFC 5530 §3), `TRYCREATE` (RFC 3501 §6.3.11) or a plain
-    /// `NO` whose `LIST` finds nothing is `mailbox-not-found`; with
-    /// `delimiter`, a `NO` on a mailbox holding others names them.
-    fn explain(
-        &mut self,
-        mailbox: &str,
-        err: ImapClientError,
-        delimiter: Option<char>,
-    ) -> anyhow::Error {
+    /// `NO` whose `LIST` finds nothing is `mailbox-not-found`.
+    fn explain(&mut self, mailbox: &str, err: ImapClientError) -> anyhow::Error {
         let Some(status) = err.status().filter(|s| s.kind == StatusKind::No) else {
             return err.into();
         };
-        let plain = status.code.is_none();
         if status.code.as_ref().is_some_and(names_no_mailbox) {
             return missing_mailbox(mailbox, err);
         }
-        if !plain && delimiter.is_none() {
+        if status.code.is_some() {
             return err.into();
         }
 
@@ -729,26 +610,11 @@ impl ImapClient {
             return err.into();
         };
 
-        if plain && !names.iter().any(|known| same_name(known, mailbox)) {
+        if !names.iter().any(|known| same_name(known, mailbox)) {
             return missing_mailbox(mailbox, err);
         }
 
-        let Some(delimiter) = delimiter else {
-            return err.into();
-        };
-
-        let prefix = format!("{mailbox}{delimiter}");
-        let children: Vec<String> = names
-            .into_iter()
-            .filter(|name| name.starts_with(&prefix))
-            .collect();
-
-        if children.is_empty() {
-            return err.into();
-        }
-
-        let children = children.join("`, `");
-        anyhow!("Cannot delete IMAP mailbox `{mailbox}`: it holds `{children}`; delete them first")
+        err.into()
     }
 
     /// `SELECT`s `mailbox`, a refusal explained as [`Self::explain`] does.
@@ -762,30 +628,7 @@ impl ImapClient {
             mbox,
             ImapMailboxSelectOptions::default(),
         );
-        selected.map_err(|err| self.explain(mailbox, err, None))
-    }
-
-    /// The server's hierarchy delimiter, `None` for a flat namespace.
-    ///
-    /// Read from `LIST "" ""` (RFC 3501 section 6.3.8), so no mailbox name
-    /// goes out as a pattern: one is not encoded in modified UTF-7 there,
-    /// and a `*` or `%` in it would match others.
-    fn delimiter(&mut self) -> Result<Option<char>> {
-        let reference: ImapMailbox<'static> = ""
-            .try_into()
-            .map_err(|_| anyhow!("Invalid IMAP list reference"))?;
-        let pattern: ListMailbox<'static> = ""
-            .try_into()
-            .map_err(|_| anyhow!("Invalid IMAP list pattern"))?;
-
-        let rows = self
-            .app
-            .imap_mailbox_list(&mut self.session, reference, pattern)?;
-        let delimiter = output_data("LIST", rows)
-            .into_iter()
-            .next()
-            .and_then(|(_, delimiter, _)| delimiter);
-        Ok(delimiter.map(|delimiter| delimiter.inner()))
+        selected.map_err(|err| self.explain(mailbox, err))
     }
 
     /// The full name of every mailbox of the server, the ones that cannot
@@ -2590,9 +2433,6 @@ mod tests {
                              * LIST (\\Sent) \"/\" \"Sent Messages\"\r\n\
                              {tag} OK done\r\n"
                         ),
-                        ["CREATE", "Dup"] => format!("{tag} NO [ALREADYEXISTS] exists\r\n"),
-                        ["CREATE", "Locked"] => format!("{tag} NO already there\r\n"),
-                        ["CREATE", "Fresh"] => format!("{tag} NO [NOPERM] denied\r\n"),
                         ["UID", "EXPUNGE", set] => {
                             let set = parse_set(set);
                             existing.retain(|uid| !set.contains(uid));
@@ -2661,24 +2501,6 @@ mod tests {
         const UIDPLUS: &str = "IMAP4rev1 UIDPLUS";
         const PLAIN: &str = "IMAP4rev1";
         const MOVE: &str = "IMAP4rev1 UIDPLUS MOVE";
-
-        /// A `CREATE` refused as existing, or uncoded on a listed mailbox,
-        /// is `mailbox-duplicate`; any other refusal keeps its own code.
-        #[test]
-        fn a_create_of_an_existing_mailbox_is_a_duplicate() {
-            let duplicate = Some(ErrorCode::MailboxDuplicate);
-            let denied = Some(ErrorCode::PermissionDenied);
-
-            for (name, code) in [("Dup", duplicate), ("Locked", duplicate), ("Fresh", denied)] {
-                let (server, handle) = serve(PLAIN, Vec::new(), none);
-                let mut client = client(&server);
-                let err = client.create_mailbox(name, None).unwrap_err();
-                drop(client);
-                handle.join().unwrap();
-
-                assert_eq!(crate::error::code(&err), code, "{name}: {err:#}");
-            }
-        }
 
         fn mv(
             ids: &'static [&'static str],

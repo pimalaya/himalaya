@@ -8,22 +8,21 @@
 
 use std::{
     collections::{BTreeSet, HashSet},
-    fs,
     path::Path,
 };
 
 use crate::{
     error::{ErrorCode, ItemError, headerless_message, message_not_found, missing_message},
-    maildir::client::{MaildirClient, refuse_existing, validate_maildir_name},
+    maildir::client::MaildirClient,
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
         flag::{Flag, FlagOp, IanaFlag},
-        mailbox::{Mailbox, MailboxRole, child_path, renamed_path},
+        mailbox::{Mailbox, MailboxRole},
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
 };
-use anyhow::{Result, bail};
+use anyhow::Result;
 use io_maildir::{
     client::{MaildirRun, error::MaildirClientError},
     entry::{
@@ -319,107 +318,6 @@ impl MaildirClient {
         })
     }
 
-    /// Creates the Maildir `name` at the top of the store, or under
-    /// `parent`, returning its id, its path on disk, and its name.
-    ///
-    /// An existing folder is refused under `mailbox-duplicate`, as IMAP's
-    /// `CREATE` refuses one.
-    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<(String, String)> {
-        self.validate_level(name)?;
-
-        let path = match parent {
-            Some(parent) => {
-                let parent = self.resolve_maildir(Path::new(parent))?;
-                let parent = self.relative_name(&parent);
-                match parent.is_empty() {
-                    true => name.to_string(),
-                    false => child_path(&parent, '/', name),
-                }
-            }
-            None => name.to_string(),
-        };
-
-        validate_maildir_name(Path::new(&path))?;
-        let target = self.session.store.resolve(&path.as_str().into());
-        refuse_existing(Path::new(target.as_str()), &path)?;
-        self.app.maildir_create(&self.session, &path)?;
-
-        let id = self.resolve_maildir(Path::new(&path))?.path().to_string();
-        Ok((id, path))
-    }
-
-    /// Renames the last level of `mailbox` to `name`, returning its new id
-    /// and name; an existing target and the root are refused.
-    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<(String, String)> {
-        self.validate_level(name)?;
-
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        if self.is_root(&maildir) {
-            let name = self.mailbox_name(&maildir);
-            bail!("Cannot rename Maildir `{name}`: it is the store root");
-        }
-
-        let from = self.relative_name(&maildir);
-        let to = renamed_path(&from, '/', name);
-
-        validate_maildir_name(Path::new(&to))?;
-        let target = self.session.store.resolve(&to.as_str().into());
-        if Path::new(target.as_str()).exists() {
-            bail!("Cannot rename Maildir `{from}` to `{to}`: `{to}` already exists");
-        }
-        self.app.maildir_rename(&self.session, &from, &to)?;
-
-        let id = self.resolve_maildir(Path::new(&to))?.path().to_string();
-        Ok((id, to))
-    }
-
-    /// Deletes the Maildir `mailbox` and every message in it, returning
-    /// its id.
-    ///
-    /// Refuses the root (the whole store), a Maildir holding others (naming
-    /// them, as IMAP servers keeping inferiors do), and one holding any
-    /// directory besides `cur`, `new` and `tmp`, which removal would take.
-    pub fn delete_mailbox(&mut self, mailbox: &str) -> Result<String> {
-        let maildir = self.resolve_maildir(Path::new(mailbox))?;
-        if self.is_root(&maildir) {
-            let name = self.mailbox_name(&maildir);
-            bail!("Cannot delete Maildir `{name}`: it is the store root");
-        }
-
-        let name = self.relative_name(&maildir);
-        let prefix = format!("{name}/");
-
-        let listing = self.app.maildir_list(&self.session)?;
-        let mut children: Vec<String> = listing
-            .maildirs
-            .iter()
-            .map(|maildir| self.relative_name(maildir))
-            .filter(|child| child.starts_with(&prefix))
-            .collect();
-
-        for entry in fs::read_dir(maildir.path().as_str())? {
-            let entry = entry?;
-            let level = entry.file_name().to_string_lossy().into_owned();
-            let child = child_path(&name, '/', &level);
-            let is_dir = fs::metadata(entry.path()).is_ok_and(|m| m.is_dir());
-            if is_dir
-                && !matches!(level.as_str(), "cur" | "new" | "tmp")
-                && !children.contains(&child)
-            {
-                children.push(child);
-            }
-        }
-
-        if !children.is_empty() {
-            children.sort();
-            let children = children.join("`, `");
-            bail!("Cannot delete Maildir `{name}`: it holds `{children}`; delete them first");
-        }
-
-        self.app.maildir_delete(&self.session, &name)?;
-        Ok(maildir.path().to_string())
-    }
-
     /// The path of `maildir` relative to the root, empty for the root,
     /// which io-maildir resolves names by.
     pub fn relative_name(&self, maildir: &Maildir) -> String {
@@ -610,6 +508,13 @@ mod tests {
         MaildirFullEntry::from((entry, contents.to_vec()))
     }
 
+    /// Makes the empty Maildir `name` under the store at `root`.
+    fn maildir(root: &Path, name: &str) {
+        for subdir in ["cur", "new", "tmp"] {
+            fs::create_dir_all(root.join(name).join(subdir)).unwrap();
+        }
+    }
+
     /// A client over a fresh store holding the Maildir `A` with one
     /// message, returning its id.
     fn fixture() -> (tempfile::TempDir, MaildirClient, String) {
@@ -619,7 +524,7 @@ mod tests {
             keywords: Default::default(),
             layout: Default::default(),
         });
-        client.create_mailbox("A", None).unwrap();
+        maildir(dir.path(), "A");
         let id = client
             .add_message("A", &[], b"Subject: Hi\r\n\r\nbody".to_vec())
             .unwrap();
@@ -628,8 +533,8 @@ mod tests {
 
     #[test]
     fn unknown_ids_are_item_errors_before_any_write_and_repeats_count_once() {
-        let (_dir, mut client, id) = fixture();
-        client.create_mailbox("B", None).unwrap();
+        let (dir, mut client, id) = fixture();
+        maildir(dir.path(), "B");
         let flagged = [Flag::from_iana(IanaFlag::Flagged)];
         let missing = |outcome: &Outcome<usize>| -> Vec<Option<String>> {
             outcome
@@ -688,87 +593,6 @@ mod tests {
         });
         let err = missing.list_mailboxes(false).unwrap_err().to_string();
         assert!(err.contains("does not exist"), "{err}");
-    }
-
-    #[test]
-    fn a_mailbox_write_keeps_one_listable_level() {
-        let (dir, mut client, _) = fixture();
-
-        for name in ["cur", ".hidden", "x/y"] {
-            assert!(client.create_mailbox(name, None).is_err(), "{name}");
-        }
-        assert!(client.create_mailbox("A", None).is_err());
-        assert!(!dir.path().join("cur").exists());
-
-        let (id, name) = client.create_mailbox("Kid", Some("A")).unwrap();
-        assert_eq!(name, "A/Kid");
-        assert_eq!(id, dir.path().join("A/Kid").to_string_lossy());
-
-        client.create_mailbox("B", None).unwrap();
-        assert!(client.rename_mailbox("B", "A").is_err());
-        assert!(client.rename_mailbox("B", "x/y").is_err());
-        let (_, renamed) = client.rename_mailbox("A/Kid", "Kid2").unwrap();
-        assert_eq!(renamed, "A/Kid2");
-
-        let err = client.delete_mailbox("A").unwrap_err().to_string();
-        assert!(err.contains("A/Kid2"), "{err}");
-        assert!(dir.path().join("A/Kid2/cur").is_dir());
-    }
-
-    /// An existing folder is refused `mailbox-duplicate` and keeps its
-    /// messages; a file in the way is no mailbox, refused uncoded.
-    #[test]
-    fn an_existing_folder_is_not_created_again() {
-        let (dir, mut client, id) = fixture();
-        client.create_mailbox("Kid", Some("A")).unwrap();
-
-        for (name, parent, path) in [("A", None, "A"), ("Kid", Some("A"), "A/Kid")] {
-            let err = client.create_mailbox(name, parent).unwrap_err();
-            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(code, Some(ErrorCode::MailboxDuplicate), "{err:#}");
-            let sentence = format!("Cannot create mailbox `{path}`: it exists already");
-            assert_eq!(err.to_string(), sentence);
-        }
-        assert!(client.get_message("A", &id, false).is_ok());
-
-        fs::write(dir.path().join("F"), b"").unwrap();
-        let err = client.create_mailbox("F", None).unwrap_err();
-        assert_eq!(pimalaya_cli::error::code_of::<ErrorCode>(&err), None);
-    }
-
-    #[test]
-    fn deleting_or_renaming_the_root_leaves_the_store_whole() {
-        let (dir, mut client, id) = fixture();
-        for subdir in ["cur", "new", "tmp"] {
-            fs::create_dir(dir.path().join(subdir)).unwrap();
-        }
-        fs::create_dir_all(dir.path().join(".Sent/cur")).unwrap();
-        let root = dir.path().to_string_lossy().into_owned();
-
-        for mailbox in [".", "./", "", "INBOX", "A/..", &root] {
-            assert!(client.delete_mailbox(mailbox).is_err(), "{mailbox}");
-            assert!(client.rename_mailbox(mailbox, "X").is_err(), "{mailbox}");
-        }
-
-        assert!(dir.path().join(".Sent/cur").is_dir());
-        assert_eq!(
-            client
-                .store_flags("A", &[&id], &[], FlagOp::Add)
-                .unwrap()
-                .value,
-            1
-        );
-    }
-
-    #[test]
-    fn a_maildir_holding_an_unlisted_folder_is_not_deleted() {
-        let (dir, mut client, _) = fixture();
-        fs::create_dir_all(dir.path().join("A/.hidden/cur")).unwrap();
-        fs::create_dir_all(dir.path().join("A/Half/cur")).unwrap();
-
-        let err = client.delete_mailbox("A").unwrap_err().to_string();
-        assert!(err.contains("A/.hidden") && err.contains("A/Half"), "{err}");
-        assert!(dir.path().join("A/.hidden/cur").is_dir());
     }
 
     #[test]

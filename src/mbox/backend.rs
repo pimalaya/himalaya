@@ -42,7 +42,7 @@ use crate::{
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
         flag::{Flag, FlagOp, IanaFlag},
-        mailbox::{MailboxRole, child_path, renamed_path},
+        mailbox::{MailboxRole, child_path},
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
@@ -417,14 +417,6 @@ impl MboxClient {
             }
             Err(err) => Err(mbox_error(err)),
         }
-    }
-
-    /// Renames the last level of the mbox `mailbox` to `name`, its parent
-    /// kept, returning its new id. The target must not exist.
-    pub fn rename_mailbox(&mut self, mailbox: &str, name: &str) -> Result<String> {
-        let to = renamed_path(mailbox, '/', name);
-        self.rename_mbox(mailbox, &to)?;
-        Ok(to)
     }
 
     /// Renames the mbox `from` to the absent `to`, its Thunderbird `.sbd`
@@ -1005,7 +997,7 @@ mod tests {
         client.create_mailbox("Kid", Some("P")).unwrap();
         client.add_message("P/Kid", &[], MESSAGE.to_vec()).unwrap();
 
-        assert_eq!(client.rename_mailbox("P", "Q").unwrap(), "Q");
+        client.rename_mbox("P", "Q").unwrap();
 
         assert_eq!(names(&mut client), ["Q", "Q/Kid"]);
         assert!(!root.path().join("P.sbd").exists());
@@ -1019,7 +1011,7 @@ mod tests {
         client.create_mailbox("Kid", Some("P")).unwrap();
         fs::create_dir(root.path().join("Q.sbd")).unwrap();
 
-        let err = client.rename_mailbox("P", "Q").unwrap_err().to_string();
+        let err = client.rename_mbox("P", "Q").unwrap_err().to_string();
         assert!(err.contains("Q.sbd already exists"), "{err}");
         assert_eq!(names(&mut client), ["P", "P/Kid"]);
     }
@@ -1136,7 +1128,7 @@ mod tests {
             let err = client.rename_mbox(name, "Moved").unwrap_err().to_string();
             assert!(err.contains("`mbox.inbox`"), "{err}");
         }
-        assert!(client.rename_mailbox("A", "INBOX").is_err());
+        assert!(client.rename_mbox("A", "INBOX").is_err());
         assert!(client.delete_mailbox(spool.to_str().unwrap()).is_err());
 
         let inbox = listed(&mut client, "INBOX");
@@ -1244,7 +1236,7 @@ mod tests {
         client.create_mailbox("Ghost/Kid", None).unwrap();
         assert!(root.path().join("Ghost").is_file());
         assert_eq!(names(&mut client), ["Ghost", "Ghost/Kid"]);
-        client.rename_mailbox("Ghost", "G2").unwrap();
+        client.rename_mbox("Ghost", "G2").unwrap();
         assert_eq!(names(&mut client), ["G2", "G2/Kid"]);
     }
 
