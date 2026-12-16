@@ -1085,9 +1085,13 @@ name = "io-msgraph"
 version = "0.11.1"
 dependencies = [
  "base64-codec",
+ "chrono",
  "io-free",
  "io-http",
  "io-net",
+ "io-pim",
+ "io-process",
+ "io-time",
  "log",
  "schemars",
  "secrecy",

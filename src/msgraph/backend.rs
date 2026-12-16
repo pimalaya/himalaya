@@ -18,7 +18,6 @@ use chrono::{DateTime, FixedOffset};
 use io_msgraph::v1::{
     client::MsgraphRun,
     field::MsgraphField,
-    page::MsgraphPage,
     rest::{
         batch::{MsgraphBatchRequest, MsgraphBatchResponse},
         users::{
@@ -47,7 +46,7 @@ use crate::{
         address::Address,
         envelope::{Envelope, EnvelopePage, normalize_message_id},
         flag::{Flag, FlagOp, IanaFlag},
-        mailbox::{Mailbox, MailboxRole},
+        mailbox::MailboxRole,
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
@@ -86,40 +85,6 @@ const BATCH_RETRIES: usize = 3;
 const BATCH_MAX_WAIT: u64 = 10;
 
 impl MsgraphClient {
-    /// Lists every Graph mail folder as a mailbox named by its path, counted
-    /// through `$batch`; one whose count Graph refuses is listed without.
-    pub fn list_mailboxes(&mut self, with_counts: bool) -> Result<Outcome<Vec<Mailbox>>> {
-        let roles = self.folder_roles()?;
-        let mut folders = Vec::new();
-        self.list_folders_under(None, "", None, &mut folders)?;
-
-        let requests = match with_counts {
-            true => count_requests(&self.session.user_id, &folders)?,
-            false => Vec::new(),
-        };
-        let responses = match requests.is_empty() {
-            true => Vec::new(),
-            false => self.batch_all(requests.clone())?,
-        };
-
-        let mut mailboxes: Vec<Mailbox> = folders
-            .into_iter()
-            .map(|(name, folder)| {
-                let role = roles
-                    .iter()
-                    .find(|(id, _)| *id == folder.id)
-                    .map(|(_, role)| role.clone());
-                mailbox_from(name, folder, role, with_counts)
-            })
-            .collect();
-        let errors = counts_from(&mut mailboxes, &requests, responses);
-
-        Ok(Outcome {
-            value: mailboxes,
-            errors,
-        })
-    }
-
     /// Appends the folders under `parent` (the top when `None`) to
     /// `out`, each followed by its own children, every page read.
     ///
@@ -172,24 +137,6 @@ impl MsgraphClient {
             };
             page = self.page_get(&next, None)?.response;
         }
-    }
-
-    /// Resolves the well-known folder names to ids, Graph v1.0 listing
-    /// folders without them; a name the mailbox lacks is skipped.
-    fn folder_roles(&mut self) -> Result<Vec<(String, MailboxRole)>> {
-        let user = user_path(&self.session.user_id)?;
-        let requests: Vec<_> = WELL_KNOWN_FOLDERS
-            .iter()
-            .map(|(name, _)| MsgraphBatchRequest {
-                id: name.to_string(),
-                method: "GET".into(),
-                url: format!("/{user}/mailFolders/{name}?$select=id"),
-                ..Default::default()
-            })
-            .collect();
-
-        let responses = self.batch_all(requests)?;
-        roles_from(responses)
     }
 
     /// Sends `requests` [`BATCH_CONCURRENCY`] at a time, retrying a 429, or
@@ -787,135 +734,6 @@ fn batch_round(
     Ok((done, again, Duration::from_secs(wait.min(BATCH_MAX_WAIT))))
 }
 
-/// Converts one Graph mail folder named `name` into the unified
-/// [`Mailbox`] shape, its total left for [`counts_from`] to fill.
-///
-/// `totalItemCount` counts contacts and events too (deleted ones land in
-/// Deleted Items), so only a 0 is a message count; `unreadItemCount`
-/// matched the unread messages live, so it is read as is.
-fn mailbox_from(
-    name: String,
-    folder: MsgraphMailFolder,
-    role: Option<MailboxRole>,
-    with_counts: bool,
-) -> Mailbox {
-    let total = (with_counts && folder.total_item_count == Some(0)).then_some(0);
-    let unread = folder.unread_item_count.filter(|_| with_counts);
-
-    Mailbox {
-        id: folder.id,
-        name,
-        role,
-        total,
-        unread,
-    }
-}
-
-/// The `$batch` requests counting the messages of `folders` by `$count`,
-/// each under the folder's index; a folder holding no item is not asked.
-fn count_requests(
-    user_id: &str,
-    folders: &[(String, MsgraphMailFolder)],
-) -> Result<Vec<MsgraphBatchRequest>> {
-    let user = user_path(user_id)?;
-    let mut requests = Vec::new();
-
-    for (index, (_, folder)) in folders.iter().enumerate() {
-        if folder.total_item_count == Some(0) {
-            continue;
-        }
-
-        requests.push(MsgraphBatchRequest {
-            id: index.to_string(),
-            method: "GET".into(),
-            url: format!(
-                "/{user}/mailFolders/{}/messages?$select=id&$top=1&$count=true",
-                path_segment(&folder.id)?,
-            ),
-            ..Default::default()
-        });
-    }
-
-    Ok(requests)
-}
-
-/// Fills the totals of `mailboxes` from the [`count_requests`] answers; a
-/// failed count is `mailbox-unreadable`, both its counts then `null`.
-fn counts_from(
-    mailboxes: &mut [Mailbox],
-    requests: &[MsgraphBatchRequest],
-    mut responses: Vec<MsgraphBatchResponse>,
-) -> Vec<ItemError> {
-    let mut errors = Vec::new();
-
-    for request in requests {
-        let Some(index) = request.id.parse::<usize>().ok() else {
-            continue;
-        };
-        let Some(mailbox) = mailboxes.get_mut(index) else {
-            continue;
-        };
-
-        let response = responses
-            .iter()
-            .position(|response| response.id == request.id)
-            .map(|position| responses.swap_remove(position));
-
-        let count = match response {
-            Some(response) => response
-                .parse::<MsgraphPage<Value>>()
-                .map_err(anyhow::Error::from)
-                .and_then(|page| page.count.context("Graph answered no `@odata.count`")),
-            None => Err(anyhow!(
-                "Graph batch answer holds no response for this count"
-            )),
-        };
-
-        match count {
-            Ok(count) => mailbox.total = Some(count),
-            Err(err) => {
-                let err = err.context("Cannot count the messages of the folder");
-                let mut error = ItemError::new(Some(&mailbox.id), &err);
-                error.code = Some(ErrorCode::MailboxUnreadable);
-                errors.push(error);
-                mailbox.total = None;
-                mailbox.unread = None;
-            }
-        }
-    }
-
-    errors
-}
-
-/// Reads the well-known folder ids off their `$batch` responses.
-///
-/// A 404 means the mailbox has no such folder and is skipped; any other
-/// failure is an error, a role silently missing sending `-m sent` to
-/// Graph as a folder id.
-fn roles_from(responses: Vec<MsgraphBatchResponse>) -> Result<Vec<(String, MailboxRole)>> {
-    let mut roles = Vec::new();
-
-    for response in responses {
-        let Some((name, role)) = WELL_KNOWN_FOLDERS
-            .iter()
-            .find(|(name, _)| *name == response.id)
-        else {
-            continue;
-        };
-
-        if response.status == 404 {
-            continue;
-        }
-
-        let folder = response
-            .parse::<MsgraphMailFolder>()
-            .with_context(|| format!("Cannot resolve the well-known folder `{name}`"))?;
-        roles.push((folder.id, role.clone()));
-    }
-
-    Ok(roles)
-}
-
 /// Keeps the ids whose response names a message of the folder `mailbox`,
 /// beside each other id's error, another folder's being not found.
 fn ids_found<'a>(
@@ -1224,9 +1042,7 @@ mod tests {
 
     use crate::{
         error::{ErrorCode, ItemError},
-        msgraph::backend::{
-            envelope_from, flag_patch, ids_found, roles_from, well_known_name, written,
-        },
+        msgraph::backend::{envelope_from, flag_patch, ids_found, well_known_name, written},
         unified::email::{
             flag::{Flag, FlagOp, IanaFlag},
             mailbox::MailboxRole,
@@ -1240,36 +1056,6 @@ mod tests {
             body: Some(body),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn a_throttled_role_lookup_fails_rather_than_dropping_the_role() {
-        let throttled = vec![
-            response("inbox", 200, json!({"id": "f1"})),
-            response(
-                "archive",
-                404,
-                json!({"error": {"code": "ErrorItemNotFound"}}),
-            ),
-            response(
-                "sentitems",
-                429,
-                json!({"error": {"code": "ApplicationThrottled"}}),
-            ),
-        ];
-        let err = roles_from(throttled).unwrap_err();
-        assert!(format!("{err:#}").contains("sentitems"), "got: {err:#}");
-
-        let missing_archive = vec![
-            response("inbox", 200, json!({"id": "f1"})),
-            response(
-                "archive",
-                404,
-                json!({"error": {"code": "ErrorItemNotFound"}}),
-            ),
-        ];
-        let roles = roles_from(missing_archive).unwrap();
-        assert_eq!(roles, vec![(String::from("f1"), MailboxRole::Inbox)]);
     }
 
     #[test]
@@ -1404,29 +1190,11 @@ mod tests {
 }
 
 #[cfg(test)]
-mod count_tests {
-    use io_msgraph::v1::rest::{
-        batch::{MsgraphBatchRequest, MsgraphBatchResponse},
-        users::mail_folders::MsgraphMailFolder,
-    };
+mod batch_tests {
+    use io_msgraph::v1::rest::batch::{MsgraphBatchRequest, MsgraphBatchResponse};
     use serde_json::{Value, json};
 
-    use crate::{
-        error::ErrorCode,
-        msgraph::backend::{batch_round, count_requests, counts_from, mailbox_from},
-    };
-
-    /// A folder of `total` items, `unread` of them unread.
-    fn folder(id: &str, total: u64, unread: u64) -> (String, MsgraphMailFolder) {
-        let folder = MsgraphMailFolder {
-            id: id.into(),
-            display_name: id.into(),
-            unread_item_count: Some(unread),
-            total_item_count: Some(total),
-            ..Default::default()
-        };
-        (id.to_string(), folder)
-    }
+    use crate::msgraph::backend::batch_round;
 
     /// The answer `id` of a batch, `status` and `body`.
     fn response(id: &str, status: u16, body: Value) -> MsgraphBatchResponse {
@@ -1436,78 +1204,6 @@ mod count_tests {
             body: Some(body),
             ..Default::default()
         }
-    }
-
-    /// `totalItemCount` counts contacts and events too (a test Deleted Items
-    /// said 835 for 26 messages), so the total is counted, unread kept.
-    #[test]
-    fn a_folder_counts_its_messages_not_its_items() {
-        let folders = vec![folder("D", 835, 5)];
-        let requests = count_requests("me", &folders).unwrap();
-
-        let [request] = requests.as_slice() else {
-            panic!("{requests:?}");
-        };
-        let url = "/me/mailFolders/D/messages?$select=id&$top=1&$count=true";
-        assert_eq!(
-            (request.method.as_str(), request.url.as_str()),
-            ("GET", url)
-        );
-
-        let mut mailboxes: Vec<_> = folders
-            .into_iter()
-            .map(|(name, folder)| mailbox_from(name, folder, None, true))
-            .collect();
-        let counted = json!({"@odata.count": 26, "value": [{"id": "m1"}]});
-        let errors = counts_from(&mut mailboxes, &requests, vec![response("0", 200, counted)]);
-
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(
-            (mailboxes[0].total, mailboxes[0].unread),
-            (Some(26), Some(5))
-        );
-    }
-
-    /// A folder whose count Graph refuses is listed without counts beside
-    /// its error; a folder holding no item is not asked.
-    #[test]
-    fn a_refused_count_leaves_the_folder_uncounted() {
-        let folders = vec![folder("A", 12, 3), folder("B", 4, 0), folder("E", 0, 0)];
-        let requests = count_requests("me", &folders).unwrap();
-        let ids: Vec<&str> = requests.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(ids, ["0", "1"]);
-
-        let mut mailboxes: Vec<_> = folders
-            .into_iter()
-            .map(|(name, folder)| mailbox_from(name, folder, None, true))
-            .collect();
-        let denied = json!({"error": {"code": "ErrorAccessDenied", "message": "Denied"}});
-        let responses = vec![
-            response("0", 200, json!({"@odata.count": 10, "value": []})),
-            response("1", 403, denied),
-        ];
-        let errors = counts_from(&mut mailboxes, &requests, responses);
-
-        let counts: Vec<_> = mailboxes.iter().map(|m| (m.total, m.unread)).collect();
-        assert_eq!(
-            counts,
-            [(Some(10), Some(3)), (None, None), (Some(0), Some(0))]
-        );
-
-        let [error] = errors.as_slice() else {
-            panic!("{errors:?}");
-        };
-        assert_eq!(error.id.as_deref(), Some("B"));
-        assert_eq!(error.code, Some(ErrorCode::MailboxUnreadable));
-    }
-
-    /// Without `--counts`, a folder is listed uncounted.
-    #[test]
-    fn an_uncounted_listing_asks_no_count() {
-        let (name, folder) = folder("D", 0, 2);
-        let mailbox = mailbox_from(name, folder, None, false);
-
-        assert_eq!((mailbox.total, mailbox.unread), (None, None));
     }
 
     /// A 5xx batch part is resent only for a safe method (a write may have

@@ -2,14 +2,13 @@
 //!
 //! `mailbox list`, `envelope list` and `message send` over io-pim's
 //! contract: the account's storage opened as one of the backends the
-//! libraries bind (IMAP, JMAP, Gmail, Maildir, mbox, and pimdir in
+//! libraries bind (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in
 //! Himalaya) before the command, its secrets resolved ahead, the
 //! configuration converted by hand, and the contract's answers converted
 //! into Himalaya's output.
 //!
 //! The storage a command reaches is the one [`Resolution`] picks, so
-//! `--backend` and the refusals stay the unified commands'. A storage not
-//! on the contract yet (Graph) is refused.
+//! `--backend` and the refusals stay the unified commands'.
 
 use std::{collections::HashMap, fmt, iter};
 #[cfg(network)]
@@ -20,7 +19,7 @@ use chrono::{DateTime, FixedOffset, Local};
 use io_free::{buffer::ReadBuffers, io::Io, run::Run};
 #[cfg(feature = "gmail")]
 use io_gmail::pim::{GmailPimBackend, GmailPimConfig};
-#[cfg(any(feature = "jmap", feature = "gmail"))]
+#[cfg(any(feature = "jmap", feature = "gmail", feature = "msgraph"))]
 use io_http::rfc9112::read_headers::HTTP_DEFAULT_MAX_HEADERS_LEN;
 #[cfg(feature = "imap")]
 use io_imap::{
@@ -37,6 +36,8 @@ use io_maildir::{
 };
 #[cfg(feature = "mbox")]
 use io_mbox::pim::MboxPimBackend;
+#[cfg(feature = "msgraph")]
+use io_msgraph::pim::{MsgraphPimBackend, MsgraphPimConfig};
 #[cfg(network)]
 use io_net::connect::NetProfile;
 use io_pim::{
@@ -74,6 +75,8 @@ use serde::Serialize;
 use crate::config::gmail::GmailConfig;
 #[cfg(feature = "maildir")]
 use crate::config::maildir::MaildirLayoutConfig;
+#[cfg(feature = "msgraph")]
+use crate::config::msgraph::MsgraphConfig;
 #[cfg(feature = "pimdir")]
 use crate::pimdir::{client::PimdirClient, pim::PimdirPimBackend};
 use crate::{
@@ -85,7 +88,7 @@ use crate::{
     session::SessionAccount,
     unified::{
         backend::Backend,
-        capability::{Capability, Resolution, missing},
+        capability::{Capability, Resolution},
         envelope::list::EnvelopeListCommand,
         mailbox::list::MailboxListCommand,
         message::send::MessageSendCommand,
@@ -128,6 +131,9 @@ pub enum Storage {
     /// A Gmail account.
     #[cfg(feature = "gmail")]
     Gmail(Box<GmailPimBackend>),
+    /// A Microsoft Graph account.
+    #[cfg(feature = "msgraph")]
+    Msgraph(Box<MsgraphPimBackend>),
     /// A Maildir store.
     #[cfg(feature = "maildir")]
     Maildir(MaildirPimBackend),
@@ -142,7 +148,7 @@ pub enum Storage {
 impl Storage {
     /// Opens the IMAP session or reads the JMAP one before the command: an
     /// unreachable server fails it before anything else runs. The Gmail
-    /// session opens on its token, no request sent.
+    /// and Graph sessions open on their token, no request sent.
     async fn open(&mut self, io: Io<AppVocab>) -> pim::Result<()> {
         match *self {
             #[cfg(feature = "imap")]
@@ -151,6 +157,8 @@ impl Storage {
             Self::Jmap(ref mut jmap) => drop(jmap.session(io).await?),
             #[cfg(feature = "gmail")]
             Self::Gmail(ref mut gmail) => drop(gmail.session(io).await?),
+            #[cfg(feature = "msgraph")]
+            Self::Msgraph(ref mut msgraph) => drop(msgraph.session(io).await?),
             #[cfg(feature = "maildir")]
             Self::Maildir(_) => {}
             #[cfg(feature = "mbox")]
@@ -192,6 +200,8 @@ macro_rules! dispatch {
                     Self::Jmap(ref mut jmap) => jmap.$method(io, $($arg),*).await,
                     #[cfg(feature = "gmail")]
                     Self::Gmail(ref mut gmail) => gmail.$method(io, $($arg),*).await,
+                    #[cfg(feature = "msgraph")]
+                    Self::Msgraph(ref mut msgraph) => msgraph.$method(io, $($arg),*).await,
                     #[cfg(feature = "maildir")]
                     Self::Maildir(ref mut maildir) => maildir.$method(io, $($arg),*).await,
                     #[cfg(feature = "mbox")]
@@ -650,8 +660,9 @@ pub fn envelope_list(
 }
 
 /// Sends a raw message through the storage when it submits (JMAP, Gmail,
-/// pimdir, which queues it), else through the `smtp` block, then files its
-/// copy where asked.
+/// Graph, pimdir, which queues it), else through the `smtp` block, then
+/// files its copy where asked. Graph files every message it sends in Sent
+/// Items itself, so its copy is always asked, whatever the mailbox.
 pub fn message_send(
     printer: &mut impl Printer,
     session: SessionAccount,
@@ -662,16 +673,7 @@ pub fn message_send(
         capabilities.insert(0, Capability::SubmitCopy);
     }
     let mut opened = open(session, &capabilities, cmd.no_save)?;
-    let (name, sender) = (&opened.name, opened.resolution.sender);
-    let sending = matches!(
-        sender,
-        Some(Backend::Jmap | Backend::Gmail | Backend::Pimdir | Backend::Smtp)
-    );
-    if !sending {
-        let backend = sender.map_or("", Backend::as_str);
-        let text = format!("Account `{name}` cannot `submit` over {backend} in this build yet");
-        return Err(missing(text));
-    }
+    let sender = opened.resolution.sender;
 
     if let Some(storage) = &mut opened.storage {
         opened.app.run(|io| storage.open(io)).map_err(report)?;
@@ -680,8 +682,10 @@ pub fn message_send(
     let message = cmd.message.parse()?;
     let account = &opened.account;
     let save = account.resolve_save(cmd.save.as_deref(), cmd.no_save, true);
-    let mailbox = save.map(|mailbox| account.resolve_mailbox(mailbox).to_string());
-    if mailbox.is_some() {
+    let mut mailbox = save.map(|mailbox| account.resolve_mailbox(mailbox).to_string());
+    if sender == Some(Backend::Msgraph) {
+        mailbox.get_or_insert_with(|| String::from("sent"));
+    } else if mailbox.is_some() {
         opened.resolution.require(&[Capability::MessageAdd])?;
     }
 
@@ -729,8 +733,8 @@ pub fn message_send(
 }
 
 /// Submits `message` through `smtp` when given, else through the storage
-/// when it submits (JMAP, Gmail, pimdir), then files its copy in `mailbox`
-/// with `flags`.
+/// when it submits (JMAP, Gmail, Graph, pimdir), then files its copy in
+/// `mailbox` with `flags`.
 async fn send(
     io: Io<AppVocab>,
     #[cfg(feature = "smtp")] smtp: Option<&mut SmtpPimBackend>,
@@ -753,6 +757,8 @@ async fn send(
             Some(Storage::Jmap(jmap)) => jmap.submit(io, message).await?,
             #[cfg(feature = "gmail")]
             Some(Storage::Gmail(gmail)) => gmail.submit(io, message).await?,
+            #[cfg(feature = "msgraph")]
+            Some(Storage::Msgraph(msgraph)) => msgraph.submit(io, message).await?,
             #[cfg(feature = "pimdir")]
             Some(Storage::Pimdir(pimdir)) => pimdir.submit(io, message).await?,
             _ => return Err(PimError::new(PimErrorCode::Unsupported, "submit")),
@@ -787,7 +793,6 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
     let smtp = account_config.smtp.take();
 
     let (storage, mut app, limit) = match resolution.storage {
-        None => (None, App::local(), BUFFER_SIZE),
         #[cfg(feature = "maildir")]
         Some(Backend::Maildir) => {
             let config = account_config.maildir.take();
@@ -853,13 +858,15 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
                 BUFFER_SIZE,
             )
         }
-        Some(backend) => {
-            let capability = capabilities.last().map(ToString::to_string);
-            let capability = capability.unwrap_or_default();
-            let text =
-                format!("Account `{name}` cannot `{capability}` over {backend} in this build yet");
-            return Err(missing(text));
+        #[cfg(feature = "msgraph")]
+        Some(Backend::Msgraph) => {
+            let config = account_config.msgraph.take();
+            let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `msgraph`"))?;
+            let (msgraph, app) = msgraph_backend(config, &mut resolver, &memo)?;
+            let limit = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
+            (Some(Storage::Msgraph(Box::new(msgraph))), app, limit)
         }
+        _ => (None, App::local(), BUFFER_SIZE),
     };
 
     app.buffers = ReadBuffers::new(BUFFER_SIZE, limit);
@@ -1023,6 +1030,41 @@ fn gmail_backend(
     let (session, sent) = (None, None);
     Ok((
         GmailPimBackend {
+            config,
+            session,
+            sent,
+        },
+        App::open(view),
+    ))
+}
+
+/// The library configuration of an `msgraph` block, its token and the
+/// proxy password resolved up front in the account's `resolver`; with the
+/// App on its network settings.
+#[cfg(feature = "msgraph")]
+fn msgraph_backend(
+    config: MsgraphConfig,
+    resolver: &mut SecretResolver,
+    memo: &Arc<PimSecretMemo>,
+) -> Result<(MsgraphPimBackend, App<'static>)> {
+    let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
+    secret::resolve(resolver, [&config.auth.token].into_iter().chain(password))?;
+
+    let backend = NetBackend {
+        profile: NetProfile::default(),
+        tls: &config.tls,
+        proxy: config.proxy.as_ref(),
+    };
+    let view = net::view([backend], resolver)?;
+
+    let config = MsgraphPimConfig {
+        token: pim_secret(config.auth.token, resolver, memo)?,
+        user_id: config.user_id,
+        alpn: config.alpn,
+    };
+    let (session, sent) = (None, None);
+    Ok((
+        MsgraphPimBackend {
             config,
             session,
             sent,
