@@ -11,7 +11,7 @@ use pimalaya_cli::printer::Printer;
 
 use crate::{
     error::ErrorCode,
-    jmap::{client::JmapClient, set::JmapSetReceipt},
+    jmap::{cli::JmapRaw, set::JmapSetReceipt},
 };
 
 /// Copy JMAP emails from another account (Email/copy).
@@ -30,7 +30,7 @@ pub struct JmapEmailCopyCommand {
 
 impl JmapEmailCopyCommand {
     /// Copies the emails and reports any the server refused.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let mailbox_ids: BTreeMap<String, bool> =
             self.mailbox_id.into_iter().map(|m| (m, true)).collect();
 
@@ -50,10 +50,9 @@ impl JmapEmailCopyCommand {
             })
             .collect();
 
-        let output =
-            client
-                .app
-                .jmap_email_copy(&mut client.state, self.from_account.clone(), emails)?;
+        let output = client
+            .app
+            .jmap_email_copy(client.state, self.from_account.clone(), emails)?;
 
         let ids = output
             .created

@@ -28,3 +28,4 @@ Himalaya v3 is the reference of the migration: these are reproduced as v3 does t
 - IMAP flag writes send a flag's raw spelling in STORE while SEARCH sends its canonical IANA spelling. Found 2026-12-16 by the binding unit tests.
 - Graph's per-item text "Graph refused the message with status N" looks unreachable: the batch parser always fills a message ("unknown Microsoft Graph API error", or "null" without a body). Found 2026-12-16 by the binding unit tests.
 - `imap id --json` prints the server's parameters in an order drawn on each run (a `HashMap` in `ImapIdOutput`), where the text form sorts them. Found 2026-12-16 on Stalwart.
+- `smtp send --notify`, `--ret` and `--envid` read DSN from the EHLO before AUTH and send no EHLO after it, so a server announcing DSN only to an authenticated client (Stalwart) is refused with "SMTP server does not announce DSN". Found 2026-12-16 on Stalwart.

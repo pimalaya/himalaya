@@ -27,7 +27,7 @@ use crate::gmail::{cli::GmailCommand, client::build_gmail_client};
 #[cfg(feature = "imap")]
 use crate::imap::cli::{ImapCommand, imap_account_open};
 #[cfg(feature = "jmap")]
-use crate::jmap::{cli::JmapCommand, client::build_jmap_client};
+use crate::jmap::cli::{JmapCommand, jmap_account_open};
 #[cfg(feature = "maildir")]
 use crate::maildir::{cli::MaildirCommand, client::build_maildir_client};
 #[cfg(feature = "mbox")]
@@ -41,7 +41,7 @@ use crate::pimdir::{cli::PimdirCommand, client::build_pimdir_client};
 #[cfg(feature = "sieve")]
 use crate::sieve::{cli::SieveCommand, client::build_sieve_client};
 #[cfg(feature = "smtp")]
-use crate::smtp::{cli::SmtpCommand, client::build_smtp_client};
+use crate::smtp::cli::{SmtpCommand, smtp_account_open};
 #[cfg(any(backend, feature = "smtp"))]
 use crate::unified::message::cli::MessageCommand;
 #[cfg(any(backend, feature = "smtp"))]
@@ -264,7 +264,7 @@ impl Command {
             Self::Jmap(cmd) => account.run(
                 printer,
                 &mut session.jmap,
-                build_jmap_client,
+                jmap_account_open,
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(feature = "gmail")]
@@ -311,7 +311,7 @@ impl Command {
                 account.run(
                     printer,
                     &mut session.smtp,
-                    build_smtp_client,
+                    smtp_account_open,
                     |printer, _account, client| cmd.execute(printer, client),
                 )
             }),

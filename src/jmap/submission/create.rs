@@ -14,7 +14,7 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         error::{format_set_error, set_error},
         raw,
         submission::query::JmapSubmissionQueryOutput,
@@ -47,7 +47,7 @@ impl JmapSubmissionCreateCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let envelope = match (self.mail_from, self.rcpt_to.is_empty()) {
             (None, true) => None,

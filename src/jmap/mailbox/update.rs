@@ -15,7 +15,7 @@ use pimalaya_cli::printer::Printer;
 
 use crate::{
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         error::{format_set_error, set_error},
         mailbox::query::{RoleArg, role_from_args},
     },
@@ -53,7 +53,7 @@ pub struct JmapMailboxUpdateCommand {
 
 impl JmapMailboxUpdateCommand {
     /// Applies the patches to the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let is_subscribed = if self.subscribe {
             Some(true)
         } else if self.unsubscribe {
@@ -78,7 +78,7 @@ impl JmapMailboxUpdateCommand {
             ..Default::default()
         };
 
-        let output = client.app.jmap_mailbox_set(&mut client.state, args)?;
+        let output = client.app.jmap_mailbox_set(client.state, args)?;
 
         if let Some(err) = output.not_updated.get(&self.id) {
             let mut msg = format!("Update JMAP mailbox `{}` error", self.id);

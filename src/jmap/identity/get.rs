@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::{
     account::context::Account,
     error::{ErrorCode, ItemError, partial_when},
-    jmap::{backend::not_found_errors, client::JmapClient, raw},
+    jmap::{backend::not_found_errors, cli::JmapRaw, raw},
     unified::backend::Backend,
 };
 
@@ -40,7 +40,7 @@ impl JmapIdentityGetCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let output = raw::get(client, "Identity", self.ids.as_deref())?;
 

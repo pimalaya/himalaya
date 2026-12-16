@@ -28,7 +28,7 @@ use crate::{
     error::{ErrorCode, ItemError, page_token_invalid, partial_when},
     jmap::{
         backend::{envelope_from, not_found_errors, parse_rfc3339, query_page_follows},
-        client::JmapClient,
+        cli::JmapRaw,
         raw,
     },
     unified::{backend::Backend, envelope::list::envelope_cells},
@@ -101,7 +101,7 @@ impl JmapEmailQueryCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let mailbox = self.mailbox.clone();
         let page = match &self.page_token.token {

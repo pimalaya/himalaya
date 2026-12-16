@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::{
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         error::{format_set_error, set_error},
     },
     unified::message::arg::MessageArg,
@@ -47,14 +47,14 @@ pub struct JmapEmailImportCommand {
 
 impl JmapEmailImportCommand {
     /// Uploads the message as a blob, then imports it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let data = self.message.parse()?;
 
         let session = client
             .state
             .session
             .as_ref()
-            .expect("session loaded by build_jmap_client");
+            .expect("session read by jmap_account_open");
         let account_id = session
             .primary_accounts
             .get(JMAP_MAIL_CAPABILITY)
@@ -66,7 +66,7 @@ impl JmapEmailImportCommand {
 
         let blob_id = client
             .app
-            .jmap_blob_upload(&mut client.state, &upload_url, "message/rfc822", data)?
+            .jmap_blob_upload(client.state, &upload_url, "message/rfc822", data)?
             .blob_id;
 
         if self.upload_only {
@@ -92,7 +92,7 @@ impl JmapEmailImportCommand {
         let mut emails = BTreeMap::new();
         emails.insert(blob_id.clone(), import);
 
-        let output = client.app.jmap_email_import(&mut client.state, emails)?;
+        let output = client.app.jmap_email_import(client.state, emails)?;
 
         if let Some(err) = output.not_created.get(&blob_id) {
             let mut msg = format!("Import JMAP email from blob `{blob_id}` error");

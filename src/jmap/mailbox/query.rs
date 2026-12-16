@@ -26,7 +26,7 @@ use crate::{
     error::{ErrorCode, ItemError, page_token_invalid, partial_when},
     jmap::{
         backend::{not_found_errors, query_page_follows},
-        client::JmapClient,
+        cli::JmapRaw,
         raw,
     },
     listing,
@@ -80,7 +80,7 @@ impl JmapMailboxQueryCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let page = match &self.page_token.token {
             Some(token) => token

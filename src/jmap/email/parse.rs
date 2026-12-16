@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::{
     error::{ErrorCode, ItemError, partial_when, write_item_errors},
-    jmap::client::JmapClient,
+    jmap::cli::JmapRaw,
 };
 
 /// Parse RFC 5322 message blobs without storing them (Email/parse).
@@ -30,12 +30,11 @@ pub struct JmapEmailParseCommand {
 
 impl JmapEmailParseCommand {
     /// Parses the blobs and prints the text bodies they hold.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
-        let output = client.app.jmap_email_parse(
-            &mut client.state,
-            self.blob_ids.clone(),
-            Default::default(),
-        )?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
+        let output =
+            client
+                .app
+                .jmap_email_parse(client.state, self.blob_ids.clone(), Default::default())?;
 
         let mut errors = Vec::new();
 

@@ -10,7 +10,7 @@ use pimalaya_cli::printer::Printer;
 
 use crate::{
     error::ErrorCode,
-    jmap::{client::JmapClient, set::JmapSetReceipt},
+    jmap::{cli::JmapRaw, set::JmapSetReceipt},
 };
 
 /// Delete a JMAP mailbox.
@@ -26,14 +26,14 @@ pub struct JmapMailboxDestroyCommand {
 
 impl JmapMailboxDestroyCommand {
     /// Destroys the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let args = JmapMailboxSetArgs {
             destroy: Some(self.ids.clone()),
             on_destroy_remove_emails: if self.purge { Some(true) } else { None },
             ..Default::default()
         };
 
-        let output = client.app.jmap_mailbox_set(&mut client.state, args)?;
+        let output = client.app.jmap_mailbox_set(client.state, args)?;
 
         JmapSetReceipt::new(
             "JMAP mailboxes successfully deleted",

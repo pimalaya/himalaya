@@ -14,7 +14,7 @@ use io_jmap::{
 };
 use pimalaya_cli::{output::Bytes, printer::Printer};
 
-use crate::jmap::client::JmapClient;
+use crate::jmap::cli::JmapRaw;
 
 /// Export a raw RFC 5322 message to stdout (Email/get + blob download).
 ///
@@ -28,7 +28,7 @@ pub struct JmapEmailExportCommand {
 
 impl JmapEmailExportCommand {
     /// Downloads the raw message blob and writes it out.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let opts = JmapEmailGetOptions {
             properties: Some(vec![JmapEmailProperty::Id, JmapEmailProperty::BlobId]),
             fetch_text_body_values: false,
@@ -37,13 +37,13 @@ impl JmapEmailExportCommand {
         };
         let output = client
             .app
-            .jmap_email_get(&mut client.state, vec![self.id.clone()], opts)?;
+            .jmap_email_get(client.state, vec![self.id.clone()], opts)?;
 
         let session = client
             .state
             .session
             .as_ref()
-            .expect("session loaded by build_jmap_client");
+            .expect("session read by jmap_account_open");
         let account_id = session
             .primary_accounts
             .get(JMAP_MAIL_CAPABILITY)
@@ -61,9 +61,7 @@ impl JmapEmailExportCommand {
             .resolve_download_url(account_id, &blob_id, "message.eml", "message/rfc822")
             .context("Resolved JMAP download URL is invalid")?;
 
-        let data = client
-            .app
-            .jmap_blob_download(&mut client.state, &download_url)?;
+        let data = client.app.jmap_blob_download(client.state, &download_url)?;
 
         printer.out_bytes(Bytes {
             data,

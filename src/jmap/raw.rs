@@ -21,7 +21,7 @@ use io_jmap::{
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::jmap::client::JmapClient;
+use crate::jmap::cli::JmapRaw;
 
 /// One answer of a raw listing, as the server sent it.
 #[derive(Clone, Debug, Default)]
@@ -37,7 +37,7 @@ pub struct JmapRawList {
 
 /// Runs `<object>/query` with `args`, its ids chained into `<object>/get`.
 pub fn query(
-    client: &mut JmapClient,
+    client: &mut JmapRaw<'_>,
     object: &str,
     args: Map<String, Value>,
 ) -> Result<JmapRawList> {
@@ -48,14 +48,14 @@ pub fn query(
 }
 
 /// Runs `<object>/get` on `ids`, on every object of its type when `None`.
-pub fn get(client: &mut JmapClient, object: &str, ids: Option<&[String]>) -> Result<JmapRawList> {
+pub fn get(client: &mut JmapRaw<'_>, object: &str, ids: Option<&[String]>) -> Result<JmapRawList> {
     get_with(client, object, ids, Map::new())
 }
 
 /// Runs `<object>/get` on `ids` with the further arguments `args`
 /// (`fetchTextBodyValues`).
 pub fn get_with(
-    client: &mut JmapClient,
+    client: &mut JmapRaw<'_>,
     object: &str,
     ids: Option<&[String]>,
     args: Map<String, Value>,
@@ -82,7 +82,7 @@ pub struct JmapRawCreated {
 
 /// Runs `<object>/set` creating `create` under the creation id `key`.
 pub fn create(
-    client: &mut JmapClient,
+    client: &mut JmapRaw<'_>,
     object: &str,
     key: &str,
     create: Value,
@@ -201,7 +201,7 @@ fn listed(mut get: Map<String, Value>) -> JmapRawList {
 }
 
 /// The account the mail capability names in the session.
-fn account_id(client: &JmapClient) -> Result<String> {
+fn account_id(client: &JmapRaw<'_>) -> Result<String> {
     let session = client.state.session.as_ref().context("No JMAP session")?;
     let account = session.account_for(JMAP_MAIL_CAPABILITY)?;
     Ok(String::from(account))
@@ -210,12 +210,12 @@ fn account_id(client: &JmapClient) -> Result<String> {
 /// Sends `calls` as one request and returns each answer's arguments, in
 /// order; a method answering `error` fails the whole listing with it.
 fn send(
-    client: &mut JmapClient,
+    client: &mut JmapRaw<'_>,
     object: &str,
     calls: Vec<(String, Value, String)>,
 ) -> Result<Vec<Map<String, Value>>> {
     let request = raw_request(object, calls);
-    let response = client.app.jmap_raw(&mut client.state, request)?;
+    let response = client.app.jmap_raw(client.state, request)?;
     answers(response)
 }
 

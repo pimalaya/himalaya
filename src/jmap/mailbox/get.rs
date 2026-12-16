@@ -9,9 +9,7 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     error::{ErrorCode, partial_when},
-    jmap::{
-        backend::not_found_errors, client::JmapClient, mailbox::query::JmapMailboxQueryOutput, raw,
-    },
+    jmap::{backend::not_found_errors, cli::JmapRaw, mailbox::query::JmapMailboxQueryOutput, raw},
 };
 
 /// Get JMAP mailboxes by ID (Mailbox/get).
@@ -32,7 +30,7 @@ impl JmapMailboxGetCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let output = raw::get(client, "Mailbox", Some(&self.ids))?;
 

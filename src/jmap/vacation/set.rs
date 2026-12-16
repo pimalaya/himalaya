@@ -13,7 +13,7 @@ use io_jmap::{
 };
 use pimalaya_cli::printer::Printer;
 
-use crate::{jmap::client::JmapClient, receipt::IdReceipt};
+use crate::{jmap::cli::JmapRaw, receipt::IdReceipt};
 
 /// Update the JMAP vacation response (VacationResponse/set).
 #[derive(Debug, Parser)]
@@ -43,7 +43,7 @@ pub struct JmapVacationSetCommand {
 
 impl JmapVacationSetCommand {
     /// Applies the patches to the vacation response.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let has_vacation = client
             .state
             .session
@@ -75,9 +75,7 @@ impl JmapVacationSetCommand {
             html_body: self.html_body.map(Some),
         };
 
-        client
-            .app
-            .jmap_vacation_response_set(&mut client.state, patch)?;
+        client.app.jmap_vacation_response_set(client.state, patch)?;
 
         printer.out(IdReceipt {
             id: "singleton".into(),

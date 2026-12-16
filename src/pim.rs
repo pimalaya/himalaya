@@ -50,7 +50,10 @@ use io_msgraph::pim::{MsgraphPimBackend, MsgraphPimConfig};
 ))]
 use io_net::connect::NetProfile;
 #[cfg(feature = "smtp")]
-use io_net_std::NetProfileAddError;
+use io_net_std::{
+    NetProfileAddError,
+    view::{NetProfileView, NetView},
+};
 #[cfg(any(
     feature = "smtp",
     feature = "jmap",
@@ -91,9 +94,10 @@ use io_pim::{
 };
 #[cfg(feature = "smtp")]
 use io_smtp::{
+    client::SmtpSession,
     pim::SmtpPimBackend,
     send::SMTP_MAX_REPLY_LEN,
-    session::{SmtpSessionOpenOptions, transport::SmtpSessionTransport},
+    session::{SmtpSessionOpenData, SmtpSessionOpenOptions, transport::SmtpSessionTransport},
 };
 #[cfg(feature = "smtp")]
 use log::debug;
@@ -107,7 +111,7 @@ use pimalaya_cli::{
 use pimalaya_config::secret::{Secret, SecretResolver};
 use schemars::JsonSchema;
 use serde::Serialize;
-#[cfg(feature = "imap")]
+#[cfg(any(feature = "imap", feature = "jmap", feature = "smtp"))]
 use url::Url;
 
 #[cfg(feature = "gmail")]
@@ -116,15 +120,20 @@ use crate::config::gmail::GmailConfig;
 use crate::config::maildir::MaildirLayoutConfig;
 #[cfg(feature = "msgraph")]
 use crate::config::msgraph::MsgraphConfig;
+#[cfg(feature = "smtp")]
+use crate::config::smtp::SmtpConfig;
 #[cfg(any(
     feature = "imap",
     feature = "jmap",
     feature = "gmail",
-    feature = "msgraph"
+    feature = "msgraph",
+    feature = "smtp"
 ))]
 use crate::net::NetBackend;
 #[cfg(feature = "pimdir")]
 use crate::pimdir::{client::PimdirClient, pim::PimdirPimBackend};
+#[cfg(any(feature = "imap", feature = "jmap", feature = "smtp"))]
+use crate::server::parse_server;
 use crate::{
     account::context::Account,
     app::{App, AppVocab},
@@ -163,16 +172,11 @@ use crate::{
     },
 };
 #[cfg(feature = "imap")]
-use crate::{config::imap::ImapConfig, imap::id::resolve_auto_id_params, server::parse_server};
+use crate::{config::imap::ImapConfig, imap::id::resolve_auto_id_params};
 #[cfg(feature = "jmap")]
 use crate::{
     config::jmap::{JmapAuthConfig, JmapConfig},
-    jmap::client::parse_server_url,
-};
-#[cfg(feature = "smtp")]
-use crate::{
-    config::smtp::SmtpConfig,
-    smtp::client::{parse_smtp_server, smtp_profile},
+    jmap::cli::jmap_account_open,
 };
 #[cfg(feature = "mbox")]
 use crate::{mbox::client::mbox_session, mcp};
@@ -378,13 +382,11 @@ impl Storage {
     }
 
     /// Reads the auto-reply, or changes what `patch` names then reads it,
-    /// on a backend keeping one (JMAP, Gmail), refused on the others.
+    /// on Gmail, refused on the others.
     ///
-    /// The contract's errors are reported as Himalaya's.
-    #[cfg_attr(
-        not(any(feature = "jmap", feature = "gmail")),
-        allow(unused_variables, unreachable_code)
-    )]
+    /// JMAP runs on the `jmap` slot. The contract's errors are reported as
+    /// Himalaya's.
+    #[cfg_attr(not(feature = "gmail"), allow(unused_variables, unreachable_code))]
     async fn vacation(
         &mut self,
         io: Io<AppVocab>,
@@ -392,10 +394,6 @@ impl Storage {
         patch: Option<PimVacationPatch>,
     ) -> Result<PimVacation> {
         let vacation: pim::Result<PimVacation> = match (self, patch) {
-            #[cfg(feature = "jmap")]
-            (Self::Jmap(jmap), None) => jmap.vacation_get(io).await,
-            #[cfg(feature = "jmap")]
-            (Self::Jmap(jmap), Some(patch)) => jmap.vacation_set(io, patch).await,
             #[cfg(feature = "gmail")]
             (Self::Gmail(gmail), None) => gmail.vacation_get(io).await,
             #[cfg(feature = "gmail")]
@@ -1484,8 +1482,8 @@ pub fn attachment(
 /// configured backend `--backend` allows that keeps one.
 ///
 /// Whatever backend stores the mail: refused before anything opens, then
-/// kept by the session for the `vacation` commands after it, dropped once
-/// one fails.
+/// kept by the session for the commands after it, dropped once one fails;
+/// over JMAP the session of the `jmap` commands, as v3 shared its client.
 pub fn vacation(
     printer: &mut impl Printer,
     session: &mut Session,
@@ -1497,33 +1495,60 @@ pub fn vacation(
     let capabilities = [Capability::Vacation];
     resolution.require(&capabilities)?;
 
+    #[cfg(feature = "jmap")]
+    if resolution.features == Some(Backend::Jmap) {
+        let slot = &mut session.jmap;
+        return account.run(
+            printer,
+            slot,
+            jmap_account_open,
+            |printer, _, (jmap, app)| {
+                vacation_print(printer, cmd, |patch| {
+                    app.run(|io| async move {
+                        match patch {
+                            None => jmap.vacation_get(io).await.map_err(report),
+                            Some(patch) => jmap.vacation_set(io, patch).await.map_err(report),
+                        }
+                    })
+                })
+            },
+        );
+    }
+
     let opened = match &mut session.vacation {
         Some(opened) => opened,
         slot => slot.insert(open(account, &capabilities, false)?),
     };
     let (app, name) = (&mut opened.app, opened.name.as_str());
     let storage = stored(&mut opened.storage)?;
-    let result = match cmd {
-        VacationCommand::Get(_) => {
-            app.run(|io| storage.vacation(io, name, None))
-                .and_then(|vacation| {
-                    let vacation = vacation.into();
-                    printer.out(VacationGetOutput { vacation })
-                })
-        }
-        VacationCommand::Set(cmd) => app
-            .run(|io| storage.vacation(io, name, Some(cmd.patch())))
-            .and_then(|vacation| {
-                let vacation = vacation.into();
-                printer.out(VacationSetOutput { vacation })
-            }),
-    };
+    let result = vacation_print(printer, cmd, |patch| {
+        app.run(|io| storage.vacation(io, name, patch))
+    });
 
     if result.is_err() {
         session.vacation = None;
     }
 
     result
+}
+
+/// Prints the auto-reply `vacation` reads, or changes with the patch of a
+/// `set` then reads.
+fn vacation_print(
+    printer: &mut impl Printer,
+    cmd: VacationCommand,
+    vacation: impl FnOnce(Option<PimVacationPatch>) -> Result<PimVacation>,
+) -> Result<()> {
+    match cmd {
+        VacationCommand::Get(_) => {
+            let vacation = vacation(None)?.into();
+            printer.out(VacationGetOutput { vacation })
+        }
+        VacationCommand::Set(cmd) => {
+            let vacation = vacation(Some(cmd.patch()))?.into();
+            printer.out(VacationSetOutput { vacation })
+        }
+    }
 }
 
 /// Saves `message` with `flags` in `save`, its alias resolved, sends it,
@@ -1597,7 +1622,8 @@ fn deliver(
     #[cfg(feature = "smtp")]
     let mut smtp = match smtp {
         Some(config) => {
-            let (smtp, profile) = smtp_backend(config, &mut opened.resolver, &opened.memo)?;
+            let (smtp, view) = smtp_backend(config, &mut opened.resolver, &opened.memo)?;
+            let profile = smtp_profile(view)?;
             if let Err(NetProfileAddError::Exists(_)) =
                 opened.app.modules.net.profile_add(net::SMTP, profile)
             {
@@ -1916,19 +1942,53 @@ pub fn parse_imap_server(server: &str) -> Result<Url> {
     parse_server(server, "imaps", &["imap", "imaps", "unix"])
 }
 
+/// Opens the session of an `smtp` block through its binding, for the raw
+/// `smtp` commands and `account check`, its secrets resolved in `resolver`.
+#[cfg(feature = "smtp")]
+pub fn smtp_open(
+    config: SmtpConfig,
+    resolver: &mut SecretResolver,
+) -> Result<(App<'static>, SmtpSession, SmtpSessionOpenData)> {
+    let (smtp, view) = smtp_backend(config, resolver, &Arc::default())?;
+    let mut app = App::open(view);
+    app.buffers = ReadBuffers::new(BUFFER_SIZE, 2 * SMTP_MAX_REPLY_LEN);
+    let (session, data) = app.run(|io| smtp.session(io)).map_err(report)?;
+    Ok((app, session, data))
+}
+
+/// Parses an SMTP server string into a URL.
+///
+/// A full `smtp://` or `smtps://` URL, a bare authority or host taking
+/// `smtps://`, or a `unix://` socket for a local proxy such as sirup.
+#[cfg(feature = "smtp")]
+pub fn parse_smtp_server(server: &str) -> Result<Url> {
+    parse_server(server, "smtps", &["smtp", "smtps", "unix"])
+}
+
 /// The library configuration of an `smtp` block, greeting as 127.0.0.1,
-/// with the settings of its network profile.
+/// with the network settings of its [`net::SMTP`] profile.
 ///
 /// Its secrets are resolved in the account's `resolver`, a command the
-/// storage ran not run again.
+/// storage ran not run again, none over a unix socket.
 #[cfg(feature = "smtp")]
 fn smtp_backend(
     config: SmtpConfig,
     resolver: &mut SecretResolver,
     memo: &Arc<PimSecretMemo>,
-) -> Result<(SmtpPimBackend, io_net_std::view::NetProfileView)> {
-    let profile = smtp_profile(&config, resolver)?;
+) -> Result<(SmtpPimBackend, NetView)> {
     let server = parse_smtp_server(&config.server)?;
+    let sasl = config.sasl.as_ref().filter(|_| server.scheme() != "unix");
+    let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
+    let secrets = sasl.and_then(SaslConfig::secret);
+    secret::resolve(resolver, secrets.into_iter().chain(password))?;
+
+    let backend = NetBackend {
+        profile: net::SMTP,
+        tls: &config.tls,
+        proxy: config.proxy.as_ref(),
+    };
+    let view = net::view([backend], resolver)?;
+
     let sasl = config.sasl.filter(|_| server.scheme() != "unix");
     let backend = SmtpPimBackend {
         transport: SmtpSessionTransport::from_url(&server)?,
@@ -1943,7 +2003,23 @@ fn smtp_backend(
             .map(|sasl| pim_sasl(sasl, resolver, memo))
             .transpose()?,
     };
-    Ok((backend, profile))
+    Ok((backend, view))
+}
+
+/// The [`net::SMTP`] profile of `view`, holding the view's deadlines it
+/// sets none of, for the App of another session to add at the send.
+#[cfg(feature = "smtp")]
+fn smtp_profile(mut view: NetView) -> Result<NetProfileView> {
+    let mut profile = view
+        .profiles
+        .remove(&net::SMTP)
+        .ok_or_else(|| anyhow!("The SMTP network profile is missing"))?;
+
+    profile.connect_timeout = profile.connect_timeout.or(view.connect_timeout);
+    profile.read_timeout = profile.read_timeout.or(view.read_timeout);
+    profile.write_timeout = profile.write_timeout.or(view.write_timeout);
+
+    Ok(profile)
 }
 
 /// The library configuration of a `jmap` block, with the App on its
@@ -1958,7 +2034,12 @@ fn jmap_backend(
     memo: &Arc<PimSecretMemo>,
 ) -> Result<(JmapPimBackend, App<'static>)> {
     let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
-    secret::resolve(resolver, config.auth.secrets().chain(password))?;
+    let (JmapAuthConfig::Header(token)
+    | JmapAuthConfig::Bearer { token }
+    | JmapAuthConfig::Basic {
+        password: token, ..
+    }) = &config.auth;
+    secret::resolve(resolver, iter::once(token).chain(password))?;
 
     let backend = NetBackend {
         profile: NetProfile::default(),
@@ -1977,7 +2058,7 @@ fn jmap_backend(
     };
 
     let config = JmapPimConfig {
-        server: parse_server_url(&config.server)?,
+        server: parse_jmap_server(&config.server)?,
         alpn: config.alpn,
         auth,
         identity_id: config.identity_id,
@@ -1986,6 +2067,26 @@ fn jmap_backend(
     };
     let session = None;
     Ok((JmapPimBackend { config, session }, App::open(view)))
+}
+
+/// Reads the session of a `jmap` block through its binding, for the raw
+/// `jmap` commands and `account check`, its secrets resolved in `resolver`.
+#[cfg(feature = "jmap")]
+pub fn jmap_open(
+    config: JmapConfig,
+    resolver: &mut SecretResolver,
+) -> Result<(JmapPimBackend, App<'static>)> {
+    let (mut jmap, mut app) = jmap_backend(config, resolver, &Arc::default())?;
+    app.buffers = ReadBuffers::new(BUFFER_SIZE, 16 * HTTP_DEFAULT_MAX_HEADERS_LEN);
+    app.run(|io| jmap.session(io)).map_err(report)?;
+    Ok((jmap, app))
+}
+
+/// Parses the JMAP `server` field into a URL, a bare host taking
+/// `https://`, any scheme but `http` and `https` refused.
+#[cfg(feature = "jmap")]
+pub fn parse_jmap_server(server: &str) -> Result<Url> {
+    parse_server(server, "https", &["http", "https"])
 }
 
 /// The library configuration of a `gmail` block, with the App on its
@@ -2418,5 +2519,100 @@ Page:     1, envelopes 1 to 2, the last
         );
         let (_, local) = config.take_account(Some("local")).unwrap();
         assert!(super::logins(&local).is_empty());
+    }
+
+    #[cfg(feature = "jmap")]
+    #[test]
+    fn a_non_ascii_jmap_host_is_refused() {
+        use super::parse_jmap_server;
+
+        assert!(parse_jmap_server("https://b\u{fc}cher.example/jmap").is_err());
+        assert!(parse_jmap_server("b\u{fc}cher.example").is_err());
+
+        let url = parse_jmap_server("https://xn--bcher-kva.example/jmap").unwrap();
+        assert_eq!(url.host_str(), Some("xn--bcher-kva.example"));
+        let url = parse_jmap_server("xn--bcher-kva.example").unwrap();
+        assert_eq!(url.host_str(), Some("xn--bcher-kva.example"));
+    }
+
+    /// Blob downloads on a foreign authority over the raw commands' session
+    /// run the credential command once, with the session, on one connection.
+    #[cfg(feature = "jmap")]
+    #[test]
+    fn blob_downloads_reuse_the_credential_and_the_connection() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            thread,
+        };
+
+        use io_jmap::client::JmapRun;
+        use pimalaya_config::secret::SecretResolver;
+        use serde_json::json;
+
+        use crate::config::jmap::JmapConfig;
+
+        fn answer(listener: TcpListener, body: String, accepted: Arc<AtomicUsize>) {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                accepted.fetch_add(1, Ordering::SeqCst);
+                let body = body.clone();
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut out = stream;
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                        if line == "\r\n" {
+                            let len = body.len();
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json";
+                            write!(out, "{head}\r\nContent-Length: {len}\r\n\r\n{body}").unwrap();
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        }
+
+        let api = TcpListener::bind("127.0.0.1:0").unwrap();
+        let blobs = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_url = format!("http://{}", api.local_addr().unwrap());
+        let blob_url = format!("http://{}", blobs.local_addr().unwrap());
+        let session = json!({
+            "username": "user",
+            "accounts": {},
+            "primaryAccounts": { "urn:ietf:params:jmap:mail": "A" },
+            "capabilities": { "urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {} },
+            "apiUrl": format!("{api_url}/api"),
+            "downloadUrl": format!("{blob_url}/download/{{accountId}}/{{blobId}}"),
+            "uploadUrl": format!("{api_url}/upload/{{accountId}}"),
+            "eventSourceUrl": format!("{api_url}/events"),
+            "state": "s",
+        });
+        let downloads = Arc::new(AtomicUsize::new(0));
+        let accepted = downloads.clone();
+        thread::spawn(move || answer(api, session.to_string(), Arc::default()));
+        thread::spawn(move || answer(blobs, String::from("blob"), accepted));
+
+        let dir = tempfile::tempdir().unwrap();
+        let runs = dir.path().join("runs");
+        let command = format!("echo run >> '{}'; echo token", runs.display());
+        let config = format!("server = \"{api_url}/session\"\nauth.header.command = {command:?}\n");
+        let config: JmapConfig = toml::from_str(&config).unwrap();
+
+        let (mut jmap, mut app) = super::jmap_open(config, &mut SecretResolver::new()).unwrap();
+        let state = jmap.session.as_mut().unwrap();
+        for blob in ["B1", "B2"] {
+            let url = url::Url::parse(&format!("{blob_url}/download/A/{blob}")).unwrap();
+            let blob = app.jmap_blob_download(state, &url).unwrap();
+            assert_eq!(blob, b"blob");
+        }
+
+        let runs = std::fs::read_to_string(runs).unwrap();
+        assert_eq!(runs.lines().count(), 1, "{runs}");
+        assert_eq!(downloads.load(Ordering::SeqCst), 1);
     }
 }

@@ -10,7 +10,7 @@ use pimalaya_cli::printer::Printer;
 
 use crate::{
     error::ErrorCode,
-    jmap::{client::JmapClient, set::JmapSetReceipt},
+    jmap::{cli::JmapRaw, set::JmapSetReceipt},
 };
 
 /// Cancel (undo) a pending JMAP email submission (EmailSubmission/set).
@@ -26,10 +26,10 @@ pub struct JmapSubmissionCancelCommand {
 
 impl JmapSubmissionCancelCommand {
     /// Sets the undo status of the submission to canceled.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let output = client
             .app
-            .jmap_email_submission_cancel(&mut client.state, self.ids)?;
+            .jmap_email_submission_cancel(client.state, self.ids)?;
 
         JmapSetReceipt::new(
             "JMAP submissions canceled",

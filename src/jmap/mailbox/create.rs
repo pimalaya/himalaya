@@ -15,7 +15,7 @@ use pimalaya_cli::printer::Printer;
 
 use crate::{
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         error::{format_set_error, set_error},
     },
     receipt::IdReceipt,
@@ -38,7 +38,7 @@ pub struct JmapMailboxCreateCommand {
 
 impl JmapMailboxCreateCommand {
     /// Creates the mailbox and reports its new id.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let new_mailbox = JmapMailboxCreate {
             name: Some(self.name.clone()),
             parent_id: self.parent_id,
@@ -54,7 +54,7 @@ impl JmapMailboxCreateCommand {
             ..Default::default()
         };
 
-        let output = client.app.jmap_mailbox_set(&mut client.state, args)?;
+        let output = client.app.jmap_mailbox_set(client.state, args)?;
 
         if let Some(err) = output.not_created.get(&self.name) {
             let mut msg = format!("Create JMAP mailbox `{}` error", self.name);

@@ -31,7 +31,7 @@ use pimalaya_cli::{
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{smtp::client::SmtpClient, unified::message::arg::MessageArg};
+use crate::{smtp::cli::SmtpRaw, unified::message::arg::MessageArg};
 
 /// Send a raw RFC 5322 message over SMTP.
 ///
@@ -89,7 +89,7 @@ impl SmtpSendCommand {
     }
 
     /// Sends the message over the explicit envelope, byte for byte.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut SmtpClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut SmtpRaw) -> Result<()> {
         let mut mail_parameters = Vec::new();
         let mut rcpt_parameters = Vec::new();
 

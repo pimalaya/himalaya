@@ -13,7 +13,7 @@ use pimalaya_cli::printer::Printer;
 
 use crate::{
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         error::{format_set_error, set_error},
     },
     receipt::IdReceipt,
@@ -37,7 +37,7 @@ pub struct JmapIdentityUpdateCommand {
 
 impl JmapIdentityUpdateCommand {
     /// Applies the patches to the identity.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let patch = JmapIdentityUpdate {
             name: self.name,
             reply_to: None,
@@ -49,7 +49,7 @@ impl JmapIdentityUpdateCommand {
         let mut args = JmapIdentitySetArgs::default();
         args.update(self.id.clone(), patch);
 
-        let output = client.app.jmap_identity_set(&mut client.state, args)?;
+        let output = client.app.jmap_identity_set(client.state, args)?;
 
         if let Some(err) = output.not_updated.get(&self.id) {
             let mut msg = format!("Update identity `{}` error", self.id);

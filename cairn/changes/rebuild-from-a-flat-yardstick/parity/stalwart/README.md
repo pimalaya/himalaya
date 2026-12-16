@@ -16,7 +16,7 @@ A Stalwart v0.16 (`stalwartlabs/stalwart:v0.16-alpine`) in the rootless Docker c
 
 - User: `test@pimalaya.org`, password `P!malaya-test-2026` (a local fixture; Stalwart refuses weak passwords).
 - Admin: `admin` / `test` (recovery admin, `STALWART_RECOVERY_ADMIN`).
-- JMAP runs over plain HTTP: `STALWART_PUBLIC_URL=http://localhost:28080` makes the session name `http://localhost:28080/jmap/` as `apiUrl`, and Himalaya's `jmap.server` accepts an `http://` URL (`parse_server_url` in /home/soywod/code/pimalaya/himalaya/src/jmap/client.rs allows `http` and `https`). No certificate, no pasta.
+- JMAP runs over plain HTTP: `STALWART_PUBLIC_URL=http://localhost:28080` makes the session name `http://localhost:28080/jmap/` as `apiUrl`, and Himalaya's `jmap.server` accepts an `http://` URL (`parse_jmap_server` in /home/soywod/code/pimalaya/himalaya/src/pim.rs allows `http` and `https`). No certificate, no pasta.
 - `/.well-known/jmap` answers `307` to `/jmap/session`; Himalaya follows no redirect, so the config points at `/jmap/session` directly.
 - Data lives in the container: it survives `docker stop`/`start.sh`, not `stop.sh`.
 
@@ -26,7 +26,7 @@ A Stalwart v0.16 (`stalwartlabs/stalwart:v0.16-alpine`) in the rootless Docker c
 - stop.sh: removes the container and its data.
 - seed.sh: runs seed.py (python3 imaplib through `nix-shell -p python3`) which APPENDs 19 messages; it refuses a non-empty INBOX unless given `--force`. Message-IDs (`<seed-NN@seed.pimalaya.test>`, the thread root aside) and MIME boundaries are fixed, so two seeds store the same bytes.
 - himalaya.toml: accounts `st-imap` (IMAP + SMTP, PLAIN, `raw` password) and `st-jmap` (JMAP, HTTP Basic).
-- parity-stalwart.py: Himalaya v3 against the io-pim binary, every unified command over IMAP and SMTP (config-imap.toml, msgs/) and over JMAP (config-jmap.toml, msgs-jmap/), plus every raw `imap` subcommand and `account check` over the IMAP accounts (config-imap.toml's session variants: SASL mechanisms, secret commands, TLS, STARTTLS, scheme and proxy errors); its docstring lists what it compares and normalizes. parity-imap.sh and parity-jmap.sh run it for one protocol; arguments are case filters. Outputs land in /tmp/claude-1000/s/000664943403/scratchpad/stalwart-parity/out (`<proto>-<n>.v3`, and `.new` when different). The scripts run from the scratch copy /tmp/claude-1000/s/000664943403/scratchpad/stalwart, which the driver refreshes from this folder, so provision.json and stalwart-config.json stay out of the repository.
+- parity-stalwart.py: Himalaya v3 against the io-pim binary, every unified command over IMAP and SMTP (config-imap.toml, msgs/) and over JMAP (config-jmap.toml, msgs-jmap/), plus every raw `imap`, `smtp` and `jmap` subcommand and `account check` over the accounts and their session variants (SASL mechanisms or JMAP credentials, secret commands, TLS, STARTTLS, scheme, proxy and socket errors) in config-imap.toml and config-jmap.toml; its docstring lists what it compares and normalizes. parity-imap.sh and parity-jmap.sh run it for one protocol; arguments are case filters. Outputs land in /tmp/claude-1000/s/000664943403/scratchpad/stalwart-parity/out (`<proto>-<n>.v3`, and `.new` when different). The scripts run from the scratch copy /tmp/claude-1000/s/000664943403/scratchpad/stalwart, which the driver refreshes from this folder, so provision.json and stalwart-config.json stay out of the repository.
 
 ## Seeded content
 
@@ -160,6 +160,7 @@ eaaaaab         2025-01-06 09:15  Alice Martin   Welcome to the test account
 - Stalwart 0.16 matches no IMAP `SEARCH HEADER Message-ID` (known since 2026-11-08).
 - A `message send` test adds to INBOX: reset with `./stop.sh && ./start.sh && ./seed.sh` before a comparison.
 - A `UID COPY` or `UID MOVE` of several messages assigns the target UIDs in an order that changes from run to run of one binary (v3 against v3 differs); UIDVALIDITY is drawn per mailbox at each seed.
+- The SMTP EHLO reply announces `FUTURERELEASE 604800 <time>`, seven days from now, so a raw `EHLO` differs by the second.
 - Delivered messages carry two DKIM signatures whose keys are drawn per container, and their `t=` time.
 - The default HTTP rate limits (1,000 authenticated and 100 anonymous requests a minute) answer `429` within a minute of parity reads; start.sh raises them.
 - Never send to an outside domain: Stalwart looks the domain up (DNS) and bounces. Replies take `--to test@pimalaya.org`.

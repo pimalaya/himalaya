@@ -14,15 +14,15 @@ use std::path::PathBuf;
 use anyhow::Result;
 #[cfg(feature = "imap")]
 use io_imap::pim::ImapPimBackend;
+#[cfg(feature = "jmap")]
+use io_jmap::pim::JmapPimBackend;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use pimalaya_cli::printer::Printer;
 
-#[cfg(feature = "imap")]
+#[cfg(any(feature = "imap", feature = "jmap"))]
 use crate::app::App;
 #[cfg(feature = "gmail")]
 use crate::gmail::client::GmailClient;
-#[cfg(feature = "jmap")]
-use crate::jmap::client::JmapClient;
 #[cfg(feature = "maildir")]
 use crate::maildir::client::MaildirClient;
 #[cfg(feature = "mbox")]
@@ -36,7 +36,7 @@ use crate::pimdir::client::PimdirClient;
 #[cfg(feature = "sieve")]
 use crate::sieve::client::SieveClient;
 #[cfg(feature = "smtp")]
-use crate::smtp::client::SmtpClient;
+use crate::smtp::cli::SmtpRaw;
 use crate::unified::backend::Backend;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use crate::{
@@ -53,16 +53,17 @@ pub struct Session<'a> {
     #[cfg(any(backend, feature = "smtp"))]
     pub pim: Option<Opened>,
     /// The account the `vacation` commands run over, opened on the backend
-    /// keeping the auto-reply.
+    /// keeping the auto-reply, but JMAP's, which shares the `jmap` slot.
     #[cfg(any(backend, feature = "smtp"))]
     pub vacation: Option<Opened>,
     /// The binding session of the `imap` commands, apart from the unified
     /// one so that the mailbox they select stays theirs.
     #[cfg(feature = "imap")]
     pub imap: Option<(Account, (ImapPimBackend, App<'static>))>,
-    /// The client of the `jmap` commands.
+    /// The binding session of the `jmap` commands, apart from the unified
+    /// one as v3 kept its client.
     #[cfg(feature = "jmap")]
-    pub jmap: Option<(Account, JmapClient)>,
+    pub jmap: Option<(Account, (JmapPimBackend, App<'static>))>,
     /// The client of the `gmail` commands.
     #[cfg(feature = "gmail")]
     pub gmail: Option<(Account, GmailClient)>,
@@ -78,9 +79,9 @@ pub struct Session<'a> {
     /// The client of the `pimdir` commands.
     #[cfg(feature = "pimdir")]
     pub pimdir: Option<(Account, PimdirClient)>,
-    /// The client of the `smtp` commands.
+    /// The binding session of the `smtp` commands.
     #[cfg(feature = "smtp")]
-    pub smtp: Option<(Account, SmtpClient)>,
+    pub smtp: Option<(Account, SmtpRaw)>,
     /// The client of the `sieve` commands.
     #[cfg(feature = "sieve")]
     pub sieve: Option<(Account, SieveClient)>,

@@ -101,7 +101,7 @@ impl AccountCheckCommand {
             && let Some(jmap_config) = &account_config.jmap
         {
             let result = connect_jmap(jmap_config, &mut resolver);
-            let encrypted = crate::jmap::client::parse_server_url(&jmap_config.server)
+            let encrypted = crate::pim::parse_jmap_server(&jmap_config.server)
                 .is_ok_and(|server| server.scheme() == "https");
             backends.push(check(
                 "jmap",
@@ -157,7 +157,7 @@ impl AccountCheckCommand {
             && let Some(smtp_config) = &account_config.smtp
         {
             let result = connect_smtp(smtp_config, &mut resolver);
-            let encrypted = crate::smtp::client::parse_smtp_server(&smtp_config.server)
+            let encrypted = crate::pim::parse_smtp_server(&smtp_config.server)
                 .is_ok_and(|server| server.scheme() == "smtps" || smtp_config.starttls);
             backends.push(check(
                 "smtp",
@@ -212,16 +212,13 @@ fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Resu
     Ok(())
 }
 
-/// Opens a JMAP client and fetches the session object.
+/// Reads the JMAP session object through the binding.
 #[cfg(feature = "jmap")]
 fn connect_jmap(
     jmap_config: &crate::config::jmap::JmapConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    use crate::jmap::client::JmapClient;
-
-    JmapClient::new(jmap_config.clone(), resolver)?;
-
+    crate::pim::jmap_open(jmap_config.clone(), resolver)?;
     Ok(())
 }
 
@@ -316,13 +313,13 @@ fn connect_pimdir(pimdir_config: &crate::config::pimdir::PimdirConfig) -> Result
         .with_context(|| format!("Probe pimdir store `{}`", pimdir_config.root.display()))
 }
 
-/// Opens an authenticated SMTP session and drops it.
+/// Opens an authenticated SMTP session through the binding and drops it.
 #[cfg(feature = "smtp")]
 fn connect_smtp(
     smtp_config: &crate::config::smtp::SmtpConfig,
     resolver: &mut SecretResolver,
 ) -> Result<()> {
-    let _client = crate::smtp::client::SmtpClient::new(smtp_config.clone(), resolver)?;
+    crate::pim::smtp_open(smtp_config.clone(), resolver)?;
     Ok(())
 }
 

@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{error::ErrorCode, jmap::client::JmapClient};
+use crate::{error::ErrorCode, jmap::cli::JmapRaw};
 
 /// Send a raw JMAP method-calls array and print the responses.
 ///
@@ -46,7 +46,7 @@ pub struct JmapQueryCommand {
 
 impl JmapQueryCommand {
     /// Sends the method calls and prints the raw response.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let raw = if self.method_calls.is_empty()
             || self.method_calls.first().map(|s| s.as_str()) == Some("-")
         {
@@ -121,7 +121,7 @@ impl JmapQueryCommand {
             created_ids: None,
         };
 
-        let response = client.app.jmap_raw(&mut client.state, request)?;
+        let response = client.app.jmap_raw(client.state, request)?;
 
         let method_responses = response
             .method_responses

@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     account::context::Account,
-    jmap::{client::JmapClient, raw},
+    jmap::{cli::JmapRaw, raw},
     unified::message::read::sanitize_body,
 };
 
@@ -33,7 +33,7 @@ impl JmapVacationGetCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let has_vacation = client
             .state

@@ -10,8 +10,7 @@ use crate::{
     account::context::Account,
     error::{ErrorCode, partial_when},
     jmap::{
-        backend::not_found_errors, client::JmapClient, raw,
-        submission::query::JmapSubmissionQueryOutput,
+        backend::not_found_errors, cli::JmapRaw, raw, submission::query::JmapSubmissionQueryOutput,
     },
 };
 
@@ -33,7 +32,7 @@ impl JmapSubmissionGetCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let output = raw::get(client, "EmailSubmission", Some(&self.ids))?;
 

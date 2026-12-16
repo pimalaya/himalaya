@@ -22,7 +22,8 @@ Normalized, because v3 draws them anew on each run too:
   of a message the run stored (INTERNALDATE, receivedAt, sendAt), the
   time and signature of the DKIM headers Stalwart adds to a delivered
   message (its keys are drawn per container), the blob ids of content
-  holding those, the UIDVALIDITY Stalwart draws per mailbox;
+  holding those and of an upload (Stalwart encodes its time in them), the
+  UIDVALIDITY Stalwart draws per mailbox;
 - over JMAP, the order of mailbox listings in write cases and in the
   readback: Stalwart answers Mailbox/get in an order drawn at each process
   start, which v3 prints as is (v3-bugs.md), so listings after a reset are
@@ -32,12 +33,18 @@ Normalized, because v3 draws them anew on each run too:
   run to run of v3 itself, so the new messages of a mailbox are compared
   sorted, their UIDs masked (`unorder`);
 - the order of the server's parameters `imap id --json` prints, drawn from
-  a hash map on each run (`sort_server_id`).
+  a hash map on each run (`sort_server_id`);
+- the time of the `FUTURERELEASE` capability Stalwart's EHLO announces,
+  seven days ahead of the reply.
 
 Beside the unified commands, the cases cover every raw `imap` subcommand
 (RAW, its REPL session REPL_RAW) and `account check` (CHECK) over the IMAP
 accounts, the session variants among them (SASL mechanisms, secret commands,
-TLS, STARTTLS, scheme and proxy errors) in config-imap.toml.
+TLS, STARTTLS, scheme and proxy errors) in config-imap.toml; every raw
+`smtp` subcommand (SRAW, REPL_SMTP) and `account check` over the SMTP
+variants (SCHECK) in config-imap.toml; every raw `jmap` subcommand (JRAW,
+REPL_JMAP, which mixes in `vacation`) and `account check` (JCHECK) over the
+JMAP accounts and their variants in config-jmap.toml.
 
 Usage, from this directory:
   nix-shell -p python3 --run "python3 -I parity-stalwart.py [imap|jmap] [FILTER...]"
@@ -894,6 +901,381 @@ CHECK = [
 
 EXTRA["imap"] += RAW + CHECK
 
+# The raw `jmap` commands keep their own session in a REPL, which `vacation`
+# shares over JMAP as v3 shared its client; a failed one drops it.
+REPL_JMAP = (
+    "jmap mailbox get a\n"
+    "vacation get\n"
+    "jmap vacation-response set --enable --subject Away --text-body 'Back soon'\n"
+    "vacation get\n"
+    "vacation set --disable\n"
+    "jmap vacation get\n"
+    "jmap mailbox destroy a\n"
+    "jmap email get {M1}\n"
+    "envelope list -s 2\n"
+    "jmap email update {M1} --add-keyword $flagged\n"
+    "envelope list -s 1\n"
+    "jmap identity get\n"
+    "vacation set --text nope --from nope\n"
+    "jmap thread get b\n"
+)
+
+BLOB1 = "cavhh3k1xq73t7am1pjaqvl1ao2kc7sqpvwyn7i7ucyjg2ym1eaaqaiaae"
+GET_A = '[["Mailbox/get", {"accountId": "b", "ids": ["a"]}, "c0"]]'
+SUBMIT = ("jmap submission create {D1} --identity-id b --mail-from test@pimalaya.org"
+          " --rcpt-to test@pimalaya.org")
+
+# Every raw `jmap` subcommand, each flag changing its output, JSON, and the
+# errors: unknown ids, refused writes, the session refused (credential,
+# port, TLS, secret, configuration), an unknown account.
+JRAW = [
+    # request, query
+    ("jraw request", "jmap request '{\"methodCalls\": %s}'" % GET_A, {}),
+    ("jraw request json", "jmap request --json '{\"methodCalls\": %s}'" % GET_A, {}),
+    ("jraw request using", "jmap request '{\"using\": [\"urn:x\"], \"methodCalls\": []}'", {}),
+    ("jraw request using json", "jmap request --json '{\"using\": [\"urn:x\"], \"methodCalls\": []}'", {}),
+    ("jraw request unknown method", "jmap request '{\"methodCalls\": [[\"Nope/get\", {}, \"c0\"]]}'", {}),
+    ("jraw request bad json", "jmap request '{nope'", {}),
+    ("jraw request stdin", "jmap request -", {"stdin": '{"methodCalls": %s}' % GET_A}),
+    ("jraw request missing file", "jmap request /nonexistent/request.json", {}),
+    ("jraw query", "jmap query '%s'" % GET_A, {}),
+    ("jraw query json", "jmap query --json '%s'" % GET_A, {}),
+    ("jraw query using", "jmap query '[]' --using urn:x", {}),
+    ("jraw query stdin", "jmap query", {"stdin": GET_A}),
+    # mailbox
+    ("jraw mailbox get", "jmap mailbox get a", {}),
+    ("jraw mailbox get json", "jmap mailbox get a e --json", {}),
+    ("jraw mailbox get missing", "jmap mailbox get zzz", {}),
+    ("jraw mailbox get missing json", "jmap mailbox get a zzz --json", {}),
+    ("jraw mailbox query", "jmap mailbox query", {}),
+    ("jraw mailbox query json", "jmap mailbox query --json", {}),
+    ("jraw mailbox query role", "jmap mailbox query --role inbox", {}),
+    ("jraw mailbox query name", "jmap mailbox query --name Arch --json", {}),
+    ("jraw mailbox query parent", "jmap mailbox query --parent-id h", {}),
+    ("jraw mailbox query roles", "jmap mailbox query --has-any-role --subscribed", {}),
+    ("jraw mailbox query custom", "jmap mailbox query --custom-role x", {}),
+    ("jraw mailbox query sort", "jmap mailbox query --sort name --desc", {}),
+    ("jraw mailbox query page", "jmap mailbox query -s 2 -p 2", {}),
+    ("jraw mailbox query page json", "jmap mailbox query -s 3 -p 3 --json", {}),
+    ("jraw mailbox query page zero", "jmap mailbox query -s 0", {}),
+    ("jraw mailbox query token", "jmap mailbox query -s 2 --page-token 2", {}),
+    ("jraw mailbox query bad token", "jmap mailbox query --page-token nope", {}),
+    ("jraw mailbox alias", "jmap mbox query --role trash", {}),
+    ("jraw mailbox create", "jmap mailbox create New", {"w": 1}),
+    ("jraw mailbox create json", "jmap mailbox create New --json", {"w": 1}),
+    ("jraw mailbox create parent", "jmap mailbox create Sub --parent-id h --subscribe", {"w": 1}),
+    ("jraw mailbox create parent missing", "jmap mailbox create Sub --parent-id zzz", {"w": 1}),
+    ("jraw mailbox create duplicate", "jmap mailbox create Archive --json", {"w": 1}),
+    ("jraw mailbox update", "jmap mailbox update h --name Job", {"w": 1}),
+    ("jraw mailbox update json", "jmap mailbox update h --sort-order 5 --subscribe --json", {"w": 1}),
+    ("jraw mailbox update parent", "jmap mailbox update i --parent-id a", {"w": 1}),
+    ("jraw mailbox update role taken", "jmap mailbox update h --role junk", {"w": 1}),
+    ("jraw mailbox update missing", "jmap mailbox update zzz --name x", {}),
+    ("jraw mailbox update missing json", "jmap mailbox update zzz --name x --json", {}),
+    ("jraw mailbox destroy", "jmap mailbox destroy c", {"w": 1}),
+    ("jraw mailbox destroy json", "jmap mailbox destroy c --json", {"w": 1}),
+    ("jraw mailbox destroy full", "jmap mailbox destroy i", {"w": 1}),
+    ("jraw mailbox destroy purge", "jmap mailbox destroy i --purge", {"w": 1}),
+    ("jraw mailbox destroy missing", "jmap mailbox destroy zzz", {}),
+    ("jraw mailbox destroy missing json", "jmap mailbox destroy zzz --json", {}),
+    # email
+    ("jraw email get", "jmap email get {M1}", {}),
+    ("jraw email get json", "jmap email get {M1} {M2} --json", {}),
+    ("jraw email get missing", "jmap email get {NOID}", {}),
+    ("jraw email get missing json", "jmap email get {M1} {NOID} --json", {}),
+    ("jraw email query", "jmap email query", {}),
+    ("jraw email query json", "jmap email query --json", {}),
+    ("jraw email query mailbox", "jmap email query -m h", {}),
+    ("jraw email query mailbox missing", "jmap email query -m zzz", {}),
+    ("jraw email query from", "jmap email query --from alice --json", {}),
+    ("jraw email query to subject", "jmap email query --to bob --subject kickoff", {}),
+    ("jraw email query keywords", "jmap email query --has-keyword '$seen' --not-keyword '$flagged'", {}),
+    ("jraw email query attachment", "jmap email query --has-attachment --json", {}),
+    ("jraw email query dates", "jmap email query --after 2025-03-01T00:00:00Z --before 2025-09-01T00:00:00Z", {}),
+    ("jraw email query bad date", "jmap email query --after nope", {}),
+    ("jraw email query sizes", "jmap email query --min-size 1000 --max-size 100000", {}),
+    ("jraw email query text body", "jmap email query --text lunch --body lunch", {}),
+    ("jraw email query sort", "jmap email query --sort subject --desc", {}),
+    ("jraw email query sort size", "jmap email query --sort size --json", {}),
+    ("jraw email query page", "jmap email query -s 5 -p 2", {}),
+    ("jraw email query page last", "jmap email query -s 5 -p 4 --json", {}),
+    ("jraw email query bad token", "jmap email query --page-token nope", {}),
+    ("jraw email read", "jmap email read {M1}", {}),
+    ("jraw email read encoded", "jmap email read {M5}", {}),
+    ("jraw email read json", "jmap email read {M4} --json", {}),
+    ("jraw email read html", "jmap email read {M6} --html", {}),
+    ("jraw email read many", "jmap email read {M2} {M3}", {}),
+    ("jraw email read missing", "jmap email read {NOID}", {}),
+    ("jraw email read missing json", "jmap email read {NOID} --json", {}),
+    ("jraw email update", "jmap email update {M1} --add-keyword '$flagged'", {"w": 1}),
+    ("jraw email update json", "jmap email update {M1} {M2} --remove-keyword '$seen' --json", {"w": 1}),
+    ("jraw email update keywords", "jmap email update {M1} --keywords '$seen' --keywords '$flagged'", {"w": 1}),
+    ("jraw email update add mailbox", "jmap email update {M1} --add-mailbox h", {"w": 1}),
+    ("jraw email update remove only mailbox", "jmap email update {M1} --remove-mailbox a --json", {"w": 1}),
+    ("jraw email update mailboxes", "jmap email update {M1} --mailboxes h", {"w": 1}),
+    ("jraw email update missing", "jmap email update {NOID} --add-keyword x", {}),
+    ("jraw email update missing json", "jmap email update {NOID} --add-keyword x --json", {}),
+    ("jraw email update no op", "jmap email update {M1}", {}),
+    ("jraw email delete", "jmap email delete {M1}", {"w": 1}),
+    ("jraw email delete json", "jmap email delete {M1} {M2} --json", {"w": 1}),
+    ("jraw email delete missing", "jmap email delete {NOID}", {}),
+    ("jraw email copy same account", "jmap email copy {M1} --from-account b --mailbox-id h", {"w": 1}),
+    ("jraw email copy json", "jmap email copy {M1} --from-account zzz --mailbox-id h --json", {}),
+    ("jraw email export", "jmap email export {M1}", {}),
+    ("jraw email export attachment", "jmap email export {M4}", {}),
+    ("jraw email export json", "jmap email export {M1} --json", {}),
+    ("jraw email export missing", "jmap email export {NOID}", {}),
+    ("jraw email import", "jmap email import --mailbox-id h {MSGS}/local.eml", {"w": 1}),
+    ("jraw email import json", "jmap email import --mailbox-id h --json {MSGS}/local.eml", {"w": 1}),
+    ("jraw email import stdin", "jmap email import --mailbox-id a --keyword '$seen'", {"w": 1, "stdin": MSG}),
+    ("jraw email import received", "jmap email import --mailbox-id h --received-at 2025-02-02T10:00:00Z {MSGS}/local.eml", {"w": 1}),
+    ("jraw email import upload only", "jmap email import --upload-only {MSGS}/local.eml", {"w": 1}),
+    ("jraw email import upload only json", "jmap email import --upload-only --json {MSGS}/local.eml", {"w": 1}),
+    ("jraw email import mailbox missing", "jmap email import --mailbox-id zzz {MSGS}/local.eml", {"w": 1}),
+    ("jraw email import no mailbox", "jmap email import {MSGS}/local.eml", {"w": 1}),
+    ("jraw email parse", "jmap email parse %s" % BLOB1, {}),
+    ("jraw email parse json", "jmap email parse %s --json" % BLOB1, {}),
+    ("jraw email parse missing", "jmap email parse nope", {}),
+    # thread
+    ("jraw thread get", "jmap thread get b", {}),
+    ("jraw thread get json", "jmap thread get c --json", {}),
+    ("jraw thread get missing", "jmap thread get zzz", {}),
+    ("jraw thread get missing json", "jmap thread get b zzz --json", {}),
+    # identity
+    ("jraw identity get", "jmap identity get", {}),
+    ("jraw identity get json", "jmap identity get --json", {}),
+    ("jraw identity get id", "jmap identity get b", {}),
+    ("jraw identity get missing", "jmap identity get zzz --json", {}),
+    ("jraw identity create", "jmap identity create Parity test@pimalaya.org --text-signature sig", {"w": 1}),
+    ("jraw identity create json", "jmap identity create Parity test@pimalaya.org --html-signature '<b>sig</b>' --json", {"w": 1}),
+    ("jraw identity create foreign", "jmap identity create Eve eve@example.org", {"w": 1}),
+    ("jraw identity update", "jmap identity update b --name Renamed", {"w": 1}),
+    ("jraw identity update json", "jmap identity update b --text-signature t --json", {"w": 1}),
+    ("jraw identity update missing", "jmap identity update zzz --name x", {}),
+    ("jraw identity delete", "jmap identity delete b", {"w": 1}),
+    ("jraw identity delete missing", "jmap identity delete zzz --json", {}),
+    # submission
+    ("jraw submission query", "jmap submission query", {}),
+    ("jraw submission query json", "jmap submission query --json", {}),
+    ("jraw submission query filter", "jmap submission query --undo-status final --after 2025-01-01T00:00:00Z", {}),
+    ("jraw submission get missing", "jmap submission get zzz", {}),
+    ("jraw submission get missing json", "jmap submission get zzz --json", {}),
+    ("jraw submission create", SUBMIT, {"w": 1, "send": 1}),
+    ("jraw submission create json", SUBMIT + " --json", {"w": 1, "send": 1}),
+    ("jraw submission create then query", "jmap submission query --json", {"w": 1, "send": 1, "pre": "{BIN} " + SUBMIT}),
+    ("jraw submission create rcpt alone", "jmap submission create {D1} --identity-id b --rcpt-to test@pimalaya.org", {}),
+    ("jraw submission create identity missing", "jmap submission create {D1} --identity-id zzz --mail-from test@pimalaya.org --rcpt-to test@pimalaya.org", {"w": 1}),
+    ("jraw submission create email missing", "jmap submission create {NOID} --identity-id b --mail-from test@pimalaya.org --rcpt-to test@pimalaya.org --json", {"w": 1}),
+    ("jraw submission cancel missing", "jmap submission cancel zzz", {}),
+    ("jraw submission cancel missing json", "jmap submission cancel zzz --json", {}),
+    # vacation response
+    ("jraw vacation get", "jmap vacation-response get", {}),
+    ("jraw vacation get json", "jmap vacation get --json", {}),
+    ("jraw vacation set", "jmap vacation-response set --enable --subject Away --text-body 'Back soon'", {"w": 1}),
+    ("jraw vacation set json", "jmap vacation set --enable --html-body '<b>x</b>' --json", {"w": 1}),
+    ("jraw vacation set dates", "jmap vacation set --from-date 2026-12-20T00:00:00Z --to-date 2026-12-31T00:00:00Z", {"w": 1}),
+    ("jraw vacation set bad date", "jmap vacation set --from-date nope", {"w": 1}),
+    ("jraw vacation set disable", "jmap vacation set --disable --json", {"w": 1}),
+    ("jraw vacation set then get", "jmap vacation get --json", {"w": 1, "pre": "{BIN} jmap vacation set --enable --subject Away"}),
+    ("jraw vacation set then unified", "vacation get --json", {"w": 1, "pre": "{BIN} jmap vacation set --enable --subject Away"}),
+    # the session: credentials, refusals, configuration
+    ("jraw secret command", "-a st-cmd jmap mailbox get a", {}),
+    ("jraw secret failing", "-a failing jmap mailbox get a", {}),
+    ("jraw secret failing json", "-a failing jmap mailbox get a --json", {}),
+    ("jraw secret missing", "-a st-cmd-missing jmap identity get", {}),
+    ("jraw secret empty", "-a st-cmd-empty jmap identity get --json", {}),
+    ("jraw header", "-a st-header jmap identity get", {}),
+    ("jraw bearer", "-a st-bearer jmap identity get", {}),
+    ("jraw bearer json", "-a st-bearer jmap identity get --json", {}),
+    ("jraw bad password", "-a {BAD} jmap mailbox query", {}),
+    ("jraw bad password json", "-a {BAD} jmap request --json '{\"methodCalls\": []}'", {}),
+    ("jraw down", "-a {DOWN} jmap mailbox query", {}),
+    ("jraw down json", "-a {DOWN} jmap email get x --json", {}),
+    ("jraw scheme", "-a scheme jmap mailbox query", {}),
+    ("jraw tls on http", "-a st-tls jmap mailbox query", {}),
+    ("jraw tls on http json", "-a st-tls jmap mailbox query --json", {}),
+    ("jraw bare host", "-a st-bare jmap identity get", {}),
+    ("jraw tls cert missing", "-a st-cert jmap identity get --json", {}),
+    ("jraw well known", "-a st-wellknown jmap identity get", {}),
+    ("jraw proxy down", "-a st-proxy-down jmap identity get", {}),
+    ("jraw proxy secret", "-a st-proxy-secret jmap identity get", {}),
+    ("jraw alpn", "-a st-alpn jmap identity get", {}),
+    ("jraw no jmap block", "-a nojmap jmap identity get", {}),
+    ("jraw no jmap block json", "-a nojmap jmap identity get --json", {}),
+    ("jraw unknown account", "-a nope jmap identity get", {}),
+    ("jraw unknown account json", "-a nope jmap mailbox query --json", {}),
+    ("jraw backend flag ignored", "-b imap jmap identity get", {}),
+    # sessions
+    ("jraw repl session", "repl", {"w": 1, "stdin": REPL_JMAP}),
+    ("jraw repl session json", "--json repl", {"w": 1, "stdin": REPL_JMAP}),
+]
+
+# `account check` over the JMAP accounts, its JMAP probe on the binding.
+JCHECK = [
+    ("check", "account check", {}),
+    ("check json", "account check --json", {}),
+    ("check jmap only", "-b jmap account check --json", {}),
+    ("check imap only", "-b imap account check", {}),
+    ("check smtp down", "-a st-smtp account check", {}),
+    ("check smtp down json", "-a st-smtp account check --json", {}),
+    ("check smtp only", "-a st-smtp -b smtp account check", {}),
+    ("check bad password", "-a {BAD} account check", {}),
+    ("check bad password json", "-a {BAD} account check --json", {}),
+    ("check down", "-a {DOWN} account check", {}),
+    ("check scheme", "-a scheme account check --json", {}),
+    ("check secret command", "-a st-cmd account check", {}),
+    ("check secret failing", "-a failing account check", {}),
+    ("check secret missing", "-a st-cmd-missing account check --json", {}),
+    ("check secret empty", "-a st-cmd-empty account check", {}),
+    ("check header", "-a st-header account check", {}),
+    ("check bearer", "-a st-bearer account check --json", {}),
+    ("check tls on http", "-a st-tls account check", {}),
+    ("check tls on http json", "-a st-tls account check --json", {}),
+    ("check bare host", "-a st-bare account check", {}),
+    ("check tls cert missing", "-a st-cert account check --json", {}),
+    ("check well known", "-a st-wellknown account check", {}),
+    ("check proxy down", "-a st-proxy-down account check", {}),
+    ("check proxy secret", "-a st-proxy-secret account check --json", {}),
+    ("check no jmap", "-a nojmap account check", {}),
+    ("check unknown account", "-a nope account check", {}),
+]
+
+EXTRA["jmap"] += JRAW + JCHECK
+
+# The raw `smtp` commands keep their own session in a REPL: a transaction
+# spans commands until one fails, which drops the session.
+REPL_SMTP = (
+    "smtp raw -- NOOP\n"
+    "smtp raw -- 'MAIL FROM:<test@pimalaya.org>'\n"
+    "smtp raw -- 'RCPT TO:<test@pimalaya.org>'\n"
+    "smtp raw -- RSET\n"
+    "smtp raw -- 'MAIL FROM:<test@pimalaya.org>'\n"
+    "smtp raw -- BOGUS\n"
+    "smtp raw -- 'RCPT TO:<test@pimalaya.org>'\n"
+    "smtp send -f test@pimalaya.org -t test@pimalaya.org {MSGS}/local.eml\n"
+    "mailbox list\n"
+    "smtp raw -- QUIT\n"
+    "smtp raw -- NOOP\n"
+    "smtp raw -- NOOP\n"
+    "smtp send -f test@pimalaya.org -t nobody@pimalaya.org {MSGS}/refused.eml\n"
+    "smtp raw -- NOOP\n"
+)
+
+SEND_ARGS = "-f test@pimalaya.org -t test@pimalaya.org"
+
+# Every raw `smtp` subcommand, each flag changing its output, JSON, and the
+# errors: refused commands and recipients, bad envelopes, the session
+# refused (credential, port, TLS, secret, configuration), unknown accounts.
+SRAW = [
+    # raw
+    ("sraw noop", "smtp raw -- NOOP", {}),
+    ("sraw noop json", "smtp raw --json -- NOOP", {}),
+    ("sraw ehlo", "smtp raw -- 'EHLO parity.example'", {}),
+    ("sraw ehlo json", "smtp raw --json -- 'EHLO parity.example'", {}),
+    ("sraw help", "smtp raw -- HELP", {}),
+    ("sraw vrfy", "smtp raw -- 'VRFY test@pimalaya.org'", {}),
+    ("sraw mail", "smtp raw -- 'MAIL FROM:<test@pimalaya.org>'", {}),
+    ("sraw rcpt without mail", "smtp raw -- 'RCPT TO:<test@pimalaya.org>'", {}),
+    ("sraw rset", "smtp raw -- RSET", {}),
+    ("sraw data", "smtp raw -- DATA", {}),
+    ("sraw bogus", "smtp raw -- BOGUS", {}),
+    ("sraw bogus json", "smtp raw --json -- BOGUS", {}),
+    ("sraw quit", "smtp raw -- QUIT", {}),
+    ("sraw starttls", "smtp raw -- STARTTLS", {}),
+    ("sraw stdin", "smtp raw", {"stdin": "NOOP\r\n"}),
+    ("sraw batch", "smtp raw", {"stdin": "NOOP\r\nNOOP\r\n"}),
+    ("sraw batch literal", "smtp raw -- 'NOOP\\r\\nNOOP'", {}),
+    ("sraw batch json", "smtp raw --json -- 'NOOP\\nRSET'", {}),
+    ("sraw empty", "smtp raw -- ''", {}),
+    # send
+    ("sraw send", "smtp send %s {MSGS}/local.eml" % SEND_ARGS, {"w": 1, "send": 1}),
+    ("sraw send json", "smtp send %s --json {MSGS}/local.eml" % SEND_ARGS, {"w": 1, "send": 1}),
+    ("sraw send stdin", "smtp send %s" % SEND_ARGS, {"w": 1, "send": 1, "stdin": SEND}),
+    ("sraw send inline", "smtp send %s 'Subject: inline' '' 'body'" % SEND_ARGS, {"w": 1, "send": 1}),
+    ("sraw send null path", "smtp send -f '' -t test@pimalaya.org {MSGS}/local.eml", {"w": 1, "send": 1}),
+    ("sraw send null path json", "smtp send -f '<>' -t test@pimalaya.org --json {MSGS}/local.eml", {"w": 1, "send": 1}),
+    ("sraw send other envelope", "smtp send -f test@pimalaya.org -t test@pimalaya.org {MSGS}/refused.eml", {"w": 1, "send": 1}),
+    ("sraw send dsn", "smtp send %s --notify success,failure --ret hdrs --envid parity-1 {MSGS}/local.eml" % SEND_ARGS, {"w": 1, "send": 1}),
+    ("sraw send dsn json", "smtp send %s --notify never --ret full --json {MSGS}/local.eml" % SEND_ARGS, {"w": 1, "send": 1}),
+    ("sraw send notify conflict", "smtp send %s --notify never,success {MSGS}/local.eml" % SEND_ARGS, {}),
+    ("sraw send notify conflict json", "smtp send %s --notify success --notify never --json {MSGS}/local.eml" % SEND_ARGS, {}),
+    ("sraw send bad envid", "smtp send %s --envid 'a+b' {MSGS}/local.eml" % SEND_ARGS, {}),
+    ("sraw send bad rcpt", "smtp send -f test@pimalaya.org -t 'a b@x' {MSGS}/local.eml", {}),
+    ("sraw send bad from", "smtp send -f nope -t test@pimalaya.org {MSGS}/local.eml", {}),
+    ("sraw send no rcpt", "smtp send -f test@pimalaya.org {MSGS}/local.eml", {}),
+    ("sraw send refused", "smtp send -f test@pimalaya.org -t nobody@pimalaya.org {MSGS}/refused.eml", {"w": 1, "send": 1}),
+    ("sraw send refused json", "smtp send -f test@pimalaya.org -t nobody@pimalaya.org --json {MSGS}/refused.eml", {"w": 1, "send": 1}),
+    ("sraw send half refused", "smtp send -f test@pimalaya.org -t test@pimalaya.org -t nobody@pimalaya.org {MSGS}/half.eml", {"w": 1, "send": 1}),
+    ("sraw send half refused json", "smtp send -f test@pimalaya.org -t nobody@pimalaya.org -t test@pimalaya.org --json {MSGS}/half.eml", {"w": 1, "send": 1}),
+    ("sraw send missing file", "smtp send %s /nonexistent/message.eml" % SEND_ARGS, {}),
+    ("sraw send empty", "smtp send %s ''" % SEND_ARGS, {"w": 1, "send": 1}),
+    # the session: SASL variants, refusals, configuration
+    ("sraw login", "-a st-smtp-login smtp raw -- NOOP", {}),
+    ("sraw authzid", "-a st-smtp-authzid smtp raw -- NOOP", {}),
+    ("sraw no sasl", "-a st-smtp-nosasl smtp raw -- 'MAIL FROM:<test@pimalaya.org>'", {}),
+    ("sraw no sasl send", "-a st-smtp-nosasl smtp send %s {MSGS}/local.eml" % SEND_ARGS, {"w": 1, "send": 1}),
+    ("sraw anonymous", "-a st-smtp-anon smtp raw -- NOOP", {}),
+    ("sraw scram", "-a st-smtp-scram smtp raw -- NOOP", {}),
+    ("sraw xoauth2", "-a st-smtp-xoauth2 smtp raw -- NOOP", {}),
+    ("sraw oauthbearer", "-a st-smtp-oauthbearer smtp raw --json -- NOOP", {}),
+    ("sraw secret command", "-a st-smtp-cmd-ok smtp raw -- NOOP", {}),
+    ("sraw secret failing", "-a st-cmd-false smtp raw -- NOOP", {}),
+    ("sraw secret failing json", "-a st-cmd-false smtp raw --json -- NOOP", {}),
+    ("sraw secret missing", "-a st-smtp-cmd-missing smtp raw -- NOOP", {}),
+    ("sraw secret empty", "-a st-smtp-cmd-empty smtp raw --json -- NOOP", {}),
+    ("sraw tls on cleartext", "-a st-smtp-tls smtp raw -- NOOP", {}),
+    ("sraw tls on cleartext json", "-a st-smtp-tls smtp raw --json -- NOOP", {}),
+    ("sraw tls bare host", "-a st-smtp-bare smtp raw -- NOOP", {}),
+    ("sraw starttls refused", "-a st-smtp-starttls smtp raw -- NOOP", {}),
+    ("sraw tls cert missing", "-a st-smtp-cert smtp raw --json -- NOOP", {}),
+    ("sraw scheme", "-a st-smtp-scheme smtp raw -- NOOP", {}),
+    ("sraw proxy down", "-a st-smtp-proxy-down smtp raw -- NOOP", {}),
+    ("sraw proxy secret", "-a st-smtp-proxy-secret smtp raw -- NOOP", {}),
+    ("sraw unix socket", "-a st-smtp-unix smtp raw -- NOOP", {}),
+    ("sraw bad password", "-a {BAD} smtp raw -- NOOP", {}),
+    ("sraw bad password json", "-a {BAD} smtp send %s --json {MSGS}/local.eml" % SEND_ARGS, {}),
+    ("sraw smtp down", "-a st-smtp-down smtp raw -- NOOP", {}),
+    ("sraw smtp down json", "-a st-smtp-down smtp send %s --json {MSGS}/local.eml" % SEND_ARGS, {}),
+    ("sraw smtp bad", "-a st-smtp-bad smtp raw -- NOOP", {}),
+    ("sraw down", "-a {DOWN} smtp raw --json -- NOOP", {}),
+    ("sraw no smtp block", "-a st-nosmtp smtp raw -- NOOP", {}),
+    ("sraw no smtp block json", "-a st-jmap smtp raw --json -- NOOP", {}),
+    ("sraw unknown account", "-a nope smtp raw -- NOOP", {}),
+    ("sraw unknown account json", "-a nope smtp send %s --json {MSGS}/local.eml" % SEND_ARGS, {}),
+    ("sraw backend flag ignored", "-b imap smtp raw -- NOOP", {}),
+    # sessions
+    ("sraw repl session", "repl", {"w": 1, "send": 1, "stdin": REPL_SMTP}),
+    ("sraw repl session json", "--json repl", {"w": 1, "send": 1, "stdin": REPL_SMTP}),
+]
+
+# `account check` over the SMTP variants, its SMTP probe on the binding.
+SCHECK = [
+    ("check smtp login", "-a st-smtp-login account check", {}),
+    ("check smtp authzid", "-a st-smtp-authzid account check --json", {}),
+    ("check smtp no sasl", "-a st-smtp-nosasl account check", {}),
+    ("check smtp anonymous", "-a st-smtp-anon account check", {}),
+    ("check smtp scram", "-a st-smtp-scram account check --json", {}),
+    ("check smtp xoauth2", "-a st-smtp-xoauth2 account check", {}),
+    ("check smtp oauthbearer", "-a st-smtp-oauthbearer account check", {}),
+    ("check smtp secret command", "-a st-smtp-cmd-ok account check", {}),
+    ("check smtp secret failing", "-a st-cmd-false -b smtp account check --json", {}),
+    ("check smtp secret missing", "-a st-smtp-cmd-missing account check", {}),
+    ("check smtp secret empty", "-a st-smtp-cmd-empty account check --json", {}),
+    ("check smtp tls on cleartext", "-a st-smtp-tls account check", {}),
+    ("check smtp tls on cleartext json", "-a st-smtp-tls account check --json", {}),
+    ("check smtp bare host", "-a st-smtp-bare account check", {}),
+    ("check smtp starttls refused", "-a st-smtp-starttls account check --json", {}),
+    ("check smtp tls cert missing", "-a st-smtp-cert account check", {}),
+    ("check smtp scheme", "-a st-smtp-scheme account check --json", {}),
+    ("check smtp proxy down", "-a st-smtp-proxy-down account check", {}),
+    ("check smtp proxy secret", "-a st-smtp-proxy-secret account check", {}),
+    ("check smtp unix socket", "-a st-smtp-unix account check --json", {}),
+    ("check smtp port down json", "-a {DOWN} -b smtp account check --json", {}),
+    ("check smtp bad json", "-a st-smtp-bad -b smtp account check --json", {}),
+]
+
+EXTRA["imap"] += SRAW + SCHECK
+
 
 def subst(text, ids, braces=True):
     for key in sorted(ids, key=len, reverse=True):
@@ -1028,6 +1410,7 @@ def normalize(text):
     text = re.sub(r'"uidValidity":\d+', '"uidValidity":N', text)
     text = re.sub(r"(UID validity: +)\d+", r"\1N", text)
     text = re.sub(r"\bt=\d{10};", "t=NOW;", text)
+    text = re.sub(r"(FUTURERELEASE \d+ )\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", r"\1LATER", text)
     text = re.sub(r"(?<=[\s;])b=[A-Za-z0-9+/=\s]+?;", "b=SIG;", text)
     return re.sub(r'"serverId":(\{[^{}]*\})', sort_server_id, text)
 
@@ -1041,7 +1424,8 @@ def sort_server_id(match):
 
 def normalize_blobs(text, known):
     seen = {}
-    for b in re.findall(r'"blobId": "([^"]+)"', text):
+    found = re.findall(r'"blobId": ?"([^"]+)"|blob successfully uploaded: (\S+)', text)
+    for b in (a or u for a, u in found):
         if b not in known and b not in seen:
             seen[b] = "NEWBLOB%d" % len(seen)
     for b, name in seen.items():

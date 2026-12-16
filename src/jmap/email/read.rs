@@ -17,7 +17,7 @@ use crate::{
     error::{ErrorCode, ItemError, partial_when, write_item_errors},
     jmap::{
         backend::not_found_errors,
-        client::JmapClient,
+        cli::JmapRaw,
         email::query::email_of,
         raw::{self, JmapRawList},
     },
@@ -42,7 +42,7 @@ pub struct JmapEmailReadCommand {
 impl JmapEmailReadCommand {
     /// Fetches the emails with their bodies and prints them, then the
     /// error of each id not found.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let mut args = Map::new();
         let fetch = match self.html {
             true => "fetchHTMLBodyValues",
