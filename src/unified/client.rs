@@ -480,19 +480,6 @@ impl EmailClient {
         &self.resolution
     }
 
-    /// The flags as the backend writes them, for a receipt: JMAP spells an
-    /// IANA flag as its keyword (`$flagged`), the others as given.
-    pub fn written_flags(&self, flags: Vec<Flag>) -> Vec<Flag> {
-        match &self.storage {
-            #[cfg(feature = "jmap")]
-            Some(BackendClient::Jmap(_)) => flags
-                .iter()
-                .map(crate::jmap::backend::written_flag)
-                .collect(),
-            _ => flags,
-        }
-    }
-
     /// Whether the backend queues writes for a sync engine, so a
     /// confirmation says queued rather than done.
     pub fn queues_writes(&self) -> bool {

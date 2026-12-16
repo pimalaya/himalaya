@@ -1,7 +1,8 @@
 //! # PIM
 //!
 //! `mailbox list`, `mailbox create`, `mailbox rename`, `mailbox delete`,
-//! `envelope list` and `message send` over io-pim's contract: the
+//! `envelope list`, `flag add`, `flag remove`, `flag set` and `message
+//! send` over io-pim's contract: the
 //! account's storage opened as one of the backends the libraries bind
 //! (IMAP, JMAP, Gmail, Graph, Maildir, mbox, and pimdir in Himalaya)
 //! before the command, its secrets resolved ahead, the configuration
@@ -29,7 +30,7 @@ use io_imap::{
     session::{ImapSessionOpenOptions, ImapSessionTransport},
 };
 #[cfg(feature = "jmap")]
-use io_jmap::pim::{JmapPimAuth, JmapPimBackend, JmapPimConfig};
+use io_jmap::pim::{JmapPimAuth, JmapPimBackend, JmapPimConfig, jmap_keyword};
 #[cfg(feature = "maildir")]
 use io_maildir::{
     maildir::resolve::maildir_resolve, options::MaildirOptions, pim::MaildirPimBackend,
@@ -45,7 +46,7 @@ use io_pim::{
     error::{self as pim, PimError, PimErrorCode},
     mail::{
         envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
-        flag::{PimFlag, PimFlagIana},
+        flag::{PimFlag, PimFlagIana, PimFlagOp, PimFlagWrite, PimFlagged},
         mailbox::{
             PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
             PimMailboxRole, PimMailboxes,
@@ -93,8 +94,9 @@ use crate::{
     unified::{
         backend::Backend,
         capability::{Capability, Resolution},
-        email::mailbox::validate_name,
+        email::{mailbox::validate_name, outcome::Outcome},
         envelope::list::EnvelopeListCommand,
+        flag::cli::FlagCommand,
         mailbox::{
             create::MailboxCreateCommand, delete::MailboxDeleteCommand, list::MailboxListCommand,
             rename::MailboxRenameCommand,
@@ -242,6 +244,9 @@ dispatch! {
         mailbox: &str, page: u32, size: Option<u32>, attachment: bool
     ) -> PimEnvelopes;
     PimMessageAdd::message_add(mailbox: &str, message: &[u8], flags: &[PimFlag]) -> Option<String>;
+    PimFlagWrite::flag_write(
+        mailbox: &str, ids: &[&str], flags: &[PimFlag], op: PimFlagOp
+    ) -> PimFlagged;
 }
 
 /// The `mailbox list` output.
@@ -467,6 +472,42 @@ pub struct Flag {
     pub raw: String,
     /// The IANA keyword it stands for.
     pub iana: Option<&'static str>,
+}
+
+/// The `flag add`, `flag remove` and `flag set` output, naming the flags
+/// written.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FlagOutput {
+    /// What the write did, for the confirmation.
+    #[serde(skip)]
+    pub op: PimFlagOp,
+    /// The flags written.
+    pub flags: Vec<Flag>,
+    /// How many of the given messages were acted on.
+    pub count: usize,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+    /// The error of each message not acted on, in the order given.
+    pub errors: Vec<ItemError>,
+}
+
+impl fmt::Display for FlagOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.count;
+        let flags = Vec::from_iter(self.flags.iter().map(|flag| flag.raw.as_str()));
+        let flags = flags.join(", ");
+        let line = match (self.op, self.queued) {
+            (PimFlagOp::Add, false) => "Successfully added flags to",
+            (PimFlagOp::Add, true) => "Flags queued for adding on",
+            (PimFlagOp::Remove, false) => "Successfully removed flags from",
+            (PimFlagOp::Remove, true) => "Flags queued for removal from",
+            (PimFlagOp::Set, false) => "Successfully set flags on",
+            (PimFlagOp::Set, true) => "Flags queued for setting on",
+        };
+        writeln!(f, "{line} {count} message(s): {flags}")?;
+        write_item_errors(f, &self.errors)
+    }
 }
 
 /// An address.
@@ -816,6 +857,54 @@ pub fn envelope_list(
     let page = (page, size);
     let name = opened.name.clone();
     let output = EnvelopeListOutput::new(name, backend, mailbox, page, rows, listing);
+    printer.out(&output)?;
+    partial_when(&output.errors)
+}
+
+/// Adds, removes or sets flags on messages of a mailbox, its alias
+/// resolved, each id once; an id it does not hold is an item error, the
+/// errors in the order of the ids. JMAP writes keywords, which the
+/// receipt names.
+pub fn flag_write(
+    printer: &mut impl Printer,
+    session: SessionAccount,
+    cmd: FlagCommand,
+) -> Result<()> {
+    let mut opened = open(session, &cmd.capabilities(), false)?;
+    let (app, account) = (&mut opened.app, &opened.account);
+    let storage = stored(&mut opened.storage)?;
+    app.run(|io| storage.open(io)).map_err(report)?;
+
+    let (op, mailbox, ids, flags) = match cmd {
+        FlagCommand::Add(cmd) => (PimFlagOp::Add, cmd.mailbox, cmd.message_ids, cmd.flags),
+        FlagCommand::Remove(cmd) => (PimFlagOp::Remove, cmd.mailbox, cmd.message_ids, cmd.flags),
+        FlagCommand::Set(cmd) => (PimFlagOp::Set, cmd.mailbox, cmd.message_ids, cmd.flags),
+    };
+    let (mailbox, ids) = (mailbox.resolve(account), ids.ids());
+    let flags = Vec::from_iter(flags.inner.iter().map(PimFlag::from));
+    let written = app.run(|io| storage.flag_write(io, &mailbox, &ids, &flags, op));
+    let written = written.map_err(report)?;
+    let errors = item_errors(written.errors);
+    let errors = Outcome { value: (), errors }.sorted_by(&ids).errors;
+
+    let flags = flags.iter().map(|flag| {
+        #[allow(unreachable_patterns)]
+        let raw = match storage {
+            #[cfg(feature = "jmap")]
+            Storage::Jmap(_) => jmap_keyword(flag),
+            _ => flag.raw.clone(),
+        };
+        let iana = PimFlag::from_raw(raw.as_str()).iana.map(PimFlagIana::name);
+        Flag { raw, iana }
+    });
+
+    let output = FlagOutput {
+        op,
+        flags: flags.collect(),
+        count: written.count,
+        queued: storage.queues(),
+        errors,
+    };
     printer.out(&output)?;
     partial_when(&output.errors)
 }
@@ -1343,6 +1432,7 @@ fn code(code: PimErrorCode) -> Option<ErrorCode> {
         PimErrorCode::QuotaExceeded => Some(ErrorCode::QuotaExceeded),
         PimErrorCode::RateLimited => Some(ErrorCode::RateLimited),
         PimErrorCode::MailboxDuplicate => Some(ErrorCode::MailboxDuplicate),
+        PimErrorCode::MessageNotFound => Some(ErrorCode::MessageNotFound),
         PimErrorCode::Unsupported => Some(ErrorCode::CapabilityMissing),
         PimErrorCode::Secret
         | PimErrorCode::Session
@@ -1353,7 +1443,7 @@ fn code(code: PimErrorCode) -> Option<ErrorCode> {
 
 /// A failure as Himalaya reports it: the text, then each source, under
 /// its code.
-fn report(err: PimError) -> anyhow::Error {
+pub fn report(err: PimError) -> anyhow::Error {
     let code = code(err.code);
     let mut chain = iter::once(err.text).chain(err.sources).rev();
     let innermost = anyhow!(chain.next().unwrap_or_default());

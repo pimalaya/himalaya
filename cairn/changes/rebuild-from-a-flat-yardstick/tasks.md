@@ -59,7 +59,7 @@ change: rebuild-from-a-flat-yardstick
 - [x] 0b: mbox, pimdir and Gmail on the three commands
 - [x] 0c: Graph on the three commands
 - [x] 1: mailbox create, delete, rename
-- [ ] 2: flag add, remove, set
+- [x] 2: flag add, remove, set
 - [ ] 3: message read, add, copy, move, delete; attachment list, download
 - [ ] 4: message write, reply, forward
 - [ ] 5: envelope search

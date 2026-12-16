@@ -23,6 +23,7 @@ use io_maildir::{
     flag::KeywordHeader,
     maildir::{Maildir, load::MaildirLoadError},
     path::MaildirFsPath,
+    pim::MaildirPimBackend,
 };
 
 use crate::{
@@ -32,8 +33,7 @@ use crate::{
         AccountConfig, Config,
         maildir::{MaildirConfig, MaildirKeywordHeaderConfig, MaildirLayoutConfig},
     },
-    error::{mailbox_duplicate, mailbox_not_found},
-    unified::email::mailbox::{validate_level, validate_name},
+    error::mailbox_not_found,
 };
 
 /// The name the Maildir at the store root lists under, the inbox
@@ -221,16 +221,11 @@ impl MaildirClient {
         }
     }
 
-    /// Rejects what [`validate_maildir_level`] does, plus a dot on Maildir++,
-    /// its hierarchy delimiter.
-    pub fn validate_level(&self, name: &str) -> Result<()> {
-        validate_maildir_level(name)?;
-
-        if self.session.store.maildirpp && name.contains('.') {
-            bail!("Maildir++ folder name `{name}` must not hold a dot: it delimits the hierarchy");
-        }
-
-        Ok(())
+    /// The store as io-maildir's backend of the PIM contract, whose checks
+    /// the folder commands share.
+    pub fn pim(&self) -> MaildirPimBackend {
+        let (store, options) = (self.session.store.clone(), self.session.options.clone());
+        MaildirPimBackend { store, options }
     }
 }
 
@@ -278,37 +273,6 @@ pub fn validate_maildir_name(name: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rejects a NAME blank, holding a control character or `/`, named `cur`,
-/// `new` or `tmp`, or starting with a dot, which the listing hides.
-pub fn validate_maildir_level(name: &str) -> Result<()> {
-    validate_name(name)?;
-    validate_level(name, '/')?;
-
-    if matches!(name, "cur" | "new" | "tmp") {
-        bail!("Maildir folder name `{name}` is reserved: it names a Maildir subdirectory");
-    }
-
-    if name.starts_with('.') {
-        bail!("Maildir folder name `{name}` must not start with a dot: it would be hidden");
-    }
-
-    Ok(())
-}
-
-/// Refuses creating `name` at `target` when taken: a folder under
-/// `mailbox-duplicate`, any other file uncoded, being no mailbox.
-pub fn refuse_existing(target: &Path, name: &str) -> Result<()> {
-    if target.is_dir() {
-        return Err(mailbox_duplicate(name));
-    }
-
-    if target.exists() {
-        bail!("Cannot create Maildir `{name}`: a file of that name is in the way");
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -319,7 +283,7 @@ mod tests {
     use io_maildir::{client::MaildirRun, maildir::Maildir};
     use tempfile::tempdir;
 
-    use super::{MaildirClient, validate_maildir_level, validate_maildir_name};
+    use super::{MaildirClient, validate_maildir_name};
     use crate::{
         config::maildir::{MaildirConfig, MaildirLayoutConfig},
         error::ErrorCode,
@@ -349,18 +313,6 @@ mod tests {
     fn rejects_empty_absolute_parent_dir_and_the_root() {
         for name in ["", "/etc", "../foo", "a/../../b", ".", "./", "./."] {
             assert!(validate_maildir_name(Path::new(name)).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_level_is_one_listable_folder_name() {
-        assert!(validate_maildir_level("Archive").is_ok());
-        assert!(validate_maildir_level("Été 2026").is_ok());
-
-        for name in [
-            "x/y", "cur", "new", "tmp", ".hidden", "..", ".", "", " ", "a\u{1}b",
-        ] {
-            assert!(validate_maildir_level(name).is_err(), "{name}");
         }
     }
 
@@ -460,6 +412,5 @@ mod tests {
         assert_eq!(client.resolve_mailbox_id("Lists/rust").unwrap(), rust);
         assert_eq!(client.resolve_mailbox_id(".Lists.rust").unwrap(), rust);
         assert_eq!(client.resolve_mailbox_id(&rust).unwrap(), rust);
-        assert!(client.validate_level("a.b").is_err());
     }
 }

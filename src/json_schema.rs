@@ -76,18 +76,9 @@ pub fn registry() -> JsonSchemaRegistry {
             "himalaya-envelope-search",
             crate::unified::envelope::list::EnvelopeListOutput
         );
-        insert!(
-            "himalaya-flag-add",
-            crate::unified::flag::add::FlagAddOutput
-        );
-        insert!(
-            "himalaya-flag-set",
-            crate::unified::flag::set::FlagSetOutput
-        );
-        insert!(
-            "himalaya-flag-remove",
-            crate::unified::flag::remove::FlagRemoveOutput
-        );
+        insert!("himalaya-flag-add", crate::pim::FlagOutput);
+        insert!("himalaya-flag-set", crate::pim::FlagOutput);
+        insert!("himalaya-flag-remove", crate::pim::FlagOutput);
         insert!(
             "himalaya-message-add",
             crate::unified::message::handler::MessageRouteOutput

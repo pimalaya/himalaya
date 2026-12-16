@@ -15,7 +15,9 @@ use crate::{
         arg::{MaildirNameArg, RequiredMaildirPathFlag},
         client::{MaildirClient, validate_maildir_name},
     },
+    pim::report,
     receipt::IdReceipt,
+    unified::email::mailbox::validate_name,
 };
 
 /// Rename a Maildir folder.
@@ -48,8 +50,10 @@ impl MaildirMailboxRenameCommand {
         let to = Path::new(&self.maildir_name.inner);
         validate_maildir_name(to)?;
         let to = client.logical_name(to)?;
+        let pim = client.pim();
         for level in to.split('/') {
-            client.validate_level(level)?;
+            validate_name(level)?;
+            pim.level(level).map_err(report)?;
         }
 
         let target = client.session.store.resolve(&to.as_str().into());

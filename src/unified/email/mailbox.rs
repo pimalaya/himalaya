@@ -115,13 +115,6 @@ impl MailboxIndex {
     }
 }
 
-/// The path of a mailbox named `name` under `parent`, for the backends
-/// naming the hierarchy by path (mbox).
-#[cfg(feature = "mbox")]
-pub fn child_path(parent: &str, delimiter: char, name: &str) -> String {
-    format!("{parent}{delimiter}{name}")
-}
-
 /// Refuses a mailbox NAME no backend can take: an empty or blank one, or
 /// one holding a control character.
 pub fn validate_name(name: &str) -> Result<()> {
@@ -133,19 +126,6 @@ pub fn validate_name(name: &str) -> Result<()> {
         bail!(
             "Mailbox name `{}` must not hold a control character",
             name.escape_debug()
-        );
-    }
-
-    Ok(())
-}
-
-/// Refuses a NAME holding `delimiter`, the backend's hierarchy separator,
-/// NAME being one level of the hierarchy.
-#[cfg(feature = "maildir")]
-pub fn validate_level(name: &str, delimiter: char) -> Result<()> {
-    if name.contains(delimiter) {
-        bail!(
-            "Mailbox name `{name}` must not hold `{delimiter}`, the hierarchy delimiter: it names one level of the hierarchy"
         );
     }
 
@@ -256,13 +236,6 @@ mod tests {
         for name in ["", " ", "a\nb", "a\u{7f}"] {
             assert!(validate_name(name).is_err(), "{name:?}");
         }
-    }
-
-    #[cfg(feature = "maildir")]
-    #[test]
-    fn a_level_holds_no_delimiter() {
-        assert!(validate_level("a.b", '/').is_ok());
-        assert!(validate_level("a.b", '.').is_err());
     }
 
     #[cfg(any(feature = "imap", feature = "jmap", feature = "gmail"))]

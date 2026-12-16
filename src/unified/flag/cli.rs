@@ -1,19 +1,14 @@
 //! # Flag command
 //!
-//! The `flag` command, dispatching onto its subcommands.
+//! The `flag` command and its subcommands, run over io-pim's contract by
+//! [`crate::pim::flag_write`].
 
-use anyhow::Result;
 use clap::Subcommand;
-use pimalaya_cli::printer::Printer;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        capability::{self, Capability},
-        client::EmailClient,
-        email::flag::Flag,
-        flag::{add::FlagAddCommand, remove::FlagRemoveCommand, set::FlagSetCommand},
-    },
+use crate::unified::{
+    capability::{self, Capability},
+    email::flag::Flag,
+    flag::{add::FlagAddCommand, remove::FlagRemoveCommand, set::FlagSetCommand},
 };
 
 /// Manage flags using the unified API.
@@ -43,19 +38,5 @@ impl FlagCommand {
             .iter()
             .filter_map(|flag| Flag::from(flag).capability())
             .collect()
-    }
-
-    /// Runs the subcommand against the active account's client.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        match self {
-            Self::Add(cmd) => cmd.execute(printer, account, client),
-            Self::Set(cmd) => cmd.execute(printer, account, client),
-            Self::Remove(cmd) => cmd.execute(printer, account, client),
-        }
     }
 }

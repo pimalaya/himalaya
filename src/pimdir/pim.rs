@@ -3,7 +3,8 @@
 //! pimdir as a backend of io-pim's contract: [`PimdirPimBackend`] lists
 //! the mail collections and the envelopes of one, queues the creation,
 //! renaming and deletion of a collection and a message to send for the
-//! store's owner, and stages a message to add, through the client.
+//! store's owner, and stages a message to add and the flags of messages,
+//! through the client.
 
 use std::mem;
 
@@ -12,7 +13,7 @@ use io_pim::{
     error::{PimError, PimErrorCode, Result},
     mail::{
         envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
-        flag::{PimFlag, pim_flags},
+        flag::{PimFlag, PimFlagOp, PimFlagWrite, PimFlagged, pim_flags},
         mailbox::{
             PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
             PimMailboxRole, PimMailboxes,
@@ -24,7 +25,10 @@ use io_pim::{
 use crate::{
     error::{ErrorCode, code},
     pimdir::client::PimdirClient,
-    unified::email::{address::Address, flag::Flag},
+    unified::email::{
+        address::Address,
+        flag::{Flag, FlagOp},
+    },
 };
 
 /// The pimdir backend: the client of the store, where a sent message is
@@ -181,6 +185,48 @@ impl<V> PimMessageAdd<V> for PimdirPimBackend {
         let flags = Vec::from_iter(flags.iter().map(|flag| Flag::from_raw(flag.raw.as_str())));
         let staged = self.client.add_message(mailbox, &flags, message.to_vec());
         Ok(Some(staged.map_err(failed)?.link_id))
+    }
+}
+
+impl<V> PimFlagWrite<V> for PimdirPimBackend {
+    /// Stages the flag write on the messages of `ids` the collection the
+    /// mailbox names holds, for the owner to apply.
+    async fn flag_write(
+        &mut self,
+        _io: Io<V>,
+        mailbox: &str,
+        ids: &[&str],
+        flags: &[PimFlag],
+        op: PimFlagOp,
+    ) -> Result<PimFlagged> {
+        let mailbox = self.client.resolve_mailbox_id(mailbox).map_err(failed)?;
+        let flags = Vec::from_iter(flags.iter().map(|flag| Flag::from_raw(flag.raw.as_str())));
+        let op = match op {
+            PimFlagOp::Add => FlagOp::Add,
+            PimFlagOp::Remove => FlagOp::Remove,
+            PimFlagOp::Set => FlagOp::Set,
+        };
+        let staged = self.client.store_flags(&mailbox, ids, &flags, op);
+        let staged = staged.map_err(failed)?;
+        let errors = staged.errors.into_iter().map(|err| {
+            let code = match err.code {
+                Some(ErrorCode::MessageNotFound) => PimErrorCode::MessageNotFound,
+                _ => PimErrorCode::Backend,
+            };
+            let (text, sources) = (err.error, err.sources);
+            (
+                err.id,
+                PimError {
+                    code,
+                    text,
+                    sources,
+                },
+            )
+        });
+
+        let count = staged.value;
+        let errors = errors.collect();
+        Ok(PimFlagged { count, errors })
     }
 }
 

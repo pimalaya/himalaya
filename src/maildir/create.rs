@@ -7,15 +7,18 @@ use std::path::Path;
 
 use anyhow::Result;
 use clap::Parser;
+use io_free::run::Run;
 use io_maildir::client::MaildirRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     maildir::{
         arg::MaildirNameArg,
-        client::{MaildirClient, refuse_existing, validate_maildir_name},
+        client::{MaildirClient, validate_maildir_name},
     },
+    pim::report,
     receipt::IdReceipt,
+    unified::email::mailbox::validate_name,
 };
 
 /// Create a Maildir folder.
@@ -40,13 +43,16 @@ impl MaildirMailboxCreateCommand {
         validate_maildir_name(name)?;
 
         let name = client.logical_name(name)?;
+        let pim = client.pim();
         for level in name.split('/') {
-            client.validate_level(level)?;
+            validate_name(level)?;
+            pim.level(level).map_err(report)?;
         }
 
-        let target = client.session.store.resolve(&name.as_str().into());
-        refuse_existing(Path::new(target.as_str()), &name)?;
+        let vacant = client.app.run(|io| pim.vacant(io, &name));
+        vacant.map_err(report)?;
         client.app.maildir_create(&client.session, &name)?;
+        let target = client.session.store.resolve(&name.as_str().into());
 
         printer.out(IdReceipt {
             id: target.as_str().to_owned(),

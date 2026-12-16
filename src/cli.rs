@@ -332,13 +332,7 @@ impl Command {
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(any(backend, feature = "smtp"))]
-            Self::Flag(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(),
-                false,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
+            Self::Flag(cmd) => pim::flag_write(printer, account, cmd),
             #[cfg(any(backend, feature = "smtp"))]
             Self::Message(MessageCommand::Parse(cmd)) => cmd.execute(printer),
             #[cfg(any(backend, feature = "smtp"))]

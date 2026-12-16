@@ -24,6 +24,7 @@ use io_mbox::{
     index::sync::{MboxIndexSyncOptions, MboxIndexSyncOutcome},
     lock::MboxLockOptions,
     path::{MboxFsPath, MboxPath},
+    pim::MboxPimBackend,
     store::{INBOX, SBD},
 };
 use pimalaya_cli::error::CodedError;
@@ -77,6 +78,13 @@ impl MboxClient {
             session,
             cache_dir,
         }
+    }
+
+    /// The store as io-mbox's backend of the PIM contract, an absolute path
+    /// taken as [`Self::resolve_mbox`] takes it.
+    pub fn pim(&self) -> MboxPimBackend {
+        let (session, absolute) = (self.session.clone(), !crate::mcp::paths_closed());
+        MboxPimBackend { session, absolute }
     }
 
     /// Resolves a mailbox argument to its file.

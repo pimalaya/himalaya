@@ -845,11 +845,6 @@ fn mailbox_from(mailbox: JmapMailbox, with_counts: bool) -> Mailbox {
     }
 }
 
-/// A unified [`Flag`] as JMAP writes it, spelled as its keyword.
-pub(crate) fn written_flag(flag: &Flag) -> Flag {
-    Flag::from_raw(keyword_from(flag))
-}
-
 /// Maps a unified [`Flag`] to its JMAP keyword (RFC 8621 §4.1.1).
 fn keyword_from(flag: &Flag) -> String {
     match flag.iana() {
@@ -1638,14 +1633,6 @@ mod tests {
         let err = imported(output, CREATED).unwrap_err().to_string();
 
         assert_eq!(err, "Import JMAP message error: overQuota: Mailbox full");
-    }
-
-    #[test]
-    fn a_receipt_names_the_keyword_written() {
-        let flag = written_flag(&Flag::from_iana(IanaFlag::Flagged));
-
-        assert_eq!(flag.raw(), "$flagged");
-        assert_eq!(flag.iana(), Some(IanaFlag::Flagged));
     }
 
     /// An `Email/get` of an id the server does not find is `message-not-found`;

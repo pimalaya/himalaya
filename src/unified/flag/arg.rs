@@ -76,6 +76,12 @@ impl From<&FlagArg> for crate::unified::email::flag::Flag {
     }
 }
 
+impl From<&FlagArg> for io_pim::mail::flag::PimFlag {
+    fn from(flag: &FlagArg) -> Self {
+        Self::from_raw(crate::unified::email::flag::Flag::from(flag).raw())
+    }
+}
+
 /// Positional argument naming one or more messages.
 #[derive(Debug, Parser)]
 pub struct MessageIdsArg {

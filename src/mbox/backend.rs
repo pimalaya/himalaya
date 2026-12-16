@@ -14,7 +14,7 @@ use std::{
     path::Path,
 };
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use io_mbox::{
     client::{MboxRun, error::MboxClientError},
     entry::{
@@ -27,14 +27,13 @@ use io_mbox::{
     },
     flag::{MboxFlag, MboxFlags, MboxKeyword},
     index::MboxIndex,
-    mbox::create::MboxCreateError,
     path::MboxFsPath,
     store::{INBOX, SBD},
 };
 use log::warn;
 
 use crate::{
-    error::{ItemError, existing_mailbox, headerless_message, message_not_found, missing_message},
+    error::{ItemError, headerless_message, message_not_found, missing_message},
     mbox::{
         cache::MboxCache,
         client::{MboxClient, mbox_error, now, validate_mbox_name},
@@ -42,7 +41,7 @@ use crate::{
     unified::email::{
         envelope::{self, Envelope, EnvelopePage, page_follows},
         flag::{Flag, FlagOp, IanaFlag},
-        mailbox::{MailboxRole, child_path},
+        mailbox::MailboxRole,
         outcome::Outcome,
         search::{query::SearchEmailsQuery, sort::eval::sort_envelopes},
     },
@@ -375,83 +374,6 @@ impl MboxClient {
                 .collect();
             Ok((edits, errors))
         })
-    }
-
-    /// Creates the empty mbox `name` at the top of the store, or under
-    /// `parent`, with its parent directories, returning its id, its name.
-    ///
-    /// Under an mbox file the plain layout refuses, naming `mbox.thunderbird`;
-    /// Thunderbird creates a missing parent so children rename with it. An
-    /// existing mbox is `mailbox-duplicate`, a directory in its way uncoded.
-    pub fn create_mailbox(&mut self, name: &str, parent: Option<&str>) -> Result<String> {
-        let name = match parent {
-            Some(parent) => child_path(parent, '/', name),
-            None => name.to_string(),
-        };
-
-        validate_mbox_name(&name, self.session.store.thunderbird)?;
-
-        let components: Vec<&str> = name.split('/').collect();
-        for depth in 1..components.len() {
-            let parent = components[..depth].join("/");
-            let path = self.resolve_name(&parent)?;
-            let path = Path::new(path.as_str());
-
-            if self.session.store.thunderbird && !path.exists() {
-                let path = MboxFsPath::from(path);
-                self.app.mbox_create(&path).map_err(mbox_error)?;
-            } else if !self.session.store.thunderbird && path.is_file() {
-                bail!(
-                    "Cannot create mbox `{name}`: `{parent}` is an mbox file, which holds no mailbox unless `mbox.thunderbird` is set"
-                );
-            }
-        }
-
-        let path = self.resolve_name(&name)?;
-        match self.app.mbox_create(&path) {
-            Ok(()) => Ok(name),
-            Err(err @ MboxClientError::MboxCreate(MboxCreateError::AlreadyExists(_)))
-                if Path::new(path.as_str()).is_file() =>
-            {
-                Err(existing_mailbox(&name, err))
-            }
-            Err(err) => Err(mbox_error(err)),
-        }
-    }
-
-    /// Renames the mbox `from` to the absent `to`, its Thunderbird `.sbd`
-    /// following so children keep their parent.
-    ///
-    /// The spool is refused, and so is a directory, which is no mbox.
-    pub fn rename_mbox(&mut self, from: &str, to: &str) -> Result<()> {
-        validate_mbox_name(from, self.session.store.thunderbird)?;
-        validate_mbox_name(to, self.session.store.thunderbird)?;
-
-        let from_path = self.resolve_mbox(from)?;
-        let to_path = self.resolve_name(to)?;
-        self.refuse_spool(&from_path, "rename", from)?;
-        self.refuse_spool(&to_path, "rename a mailbox to", to)?;
-        refuse_dir(&from_path, "rename", from)?;
-        let from_sbd = from_path.with_suffix(SBD);
-        let to_sbd = to_path.with_suffix(SBD);
-        let subtree = self.session.store.thunderbird && Path::new(from_sbd.as_str()).is_dir();
-
-        if subtree && fs::symlink_metadata(to_sbd.as_str()).is_ok() {
-            bail!("Cannot rename mbox `{from}` to `{to}`: {to_sbd} already exists");
-        }
-
-        self.app
-            .mbox_rename(&from_path, &to_path)
-            .map_err(mbox_error)?;
-
-        if subtree && let Err(err) = fs::rename(from_sbd.as_str(), to_sbd.as_str()) {
-            let back = self.app.mbox_rename(&to_path, &from_path);
-            back.map_err(mbox_error)
-                .context("Cannot move the renamed mbox back")?;
-            return Err(err).with_context(|| format!("Cannot rename {from_sbd} to {to_sbd}"));
-        }
-
-        Ok(())
     }
 
     /// Deletes the mbox `name` and its messages, under lock so no delivery
@@ -857,13 +779,12 @@ fn paginate<T>(items: Vec<T>, page: Option<u32>, page_size: Option<u32>) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    use io_free::run::Run;
+    use io_pim::mail::mailbox::PimMailboxCreate;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{
-        config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig},
-        error::ErrorCode,
-    };
+    use crate::config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig};
 
     /// Reads `text` as pimdir SEARCH §8, then an optional ` sort:<order>`,
     /// at 2026-11-21T12:00:00Z in UTC.
@@ -911,6 +832,13 @@ mod tests {
         (root, client)
     }
 
+    /// Creates the mbox `name`, under `parent` when given.
+    fn create(client: &mut MboxClient, name: &str, parent: Option<&str>) {
+        let mut mbox = client.pim();
+        let created = client.app.run(|io| mbox.mailbox_create(io, name, parent));
+        created.unwrap();
+    }
+
     /// The names of the mailboxes of `client`.
     fn names(client: &mut MboxClient) -> Vec<String> {
         let mailboxes = client.app.mbox_list_readable(&client.session).unwrap();
@@ -929,8 +857,8 @@ mod tests {
     #[test]
     fn unknown_and_repeated_ids_are_neither_acted_on_nor_counted() {
         let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        client.create_mailbox("A", None).unwrap();
-        client.create_mailbox("B", None).unwrap();
+        create(&mut client, "A", None);
+        create(&mut client, "B", None);
         let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
         let flagged = [Flag::from_iana(IanaFlag::Flagged)];
 
@@ -964,7 +892,7 @@ mod tests {
     fn a_read_leaves_out_the_fields_the_store_writes() {
         for format in [MboxFormatConfig::Mboxcl, MboxFormatConfig::Mboxcl2] {
             let (_root, mut client) = client(format, false);
-            client.create_mailbox("A", None).unwrap();
+            create(&mut client, "A", None);
             let flags = [
                 Flag::from_iana(IanaFlag::Seen),
                 Flag::from_iana(IanaFlag::Flagged),
@@ -991,36 +919,10 @@ mod tests {
     }
 
     #[test]
-    fn a_thunderbird_rename_moves_the_children() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
-        client.create_mailbox("P", None).unwrap();
-        client.create_mailbox("Kid", Some("P")).unwrap();
-        client.add_message("P/Kid", &[], MESSAGE.to_vec()).unwrap();
-
-        client.rename_mbox("P", "Q").unwrap();
-
-        assert_eq!(names(&mut client), ["Q", "Q/Kid"]);
-        assert!(!root.path().join("P.sbd").exists());
-        assert_eq!(listed(&mut client, "Q/Kid").len(), 1);
-    }
-
-    #[test]
-    fn a_thunderbird_rename_keeps_a_target_subtree() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
-        client.create_mailbox("P", None).unwrap();
-        client.create_mailbox("Kid", Some("P")).unwrap();
-        fs::create_dir(root.path().join("Q.sbd")).unwrap();
-
-        let err = client.rename_mbox("P", "Q").unwrap_err().to_string();
-        assert!(err.contains("Q.sbd already exists"), "{err}");
-        assert_eq!(names(&mut client), ["P", "P/Kid"]);
-    }
-
-    #[test]
     fn a_thunderbird_delete_refuses_a_parent() {
         let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
-        client.create_mailbox("P", None).unwrap();
-        client.create_mailbox("Kid", Some("P")).unwrap();
+        create(&mut client, "P", None);
+        create(&mut client, "Kid", Some("P"));
 
         let err = client.delete_mailbox("P").unwrap_err().to_string();
         assert!(err.contains("it holds `P/Kid`"), "{err}");
@@ -1030,21 +932,6 @@ mod tests {
         client.delete_mailbox("P").unwrap();
         assert!(names(&mut client).is_empty());
         assert!(!root.path().join("P.sbd").exists());
-    }
-
-    #[test]
-    fn a_plain_mbox_file_holds_no_mailbox() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        client.create_mailbox("A", None).unwrap();
-
-        let err = client.create_mailbox("Sub", Some("A")).unwrap_err();
-        assert!(err.to_string().contains("mbox.thunderbird"), "{err}");
-        assert!(root.path().join("A").is_file());
-
-        assert_eq!(
-            client.create_mailbox("rust", Some("lists")).unwrap(),
-            "lists/rust"
-        );
     }
 
     #[test]
@@ -1070,7 +957,7 @@ mod tests {
     #[test]
     fn a_keyword_the_file_would_not_give_back_is_refused() {
         let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        client.create_mailbox("A", None).unwrap();
+        create(&mut client, "A", None);
         let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
 
         for keyword in ["two words", "a,b", "line\nbreak"] {
@@ -1114,21 +1001,18 @@ mod tests {
     }
 
     #[test]
-    fn the_spool_is_neither_deleted_nor_renamed() {
+    fn the_spool_is_not_deleted() {
         let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         let spool = root.path().join("spool.mbox");
         fs::write(&spool, b"").unwrap();
         client.session.store.inbox = Some(MboxFsPath::from(spool.as_path()));
         client.add_message("INBOX", &[], MESSAGE.to_vec()).unwrap();
-        client.create_mailbox("A", None).unwrap();
+        create(&mut client, "A", None);
 
         for name in ["INBOX", "inbox"] {
             let err = client.delete_mailbox(name).unwrap_err().to_string();
             assert!(err.contains("`mbox.inbox`"), "{err}");
-            let err = client.rename_mbox(name, "Moved").unwrap_err().to_string();
-            assert!(err.contains("`mbox.inbox`"), "{err}");
         }
-        assert!(client.rename_mbox("A", "INBOX").is_err());
         assert!(client.delete_mailbox(spool.to_str().unwrap()).is_err());
 
         let inbox = listed(&mut client, "INBOX");
@@ -1141,7 +1025,7 @@ mod tests {
         let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         let cache_dir = tempfile::tempdir().unwrap();
         client.cache_dir = Some(cache_dir.path().to_path_buf());
-        client.create_mailbox("A", None).unwrap();
+        create(&mut client, "A", None);
         client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
         let other = b"From: b@x.org\nSubject: two\n\nbody two\n";
         client.add_message("A", &[], other.to_vec()).unwrap();
@@ -1162,7 +1046,7 @@ mod tests {
         let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
         let cache_dir = tempfile::tempdir().unwrap();
         client.cache_dir = Some(cache_dir.path().to_path_buf());
-        client.create_mailbox("A", None).unwrap();
+        create(&mut client, "A", None);
         let first = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
         let other = b"From: b@x.org\nSubject: two\n\nbody two\n";
         let second = client.add_message("A", &[], other.to_vec()).unwrap();
@@ -1196,8 +1080,8 @@ mod tests {
     #[test]
     fn copies_report_the_ids_they_get_in_the_target() {
         let (_root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        client.create_mailbox("A", None).unwrap();
-        client.create_mailbox("B", None).unwrap();
+        create(&mut client, "A", None);
+        create(&mut client, "B", None);
         let id = client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
         client.add_message("B", &[], MESSAGE.to_vec()).unwrap();
 
@@ -1214,53 +1098,12 @@ mod tests {
     }
 
     #[test]
-    fn names_a_listing_hides_and_directories_are_refused() {
+    fn a_directory_is_not_deleted() {
         let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        for name in [".hidden", "Y.msf", "Z.lock"] {
-            assert!(client.create_mailbox(name, None).is_err(), "{name}");
-        }
-
-        client.create_mailbox("Leaf", Some("dir")).unwrap();
+        create(&mut client, "Leaf", Some("dir"));
         let err = client.delete_mailbox("dir").unwrap_err().to_string();
         assert!(err.contains("directory"), "{err}");
-        let err = client.rename_mbox("dir", "newdir").unwrap_err().to_string();
-        assert!(err.contains("directory"), "{err}");
         assert!(root.path().join("dir/Leaf").is_file());
-    }
-
-    #[test]
-    fn a_thunderbird_child_gets_its_parent() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, true);
-        assert!(client.create_mailbox("X.sbd", None).is_err());
-
-        client.create_mailbox("Ghost/Kid", None).unwrap();
-        assert!(root.path().join("Ghost").is_file());
-        assert_eq!(names(&mut client), ["Ghost", "Ghost/Kid"]);
-        client.rename_mbox("Ghost", "G2").unwrap();
-        assert_eq!(names(&mut client), ["G2", "G2/Kid"]);
-    }
-
-    /// An existing mbox is refused `mailbox-duplicate` and left as it was;
-    /// a directory in the way is no mailbox, refused uncoded.
-    #[test]
-    fn an_existing_mbox_is_not_created_again() {
-        let (root, mut client) = client(MboxFormatConfig::Mboxrd, false);
-        client.create_mailbox("A", None).unwrap();
-        client.add_message("A", &[], MESSAGE.to_vec()).unwrap();
-        client.create_mailbox("Kid", Some("dir")).unwrap();
-        let before = fs::read(root.path().join("A")).unwrap();
-
-        for (name, parent, path) in [("A", None, "A"), ("Kid", Some("dir"), "dir/Kid")] {
-            let err = client.create_mailbox(name, parent).unwrap_err();
-            let code = pimalaya_cli::error::code_of::<ErrorCode>(&err);
-            assert_eq!(code, Some(ErrorCode::MailboxDuplicate), "{err:#}");
-            let sentence = format!("Cannot create mailbox `{path}`: it exists already");
-            assert_eq!(err.to_string(), sentence);
-        }
-        assert_eq!(fs::read(root.path().join("A")).unwrap(), before);
-
-        let err = client.create_mailbox("dir", None).unwrap_err();
-        assert_eq!(pimalaya_cli::error::code_of::<ErrorCode>(&err), None);
     }
 
     #[test]

@@ -278,29 +278,12 @@ pub fn unknown_mailbox(message: String, cause: impl Into<Error>) -> Error {
     with_code(cause.into(), |_| Some(ErrorCode::MailboxNotFound)).context(message)
 }
 
-/// The sentence of every refusal under `mailbox-duplicate`, the family's
-/// one wording of a create naming a collection that exists.
-fn mailbox_duplicate_sentence(name: &str) -> String {
-    format!("Cannot create mailbox `{name}`: it exists already")
-}
-
-/// A refusal under `mailbox-duplicate`: the mailbox `name` a create names
-/// exists already, as the local store holding it tells.
-#[cfg_attr(not(feature = "maildir"), allow(dead_code))]
-pub fn mailbox_duplicate(name: &str) -> Error {
-    CodedError::new(
-        ErrorCode::MailboxDuplicate,
-        mailbox_duplicate_sentence(name),
-    )
-    .into()
-}
-
-/// The `mailbox-duplicate` failure of creating `name`, the backend's or
-/// store's answer `cause` kept in `sources`.
-#[cfg(any(feature = "mbox", feature = "pimdir"))]
+/// The `mailbox-duplicate` failure of creating `name`, the store's answer
+/// `cause` kept in `sources`.
+#[cfg(feature = "pimdir")]
 pub fn existing_mailbox(name: &str, cause: impl Into<Error>) -> Error {
     with_code(cause.into(), |_| Some(ErrorCode::MailboxDuplicate))
-        .context(mailbox_duplicate_sentence(name))
+        .context(format!("Cannot create mailbox `{name}`: it exists already"))
 }
 
 /// A refusal under `message-not-found`: the message asked for is not in
