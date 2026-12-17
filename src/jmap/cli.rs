@@ -107,7 +107,7 @@ pub fn jmap_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let opened = pim::jmap_open(jmap_config, &mut SecretHost::default())?;
+    let opened = pim::jmap::jmap_open(jmap_config, &mut SecretHost::default())?;
     Ok((account, opened))
 }
 

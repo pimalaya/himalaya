@@ -14,10 +14,9 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use io_pim::capability::PimCapability;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-use crate::unified::capability::Capability;
 
 /// A flag attached to an envelope, keeping its wire spelling and IANA tag.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -70,14 +69,14 @@ pub enum IanaFlag {
 impl Flag {
     /// The unified capability adding and removing the flag, `None` for one
     /// the unified flag arguments cannot name.
-    pub fn capability(&self) -> Option<Capability> {
+    pub fn capability(&self) -> Option<PimCapability> {
         match self.iana? {
-            IanaFlag::Seen => Some(Capability::FlagsSeen),
-            IanaFlag::Answered => Some(Capability::FlagsAnswered),
-            IanaFlag::Flagged => Some(Capability::FlagsFlagged),
-            IanaFlag::Draft => Some(Capability::FlagsDraft),
-            IanaFlag::Important => Some(Capability::FlagsImportant),
-            IanaFlag::Junk => Some(Capability::FlagsJunk),
+            IanaFlag::Seen => Some(PimCapability::FlagsSeen),
+            IanaFlag::Answered => Some(PimCapability::FlagsAnswered),
+            IanaFlag::Flagged => Some(PimCapability::FlagsFlagged),
+            IanaFlag::Draft => Some(PimCapability::FlagsDraft),
+            IanaFlag::Important => Some(PimCapability::FlagsImportant),
+            IanaFlag::Junk => Some(PimCapability::FlagsJunk),
             _ => None,
         }
     }

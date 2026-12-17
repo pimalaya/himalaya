@@ -27,7 +27,8 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::{
-    account::context::Account, msgraph::raw::MsgraphRaw, pim::Rows, unified::backend::Backend,
+    account::context::Account, msgraph::raw::MsgraphRaw, pim::output::Rows,
+    unified::backend::Backend,
 };
 
 /// List Microsoft Graph messages (`GET /me/messages` or, with

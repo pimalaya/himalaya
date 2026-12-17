@@ -4,9 +4,10 @@
 //! [`crate::pim::flag_write`].
 
 use clap::Subcommand;
+use io_pim::capability::PimCapability;
 
 use crate::unified::{
-    capability::{self, Capability},
+    capability,
     email::flag::Flag,
     flag::{add::FlagAddCommand, remove::FlagRemoveCommand, set::FlagSetCommand},
 };
@@ -27,7 +28,7 @@ pub enum FlagCommand {
 impl FlagCommand {
     /// The capabilities the subcommand reaches, one per flag it names,
     /// checked before any connection.
-    pub fn capabilities(&self) -> Vec<Capability> {
+    pub fn capabilities(&self) -> Vec<PimCapability> {
         let flags = match self {
             Self::Add(cmd) => &cmd.flags.inner,
             Self::Set(cmd) => &cmd.flags.inner,

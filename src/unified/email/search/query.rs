@@ -7,9 +7,12 @@
 use anyhow::Result;
 use ariadne::{Config, Label, Report, ReportKind, Source};
 use chrono::{DateTime, FixedOffset, NaiveDate};
-use io_pim::mail::{
-    flag::PimFlag,
-    search::{PimSearchFilter, PimSearchSort, PimSearchSortKey, PimSearchText},
+use io_pim::{
+    capability::PimSearchOption,
+    mail::{
+        flag::PimFlag,
+        search::{PimSearchFilter, PimSearchSort, PimSearchSortKey, PimSearchText},
+    },
 };
 use io_pimdir::search::query::{
     PimdirQuery, PimdirQueryDate, PimdirQueryDateRange, PimdirQueryError, PimdirQueryErrorCode,
@@ -18,7 +21,7 @@ use io_pimdir::search::query::{
 use jiff::{Timestamp, tz::TimeZone};
 use pimalaya_cli::error::CodedError;
 
-use crate::{error::ErrorCode, unified::capability::SearchOption};
+use crate::{error::ErrorCode, unified::capability};
 
 /// The orders an envelope search answers (pimdir SEARCH §8.2).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
@@ -37,13 +40,13 @@ pub enum SearchEmailsOrder {
 
 impl SearchEmailsOrder {
     /// The option of `envelope.search` asking the order.
-    pub fn option(self) -> SearchOption {
+    pub fn option(self) -> PimSearchOption {
         match self {
-            Self::NewestFirst => SearchOption::SortNewestFirst,
-            Self::OldestFirst => SearchOption::SortOldestFirst,
-            Self::Title => SearchOption::SortTitle,
-            Self::Sender => SearchOption::SortSender,
-            Self::Relevance => SearchOption::SortRelevance,
+            Self::NewestFirst => PimSearchOption::SortNewestFirst,
+            Self::OldestFirst => PimSearchOption::SortOldestFirst,
+            Self::Title => PimSearchOption::SortTitle,
+            Self::Sender => PimSearchOption::SortSender,
+            Self::Relevance => PimSearchOption::SortRelevance,
         }
     }
 }
@@ -76,7 +79,7 @@ impl SearchEmailsQuery {
         let filter = match &query {
             Some(query) => {
                 for (term, _) in query.terms() {
-                    if SearchOption::of(&term.predicate).is_none() {
+                    if capability::search_option(&term.predicate).is_none() {
                         let name = term.predicate.name();
                         let message = format!("Cannot search `{name}` in mail");
                         return Err(CodedError::new(ErrorCode::SearchUnsupported, message).into());
@@ -109,10 +112,10 @@ impl SearchEmailsQuery {
 
     /// The fields and the order the query uses, each once, as the options
     /// of `envelope.search` a backend declares.
-    pub fn options(&self) -> Vec<SearchOption> {
+    pub fn options(&self) -> Vec<PimSearchOption> {
         let mut options = Vec::new();
         for (term, _) in self.query.iter().flat_map(PimdirQuery::terms) {
-            if let Some(option) = SearchOption::of(&term.predicate)
+            if let Some(option) = capability::search_option(&term.predicate)
                 && !options.contains(&option)
             {
                 options.push(option);
@@ -182,7 +185,7 @@ fn refusal_report(query: &str, err: &PimdirQueryError) -> String {
     String::from_utf8_lossy(&buf).replacen("Error: ", "", 1)
 }
 
-/// The filter a query lowers to, its every field one [`SearchOption`]
+/// The filter a query lowers to, its every field one [`PimSearchOption`]
 /// names.
 fn lower(query: &PimdirQuery, now: i64, zone: &TimeZone) -> Result<PimSearchFilter> {
     use PimSearchFilter as Q;

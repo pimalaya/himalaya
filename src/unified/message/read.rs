@@ -10,7 +10,7 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use humansize::{BINARY, format_size};
-use io_pim::mail::message::PimMessage;
+use io_pim::{capability::PimCapability, mail::message::PimMessage};
 use mime::{
     header::marker::{DATE, IN_REPLY_TO, MESSAGE_ID, REFERENCES},
     tree::{cst::MimeCst, entity::MimeEntity, field::address::parse_mailboxes},
@@ -21,7 +21,6 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::unified::{
-    capability::Capability,
     email::{
         address::Address,
         envelope::{self, Envelope},
@@ -81,10 +80,10 @@ pub struct MessageReadCommand {
 impl MessageReadCommand {
     /// The capabilities the command reaches: the read, then the seen flag
     /// with `--seen`.
-    pub fn capabilities(&self) -> Vec<Capability> {
+    pub fn capabilities(&self) -> Vec<PimCapability> {
         match self.seen {
-            true => vec![Capability::MessageRead, Capability::FlagsSeen],
-            false => vec![Capability::MessageRead],
+            true => vec![PimCapability::MessageRead, PimCapability::FlagsSeen],
+            false => vec![PimCapability::MessageRead],
         }
     }
 

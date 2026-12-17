@@ -391,17 +391,17 @@ mod tests {
     #[test]
     fn a_maildir_role_alias_spelled_with_a_slash_marks_the_role() {
         use io_free::run::Run;
-        use io_maildir::maildir::resolve::maildir_resolve;
+        use io_maildir::{maildir::resolve::maildir_resolve, pim::MaildirPimBackend};
         use io_pim::mail::mailbox::PimMailboxList;
 
-        use crate::{app::App, config::maildir::MaildirConfig, pim::maildir_backend};
+        use crate::{app::App, config::maildir::MaildirConfig};
 
         let dir = tempfile::tempdir().unwrap();
         for subdir in ["cur", "new", "tmp"] {
             std::fs::create_dir_all(dir.path().join("Trash").join(subdir)).unwrap();
             std::fs::create_dir_all(dir.path().join("Sent").join(subdir)).unwrap();
         }
-        let mut maildir = maildir_backend(MaildirConfig {
+        let mut maildir = MaildirPimBackend::from(MaildirConfig {
             root: dir.path().to_path_buf(),
             keywords: Default::default(),
             layout: Default::default(),

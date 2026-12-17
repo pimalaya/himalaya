@@ -24,6 +24,8 @@ use io_maildir::pim::MaildirPimBackend;
 use io_mbox::pim::MboxPimBackend;
 #[cfg(feature = "msgraph")]
 use io_msgraph::pim::MsgraphPimBackend;
+#[cfg(any(backend, feature = "smtp"))]
+use io_pim::session::PimKept;
 #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
 use pimalaya_cli::printer::Printer;
 
@@ -56,9 +58,10 @@ use crate::{
 pub struct Session<'a> {
     /// The account every client of the session is built for.
     pub account: SessionAccount<'a>,
-    /// The account the unified commands on the PIM contract run over.
+    /// The account the unified commands on the PIM contract run over,
+    /// kept until a command fails or loses its connection.
     #[cfg(any(backend, feature = "smtp"))]
-    pub pim: Option<Opened>,
+    pub pim: PimKept<Opened>,
     /// The binding session of the `imap` commands, apart from the unified
     /// one so that the mailbox they select stays theirs.
     #[cfg(feature = "imap")]
@@ -141,7 +144,7 @@ impl<'a> Session<'a> {
         Self {
             account,
             #[cfg(any(backend, feature = "smtp"))]
-            pim: None,
+            pim: PimKept::default(),
             #[cfg(feature = "imap")]
             imap: None,
             #[cfg(feature = "jmap")]
@@ -167,7 +170,7 @@ impl<'a> Session<'a> {
     /// runs over it rather than connecting first.
     pub fn is_connected(&self) -> bool {
         #[cfg(any(backend, feature = "smtp"))]
-        return self.pim.is_some();
+        return self.pim.kept.is_some();
 
         #[cfg(not(any(backend, feature = "smtp")))]
         false
@@ -179,16 +182,9 @@ impl<'a> Session<'a> {
     /// A failure empties the slot, so the next command connects again.
     pub fn keep_alive(&mut self) -> anyhow::Result<()> {
         #[cfg(any(backend, feature = "smtp"))]
-        if let Some(opened) = self.pim.as_mut() {
-            let result = opened.keep_alive();
+        return self.pim.keep(Opened::keep_alive);
 
-            if result.is_err() {
-                self.pim = None;
-            }
-
-            return result;
-        }
-
+        #[cfg(not(any(backend, feature = "smtp")))]
         Ok(())
     }
 }

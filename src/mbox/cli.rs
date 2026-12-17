@@ -17,7 +17,6 @@ use crate::{
         flag::cli::MboxFlagCommand, list::MboxMailboxListCommand, message::cli::MboxMessageCommand,
         raw::MboxRaw, rename::MboxMailboxRenameCommand,
     },
-    pim,
 };
 
 /// mbox-specific API.
@@ -84,6 +83,6 @@ pub fn mbox_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let pim = pim::mbox_backend(mbox_config);
+    let pim = MboxPimBackend::from(mbox_config);
     Ok((account, (pim, App::local())))
 }

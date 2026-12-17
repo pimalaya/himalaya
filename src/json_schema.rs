@@ -69,15 +69,33 @@ pub fn registry() -> JsonSchemaRegistry {
 
     #[cfg(any(backend, feature = "smtp"))]
     {
-        insert!("himalaya-mailbox-list", crate::pim::MailboxListOutput);
-        insert!("himalaya-mailbox-create", crate::pim::MailboxCreateOutput);
-        insert!("himalaya-mailbox-rename", crate::pim::MailboxRenameOutput);
-        insert!("himalaya-mailbox-delete", crate::pim::MailboxDeleteOutput);
-        insert!("himalaya-envelope-list", crate::pim::EnvelopeListOutput);
-        insert!("himalaya-envelope-search", crate::pim::EnvelopeListOutput);
+        insert!(
+            "himalaya-mailbox-list",
+            crate::pim::output::MailboxListOutput
+        );
+        insert!(
+            "himalaya-mailbox-create",
+            crate::pim::output::MailboxCreateOutput
+        );
+        insert!(
+            "himalaya-mailbox-rename",
+            crate::pim::output::MailboxRenameOutput
+        );
+        insert!(
+            "himalaya-mailbox-delete",
+            crate::pim::output::MailboxDeleteOutput
+        );
+        insert!(
+            "himalaya-envelope-list",
+            crate::pim::output::EnvelopeListOutput
+        );
+        insert!(
+            "himalaya-envelope-search",
+            crate::pim::output::EnvelopeListOutput
+        );
         for (op, done) in [("add", "added"), ("set", "set"), ("remove", "removed")] {
             let key = format!("himalaya-flag-{op}");
-            insert!(&key, crate::pim::FlagOutput);
+            insert!(&key, crate::pim::output::FlagOutput);
             let mut title = format!("Flag{op}Output");
             title[4..5].make_ascii_uppercase();
             let text = format!("The `flag {op}` output, naming the flags that were {done}.");
@@ -89,7 +107,7 @@ pub fn registry() -> JsonSchemaRegistry {
         );
         for (op, done) in [("copy", "copied"), ("move", "moved")] {
             let key = format!("himalaya-message-{op}");
-            insert!(&key, crate::pim::CopyOutput);
+            insert!(&key, crate::pim::output::CopyOutput);
             let mut title = format!("Message{op}Output");
             title[7..8].make_ascii_uppercase();
             let text = format!("The `message {op}` output: how many messages were {done}.");
@@ -108,7 +126,7 @@ pub fn registry() -> JsonSchemaRegistry {
             "himalaya-message-parse",
             crate::unified::message::parse::MessageParseOutput
         );
-        insert!("himalaya-message-delete", crate::pim::DeleteOutput);
+        insert!("himalaya-message-delete", crate::pim::output::DeleteOutput);
         insert!(
             "himalaya-message-compose",
             TemplateOrRoute<

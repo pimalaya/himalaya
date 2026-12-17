@@ -4,12 +4,13 @@
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_pim::capability::PimCapability;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     pim::Opened,
     unified::{
-        capability::{self, Capability},
+        capability,
         message::{
             add::MessageAddCommand, compose::MessageComposeCommand, copy::MessageCopyCommand,
             delete::MessageDeleteCommand, forward::MessageForwardCommand, mv::MessageMoveCommand,
@@ -61,13 +62,13 @@ impl MessageCommand {
     ///
     /// A copy `message.send.save-copy` configures is checked once the
     /// account is read, still before the send.
-    pub fn capabilities(&self) -> Vec<Capability> {
+    pub fn capabilities(&self) -> Vec<PimCapability> {
         let composed = |read: bool, save: bool, send: bool| {
             [
-                (read, Capability::MessageRead),
-                (save && !send, Capability::MessageAdd),
-                (save && send, Capability::SubmitCopy),
-                (send, Capability::Submit),
+                (read, PimCapability::MessageRead),
+                (save && !send, PimCapability::MessageAdd),
+                (save && send, PimCapability::SubmitCopy),
+                (send, PimCapability::Submit),
             ]
             .into_iter()
             .filter_map(|(reached, capability)| reached.then_some(capability))
@@ -77,10 +78,10 @@ impl MessageCommand {
         match self {
             Self::Add(cmd) => cmd.capabilities(),
             Self::Compose(cmd) => composed(false, cmd.save.is_some(), cmd.send),
-            Self::Copy(_) => vec![Capability::MessageCopy],
-            Self::Delete(_) => vec![Capability::MessageTrash],
+            Self::Copy(_) => vec![PimCapability::MessageCopy],
+            Self::Delete(_) => vec![PimCapability::MessageTrash],
             Self::Forward(cmd) => composed(true, cmd.save.is_some(), cmd.send),
-            Self::Move(_) => vec![Capability::MessageMove],
+            Self::Move(_) => vec![PimCapability::MessageMove],
             Self::Parse(_) => Vec::new(),
             Self::Read(cmd) => cmd.capabilities(),
             Self::Reply(cmd) => composed(true, cmd.save.is_some(), cmd.send),

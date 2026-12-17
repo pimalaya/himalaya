@@ -1,9 +1,11 @@
 //! # pimdir PIM
 //!
-//! pimdir beside io-pim's contract: [`PimdirPimBackend`] lists the mail
-//! collections and the envelopes of one, searches them over the store's
-//! own search and reads a message. Its methods mirror the contract's and
-//! keep Himalaya's errors. The raw `pimdir` commands run on it too.
+//! pimdir as a backend of io-pim's contract: [`PimdirPimBackend`] lists
+//! the mail collections and the envelopes of one, searches them over the
+//! store's own search and reads a message, and declares what it serves.
+//! The raw `pimdir` commands run on it too.
+//!
+//! Himalaya's errors ride whole inside the contract's ([`PimdirFailure`]).
 //!
 //! It queues for the store's owner the creation, renaming and deletion of
 //! a collection and a message to send, and stages a message to add, the
@@ -16,18 +18,31 @@
 //! The reader overlays the queue, so an action this process staged shows
 //! on the next read rather than wait for the owner to apply it.
 
-use std::{mem, path::PathBuf};
+use std::{error::Error, fmt, mem, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use io_free::io::Io;
 use io_pim::{
-    error::{PimError, PimErrorCode},
-    mail::{
-        envelope::{PimAddress, PimEnvelope, PimEnvelopes},
-        flag::{PimFlag, PimFlagOp, PimFlagged, pim_flags},
-        mailbox::{PimMailbox, PimMailboxRole, PimMailboxes},
-        message::{PimDeletion, PimMessage, PimMessagesDeleted, PimMessagesDone},
+    capability::{
+        PimCapabilities, PimCapability as C, PimSearchOption as O,
+        PimSupport::{self, Full, None as Not},
     },
+    error::{self as pim, PimError, PimErrorCode},
+    mail::{
+        envelope::{PimAddress, PimEnvelope, PimEnvelopeList, PimEnvelopes},
+        flag::{PimFlag, PimFlagOp, PimFlagWrite, PimFlagged, pim_flags},
+        mailbox::{
+            PimMailbox, PimMailboxCreate, PimMailboxDelete, PimMailboxList, PimMailboxRename,
+            PimMailboxRole, PimMailboxes,
+        },
+        message::{
+            PimDeletion, PimMessage, PimMessageAdd, PimMessageCopy, PimMessageGet, PimMessageMove,
+            PimMessageTrash, PimMessagesDeleted, PimMessagesDone, PimSubmit,
+        },
+        search::{PimEnvelopeSearch, PimSearch},
+        vacation::{PimVacationGet, PimVacationSet},
+    },
+    session::PimSession,
 };
 use io_pimdir::{
     client::{
@@ -38,7 +53,7 @@ use io_pimdir::{
     },
     codec::{PimdirAction, PimdirActionHandle, PimdirStoreIdentity},
 };
-use pimalaya_cli::error::CodedError;
+use pimalaya_cli::error::{CodedError, code_of};
 
 use crate::{
     config::pimdir::PimdirConfig,
@@ -76,6 +91,9 @@ pub struct PimdirPimBackend {
     pub copy: bool,
     /// Whether the last send carried its copy, filed by the owner.
     pub carried: bool,
+    /// The query of the next search, which the store's own search reads
+    /// whole, set by the caller.
+    pub query: Option<Arc<SearchEmailsQuery>>,
 }
 
 impl PimdirPimBackend {
@@ -112,6 +130,7 @@ impl PimdirPimBackend {
             outbox: None,
             copy: false,
             carried: false,
+            query: None,
         })
     }
 
@@ -262,11 +281,71 @@ impl PimdirPimBackend {
     }
 }
 
-impl PimdirPimBackend {
+/// pimdir: reads answered locally, writes queued for the sync engine, which
+/// refuses one no source performs (`unsupported`, `no-performer`).
+impl PimCapabilities for PimdirPimBackend {
+    const CAPABILITIES: &'static [(C, PimSupport)] = &[
+        (C::MailboxList, Full),
+        (C::EnvelopeList, Full),
+        (C::MessageRead, Full),
+        (C::AttachmentList, Full),
+        (C::MessageMove, Full),
+        (C::FlagsSeen, Full),
+        (C::FlagsFlagged, Full),
+        (C::Search(O::Text), Full),
+        (C::Search(O::Title), Full),
+        (C::Search(O::Body), Full),
+        (C::Search(O::From), Full),
+        (C::Search(O::To), Full),
+        (C::Search(O::Cc), Full),
+        (C::Search(O::Bcc), Full),
+        (C::Search(O::With), Full),
+        (C::Search(O::IsRead), Full),
+        (C::Search(O::IsFlagged), Full),
+        (C::Search(O::IsAnswered), Full),
+        (C::Search(O::IsDraft), Full),
+        (C::Search(O::Tag), Full),
+        (C::Search(O::HasAttachment), Full),
+        (C::Search(O::Date), Full),
+        (C::Search(O::DateInstant), Full),
+        (C::Search(O::Mid), Full),
+        (C::Search(O::SortNewestFirst), Full),
+        (C::Search(O::SortOldestFirst), Full),
+        (C::Search(O::SortTitle), Full),
+        (C::Search(O::SortSender), Full),
+        (
+            C::Search(O::SortRelevance),
+            Not("no ranking without an index; a pimdir store's index ranks"),
+        ),
+        (C::MailboxCreate, Full),
+        (C::MailboxRename, Full),
+        (C::MailboxDelete, Full),
+        (C::FlagsImportant, Full),
+        (C::FlagsJunk, Full),
+        (
+            C::Vacation,
+            Not("the auto-reply lives on the provider; configure its JMAP or Gmail block"),
+        ),
+        (C::EnvelopeSearch, Full),
+        (C::MessageAdd, Full),
+        (C::MessageCopy, Full),
+        (C::MessageRemove, Full),
+        (C::MessageTrash, Full),
+        (C::FlagsAnswered, Full),
+        (C::FlagsDraft, Full),
+        (C::Submit, Full),
+        (C::SubmitCopy, Full),
+    ];
+}
+
+/// Stateless: each call reads the store anew.
+impl<V> PimSession<V> for PimdirPimBackend {}
+
+impl<V> PimMailboxList<V> for PimdirPimBackend {
     /// The mail collections of the account by id, with the role the store
     /// records; with `counts`, the live total and unread.
-    pub async fn mailbox_list<V>(&mut self, _io: Io<V>, counts: bool) -> Result<PimMailboxes> {
-        let listed = self.list_mailboxes(counts)?;
+    async fn mailbox_list(&mut self, _io: Io<V>, counts: bool) -> pim::Result<PimMailboxes> {
+        let listed = self.list_mailboxes(counts).map_err(failed)?;
         let mailboxes = listed.into_iter().map(|mailbox| PimMailbox {
             role: mailbox
                 .role
@@ -282,55 +361,64 @@ impl PimdirPimBackend {
             errors: Vec::new(),
         })
     }
+}
 
+impl<V> PimMailboxCreate<V> for PimdirPimBackend {
     /// Queues the creation of `name` under the collection `parent` names
     /// for the owner to perform; no id until the sync brings it.
-    pub async fn mailbox_create<V>(
+    async fn mailbox_create(
         &mut self,
         _io: Io<V>,
         name: &str,
         parent: Option<&str>,
-    ) -> Result<(Option<String>, String)> {
+    ) -> pim::Result<(Option<String>, String)> {
         let parent = parent.map(|parent| self.resolve_mailbox_id(parent));
-        let parent = parent.transpose()?;
-        self.create_mailbox(name, parent.as_deref())?;
+        let parent = parent.transpose().map_err(failed)?;
+        self.create_mailbox(name, parent.as_deref())
+            .map_err(failed)?;
         Ok((None, name.to_string()))
     }
+}
 
+impl<V> PimMailboxRename<V> for PimdirPimBackend {
     /// Queues the renaming of the collection the mailbox names for the
     /// owner to perform; no id until the sync brings it.
-    pub async fn mailbox_rename<V>(
+    async fn mailbox_rename(
         &mut self,
         _io: Io<V>,
         mailbox: &str,
         name: &str,
-    ) -> Result<(Option<String>, String)> {
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        self.rename_mailbox(&mailbox, name)?;
+    ) -> pim::Result<(Option<String>, String)> {
+        let mailbox = self.resolve_mailbox_id(mailbox).map_err(failed)?;
+        self.rename_mailbox(&mailbox, name).map_err(failed)?;
         Ok((None, name.to_string()))
     }
+}
 
+impl<V> PimMailboxDelete<V> for PimdirPimBackend {
     /// Queues the deletion of the collection the mailbox names for the
     /// owner to perform, giving its id.
-    pub async fn mailbox_delete<V>(&mut self, _io: Io<V>, mailbox: &str) -> Result<String> {
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        self.delete_mailbox(&mailbox)?;
+    async fn mailbox_delete(&mut self, _io: Io<V>, mailbox: &str) -> pim::Result<String> {
+        let mailbox = self.resolve_mailbox_id(mailbox).map_err(failed)?;
+        self.delete_mailbox(&mailbox).map_err(failed)?;
         Ok(mailbox)
     }
+}
 
+impl<V> PimEnvelopeList<V> for PimdirPimBackend {
     /// The page of the collection the mailbox names, newest first, from
     /// the stored summaries, beside the collection's live total.
-    pub async fn envelope_list<V>(
+    async fn envelope_list(
         &mut self,
         _io: Io<V>,
         mailbox: &str,
         page: u32,
         size: Option<u32>,
         attachment: bool,
-    ) -> Result<PimEnvelopes> {
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
+    ) -> pim::Result<PimEnvelopes> {
+        let mailbox = self.resolve_mailbox_id(mailbox).map_err(failed)?;
         let listed = self.list_envelopes_counted(&mailbox, Some(page), size, attachment);
-        let (listed, total) = listed?;
+        let (listed, total) = listed.map_err(failed)?;
 
         Ok(PimEnvelopes {
             envelopes: listed.envelopes.into_iter().map(pim_envelope).collect(),
@@ -339,21 +427,26 @@ impl PimdirPimBackend {
             errors: Vec::new(),
         })
     }
+}
 
-    /// The page of the hits of `query` in the collection the mailbox
-    /// names, sorted in its order, else newest first, no total.
-    pub async fn envelope_search<V>(
+impl<V> PimEnvelopeSearch<V> for PimdirPimBackend {
+    /// The page of the hits of [`Self::query`], taken, in the collection
+    /// the mailbox names, sorted in its order, else newest first, no total.
+    ///
+    /// The store's own search reads the query rather than `search`.
+    async fn envelope_search(
         &mut self,
         _io: Io<V>,
         mailbox: &str,
-        query: &SearchEmailsQuery,
+        _search: &PimSearch<'_>,
         page: u32,
         size: Option<u32>,
         attachment: bool,
-    ) -> Result<PimEnvelopes> {
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        let found = self.search_envelopes(&mailbox, Some(query), Some(page), size, attachment);
-        let (envelopes, more) = found?;
+    ) -> pim::Result<PimEnvelopes> {
+        let query = self.query.take();
+        let mailbox = self.resolve_mailbox_id(mailbox).map_err(failed)?;
+        let found = self.search_envelopes(&mailbox, query.as_deref(), Some(page), size, attachment);
+        let (envelopes, more) = found.map_err(failed)?;
 
         Ok(PimEnvelopes {
             envelopes,
@@ -362,141 +455,191 @@ impl PimdirPimBackend {
             errors: Vec::new(),
         })
     }
+}
 
+impl<V> PimMessageGet<V> for PimdirPimBackend {
     /// Reads the message of a collection, staging its seen flag when asked.
-    pub async fn message_get<V>(
+    async fn message_get(
         &mut self,
         _io: Io<V>,
         mailbox: &str,
         id: &str,
         seen: bool,
-    ) -> Result<PimMessage> {
-        let (raw, flags) = self.get_message(mailbox, id, seen)?;
+    ) -> pim::Result<PimMessage> {
+        let (raw, flags) = self.get_message(mailbox, id, seen).map_err(failed)?;
         let flags = flags.iter().map(|flag| PimFlag::from_raw(flag.raw()));
         let flags = flags.collect();
         Ok(PimMessage { raw, flags })
     }
+}
 
+impl<V> PimSubmit<V> for PimdirPimBackend {
     /// Queues the message under [`Self::outbox`] for the owner to send,
     /// carrying its copy when asked and a source declares sending.
-    pub async fn submit<V>(&mut self, _io: Io<V>, message: &[u8]) -> Result<()> {
+    async fn submit(&mut self, _io: Io<V>, message: &[u8]) -> pim::Result<()> {
         let outbox = self.outbox.clone();
         let sent = self.send_message(outbox.as_deref(), message.to_vec(), self.copy);
-        self.carried = sent?.carried;
+        self.carried = sent.map_err(failed)?.carried;
         Ok(())
     }
+}
 
+impl<V> PimMessageAdd<V> for PimdirPimBackend {
     /// Stages the message in the collection the mailbox names, giving its
     /// link id; the copy the last send carried is not staged again.
-    pub async fn message_add<V>(
+    async fn message_add(
         &mut self,
         _io: Io<V>,
         mailbox: &str,
         message: &[u8],
         flags: &[PimFlag],
-    ) -> Result<Option<String>> {
+    ) -> pim::Result<Option<String>> {
         if mem::take(&mut self.carried) {
             return Ok(None);
         }
 
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
+        let mailbox = self.resolve_mailbox_id(mailbox).map_err(failed)?;
         let flags = Vec::from_iter(flags.iter().map(|flag| Flag::from_raw(flag.raw.as_str())));
         let staged = self.add_message(&mailbox, &flags, message.to_vec());
-        Ok(Some(staged?.link_id))
+        Ok(Some(staged.map_err(failed)?.link_id))
     }
+}
 
+impl<V> PimFlagWrite<V> for PimdirPimBackend {
     /// Stages the flag write on the messages of `ids` the collection the
     /// mailbox names holds, for the owner to apply.
-    pub async fn flag_write<V>(
+    async fn flag_write(
         &mut self,
         _io: Io<V>,
         mailbox: &str,
         ids: &[&str],
         flags: &[PimFlag],
         op: PimFlagOp,
-    ) -> Result<PimFlagged> {
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
+    ) -> pim::Result<PimFlagged> {
+        let mailbox = self.resolve_mailbox_id(mailbox).map_err(failed)?;
         let flags = Vec::from_iter(flags.iter().map(|flag| Flag::from_raw(flag.raw.as_str())));
         let op = match op {
             PimFlagOp::Add => FlagOp::Add,
             PimFlagOp::Remove => FlagOp::Remove,
             PimFlagOp::Set => FlagOp::Set,
         };
-        let staged = self.store_flags(&mailbox, ids, &flags, op)?;
+        let staged = self
+            .store_flags(&mailbox, ids, &flags, op)
+            .map_err(failed)?;
         let (count, errors) = (staged.value, pim_errors(staged.errors));
         Ok(PimFlagged { count, errors })
     }
+}
 
+impl<V> PimMessageCopy<V> for PimdirPimBackend {
     /// Stages the copy of the messages of `ids` between the collections
     /// the mailboxes name, for the owner to apply.
-    pub async fn message_copy<V>(
+    async fn message_copy(
         &mut self,
         _io: Io<V>,
         from: &str,
         to: &str,
         ids: &[&str],
-    ) -> Result<PimMessagesDone> {
-        let from = self.resolve_mailbox_id(from)?;
-        let to = self.resolve_mailbox_id(to)?;
-        let staged = self.copy_messages(&from, &to, ids)?;
+    ) -> pim::Result<PimMessagesDone> {
+        let from = self.resolve_mailbox_id(from).map_err(failed)?;
+        let to = self.resolve_mailbox_id(to).map_err(failed)?;
+        let staged = self.copy_messages(&from, &to, ids).map_err(failed)?;
         let (count, errors) = (staged.value, pim_errors(staged.errors));
         Ok(PimMessagesDone { count, errors })
     }
+}
 
+impl<V> PimMessageMove<V> for PimdirPimBackend {
     /// Stages the move of the messages of `ids` between the collections
     /// the mailboxes name, for the owner to apply.
-    pub async fn message_move<V>(
+    async fn message_move(
         &mut self,
         _io: Io<V>,
         from: &str,
         to: &str,
         ids: &[&str],
-    ) -> Result<PimMessagesDone> {
-        let from = self.resolve_mailbox_id(from)?;
-        let to = self.resolve_mailbox_id(to)?;
-        let staged = self.move_messages(&from, &to, ids)?;
+    ) -> pim::Result<PimMessagesDone> {
+        let from = self.resolve_mailbox_id(from).map_err(failed)?;
+        let to = self.resolve_mailbox_id(to).map_err(failed)?;
+        let staged = self.move_messages(&from, &to, ids).map_err(failed)?;
         let (count, errors) = (staged.value, pim_errors(staged.errors));
         Ok(PimMessagesDone { count, errors })
     }
+}
 
-    /// Stages the move of the messages of `ids` to `trash`, or their
-    /// removal when already there; `None` without a trash.
-    ///
-    /// Without `trash`, the store's collection of the trash role is used.
-    pub async fn message_delete<V>(
+impl<V> PimMessageTrash<V> for PimdirPimBackend {
+    /// The store's collection of the trash role, `None` without one.
+    async fn mailbox_trash(&mut self, _io: Io<V>) -> pim::Result<Option<String>> {
+        self.role_mailbox_id(&MailboxRole::Trash).map_err(failed)
+    }
+
+    /// The id of the collection the mailbox names.
+    async fn mailbox_resolve(&mut self, _io: Io<V>, mailbox: &str) -> pim::Result<String> {
+        self.resolve_mailbox_id(mailbox).map_err(failed)
+    }
+
+    /// Stages the removal of the messages of `ids` from the trash, for the
+    /// owner to apply.
+    async fn message_expunge(
         &mut self,
-        io: Io<V>,
+        _io: Io<V>,
         mailbox: &str,
         ids: &[&str],
-        trash: Option<&str>,
-    ) -> Result<Option<PimMessagesDeleted>> {
-        let trash = match trash {
-            Some(trash) => trash.to_string(),
-            None => match self.role_mailbox_id(&MailboxRole::Trash)? {
-                Some(trash) => trash,
-                None => return Ok(None),
-            },
-        };
+    ) -> pim::Result<PimMessagesDeleted> {
+        let staged = self.delete_messages(mailbox, ids).map_err(failed)?;
 
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
-        let trash = self.resolve_mailbox_id(&trash)?;
-        let (deletion, done) = match mailbox == trash {
-            true => {
-                let staged = self.delete_messages(&mailbox, ids)?;
-                let (count, errors) = (staged.value, pim_errors(staged.errors));
-                (PimDeletion::Removed, PimMessagesDone { count, errors })
-            }
-            false => {
-                let moved = self.message_move(io, &mailbox, &trash, ids).await?;
-                (PimDeletion::Trashed, moved)
-            }
-        };
+        Ok(PimMessagesDeleted {
+            deletion: PimDeletion::Removed,
+            count: staged.value,
+            errors: pim_errors(staged.errors),
+        })
+    }
+}
 
-        Ok(Some(PimMessagesDeleted {
-            deletion,
-            count: done.count,
-            errors: done.errors,
-        }))
+impl<V> PimVacationGet<V> for PimdirPimBackend {}
+
+impl<V> PimVacationSet<V> for PimdirPimBackend {}
+
+/// A failure of the store as Himalaya words it, kept whole inside the
+/// contract's error so that [`crate::pim::report`] gives it back.
+#[derive(Debug)]
+pub struct PimdirFailure(pub anyhow::Error);
+
+impl fmt::Display for PimdirFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Error for PimdirFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.0.source()
+    }
+}
+
+/// The contract's error of a failure of the store, under the contract's
+/// code of its own, the failure kept as the origin.
+fn failed(err: anyhow::Error) -> PimError {
+    let code = pim_code(code_of::<ErrorCode>(&err));
+    PimError::originated(code, PimdirFailure(err))
+}
+
+/// The contract's code of a Himalaya code, `backend` for one it has not.
+fn pim_code(code: Option<ErrorCode>) -> PimErrorCode {
+    match code {
+        Some(ErrorCode::MailboxUnreadable) => PimErrorCode::MailboxUnreadable,
+        Some(ErrorCode::MailboxNotFound) => PimErrorCode::MailboxNotFound,
+        Some(ErrorCode::MessageUnreadable) => PimErrorCode::MessageUnreadable,
+        Some(ErrorCode::RecipientRefused) => PimErrorCode::RecipientRefused,
+        Some(ErrorCode::PermissionDenied) => PimErrorCode::PermissionDenied,
+        Some(ErrorCode::QuotaExceeded) => PimErrorCode::QuotaExceeded,
+        Some(ErrorCode::RateLimited) => PimErrorCode::RateLimited,
+        Some(ErrorCode::MailboxDuplicate) => PimErrorCode::MailboxDuplicate,
+        Some(ErrorCode::MessageNotFound) => PimErrorCode::MessageNotFound,
+        Some(ErrorCode::StoreBusy) => PimErrorCode::Busy,
+        Some(ErrorCode::CapabilityMissing) => PimErrorCode::Unsupported,
+        Some(ErrorCode::SearchUnsupported) => PimErrorCode::SearchUnsupported,
+        _ => PimErrorCode::Backend,
     }
 }
 
@@ -532,31 +675,13 @@ pub fn pim_envelope(envelope: Envelope) -> PimEnvelope {
 /// contract's code Himalaya prints it back under, any other as `backend`.
 fn pim_errors(errors: Vec<ItemError>) -> Vec<(Option<String>, PimError)> {
     let errors = errors.into_iter().map(|err| {
-        let code = match err.code {
-            Some(ErrorCode::MailboxUnreadable) => PimErrorCode::MailboxUnreadable,
-            Some(ErrorCode::MailboxNotFound) => PimErrorCode::MailboxNotFound,
-            Some(ErrorCode::MessageUnreadable) => PimErrorCode::MessageUnreadable,
-            Some(ErrorCode::RecipientRefused) => PimErrorCode::RecipientRefused,
-            Some(ErrorCode::PermissionDenied) => PimErrorCode::PermissionDenied,
-            Some(ErrorCode::QuotaExceeded) => PimErrorCode::QuotaExceeded,
-            Some(ErrorCode::RateLimited) => PimErrorCode::RateLimited,
-            Some(ErrorCode::MailboxDuplicate) => PimErrorCode::MailboxDuplicate,
-            Some(ErrorCode::MessageNotFound) => PimErrorCode::MessageNotFound,
-            Some(ErrorCode::StoreBusy) => PimErrorCode::Busy,
-            Some(ErrorCode::CapabilityMissing) => PimErrorCode::Unsupported,
-            Some(ErrorCode::SearchUnsupported) => PimErrorCode::SearchUnsupported,
-            _ => PimErrorCode::Backend,
+        let error = PimError {
+            code: pim_code(err.code),
+            text: err.error,
+            sources: err.sources,
+            origin: None,
         };
-        let text = err.error;
-        let sources = err.sources;
-        (
-            err.id,
-            PimError {
-                code,
-                text,
-                sources,
-            },
-        )
+        (err.id, error)
     });
     errors.collect()
 }

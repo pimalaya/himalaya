@@ -91,6 +91,6 @@ pub fn msgraph_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let opened = pim::msgraph_open(msgraph_config, &mut SecretHost::default())?;
+    let opened = pim::msgraph::msgraph_open(msgraph_config, &mut SecretHost::default())?;
     Ok((account, opened))
 }

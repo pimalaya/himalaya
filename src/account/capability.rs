@@ -67,7 +67,7 @@ impl AccountCapabilityCommand {
             }
 
             capabilities.push(AccountCapability {
-                name: capability.name(),
+                name: capability.to_string(),
                 backend: backend.map(|backend| backend.to_string()),
                 level: support.level,
                 detail: support.detail,

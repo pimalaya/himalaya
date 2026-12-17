@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Result, anyhow};
 use clap::{CommandFactory, Parser};
+use io_pim::capability::{PimCapability, PimSupport};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use pimalaya_cli::{
     mcp::{ServerInfo, ToolCall, ToolResult, grammar::Grammar, serve, text, tool_output_schema},
@@ -32,7 +33,7 @@ use crate::{
     error::{self, ErrorCode},
     json_schema,
     session::Session,
-    unified::capability::{self, Capability, Resolution, Support},
+    unified::capability::{self, Resolution},
 };
 
 /// What the server tells the agent at initialization.
@@ -626,17 +627,17 @@ fn search_options(resolution: &Resolution) -> String {
         .unwrap_or_default();
 
     for capability in options {
-        let Capability::Search(option) = capability else {
+        let PimCapability::Search(option) = capability else {
             continue;
         };
 
         let word = option.word();
         match resolution.support(*capability) {
-            Support::Full => full.push(word.to_string()),
-            Support::Partial(detail) | Support::Server(detail) => {
+            PimSupport::Full => full.push(word.to_string()),
+            PimSupport::Partial(detail) | PimSupport::Server(detail) => {
                 partial.push(format!("{word} ({detail})"))
             }
-            Support::None(_) => refused.push(word.to_string()),
+            PimSupport::None(_) => refused.push(word.to_string()),
         }
     }
 

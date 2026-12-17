@@ -110,6 +110,6 @@ pub fn gmail_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let opened = pim::gmail_open(gmail_config, &mut SecretHost::default())?;
+    let opened = pim::gmail::gmail_open(gmail_config, &mut SecretHost::default())?;
     Ok((account, opened))
 }

@@ -56,22 +56,28 @@
 //! [`unified`] holds the unified commands' clap definitions, their outputs
 //! and their rendering; [`pim`] runs them over io-pim's contract.
 //!
-//! Its resolver ([`unified::capability`]) picks the first configured
-//! storage backend `--backend` allows, local before network, plus SMTP
-//! for those that cannot send, and refuses a verb the backend does not
-//! serve before connecting.
+//! The backends are declared once, one line each under its cargo feature
+//! (`pim::backend::Backends`, io-pim's `pim_backends!`): each library's
+//! own binding behind its `pim` feature, and pimdir's in Himalaya
+//! ([`pimdir::pim`]).
 //!
-//! Its tables also write each unified command's `--help` footer and
-//! filter the MCP tool list, so all three agree.
+//! Each binding declares what it serves, with the level and note of each
+//! capability; the enum hands every capability to the binding it holds,
+//! and gathers the declarations of the backends the build compiles.
 //!
-//! The account's storage opens as a `Storage`, one binding per backend:
-//! each library's own, behind its `pim` cargo feature (io-imap, io-jmap,
-//! io-gmail, io-msgraph, io-maildir, io-mbox, io-smtp for sending), and
-//! pimdir's in Himalaya ([`pimdir::pim`]).
+//! Himalaya's resolver ([`unified::capability`]) picks the first
+//! configured storage backend `--backend` allows, local before network,
+//! plus SMTP for those that cannot send, and refuses a verb the backend
+//! does not serve before connecting.
 //!
-//! The `dispatch!` macro hands each capability to the binding and reports
-//! the contract's errors as Himalaya's, pimdir's passed through; [`pim`]
-//! converts the answers into Himalaya's output.
+//! The declarations also write each unified command's `--help` footer,
+//! which names the backends the build leaves out, and filter the MCP tool
+//! list, so all three agree.
+//!
+//! [`pim`] converts each configuration block into its binding, runs the
+//! commands on the App through io-pim's `PimRun`, reports the contract's
+//! errors as Himalaya's (pimdir's given back whole) and converts the
+//! answers into Himalaya's output ([`pim::output`]).
 //!
 //! ## Protocol-specific commands
 //!
@@ -80,8 +86,8 @@
 //!
 //! The imap, jmap, smtp, gmail, msgraph, maildir, mbox and pimdir commands
 //! have no client of their own: they work on the session or store the
-//! binding opens, as the unified commands do (`pim::imap_open`, ...,
-//! `PimdirPimBackend::new`), each kept apart from the unified one.
+//! binding opens, as the unified commands do (`pim::imap::imap_open`,
+//! ..., `PimdirPimBackend::new`), each kept apart from the unified one.
 //!
 //! Only sieve, which no unified command uses, keeps its own client:
 //! `build_sieve_client` gives a `SieveClient` holding its `App` and the
@@ -99,7 +105,7 @@
 //! Every command runs over a [`session`] `Session`, which opens the
 //! account for the unified commands and builds each protocol client on
 //! first use, keeps them, and drops one once a command failed on it or
-//! lost its connection.
+//! lost its connection (the unified one through io-pim's `PimKept`).
 //!
 //! The [`repl`] and the [`mcp`] server keep one session across their
 //! calls, so each connects once.

@@ -139,12 +139,11 @@ mod tests {
         app::App,
         config::maildir::{MaildirConfig, MaildirLayoutConfig},
         error::ErrorCode,
-        pim::maildir_backend,
     };
 
     /// The binding of the store at `root`.
     fn backend(root: &Path, layout: MaildirLayoutConfig) -> MaildirPimBackend {
-        maildir_backend(MaildirConfig {
+        MaildirPimBackend::from(MaildirConfig {
             root: root.to_path_buf(),
             keywords: Default::default(),
             layout,

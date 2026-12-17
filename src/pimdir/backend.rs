@@ -23,10 +23,13 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
-use io_pim::mail::{
-    envelope::PimEnvelope,
-    flag::PimFlagIana,
-    search::{PimSearchFilter, PimSearchSort, PimSearchSortKey, pim_envelopes_sort},
+use io_pim::{
+    capability::PimCapability,
+    mail::{
+        envelope::PimEnvelope,
+        flag::PimFlagIana,
+        search::{PimSearchFilter, PimSearchSort, PimSearchSortKey, pim_envelopes_sort},
+    },
 };
 use io_pimdir::{
     capability,
@@ -68,7 +71,7 @@ use crate::{
         },
     },
     unified::{
-        capability::{Capability, StoreSupport, missing},
+        capability::{StoreSupport, missing},
         email::{
             address::Address,
             envelope::{Envelope, EnvelopePage, page_follows},
@@ -190,8 +193,8 @@ impl PimdirPimBackend {
     /// An intent is served when a source performs it. An item write runs
     /// the gate in each mail collection: refused in all is `none`, in some
     /// or in part is `partial`.
-    pub fn store_support(&self, capability: Capability) -> Result<Option<StoreSupport>> {
-        let Some(name) = capability.annex_b_name() else {
+    pub fn store_support(&self, capability: PimCapability) -> Result<Option<StoreSupport>> {
+        let Some(name) = annex_b_name(capability) else {
             return Ok(None);
         };
 
@@ -1580,6 +1583,39 @@ impl PimdirPimBackend {
             refused,
         })
     }
+}
+
+/// The pimdir STORAGE Annex B name of a write, as a store's sources
+/// declare it (`mailbox.` read as `collection.`, the trash a move).
+///
+/// `None` for a read, answered locally, and an account feature, not held.
+fn annex_b_name(capability: PimCapability) -> Option<&'static str> {
+    let name = match capability {
+        PimCapability::MailboxCreate => "collection.create",
+        PimCapability::MailboxRename => "collection.rename",
+        PimCapability::MailboxDelete => "collection.delete",
+        PimCapability::MessageAdd => "mail.message.add",
+        PimCapability::MessageCopy => "mail.message.copy",
+        PimCapability::MessageMove | PimCapability::MessageTrash => "mail.message.move",
+        PimCapability::MessageRemove => "mail.message.remove",
+        PimCapability::FlagsSeen => "mail.flags.seen",
+        PimCapability::FlagsAnswered => "mail.flags.answered",
+        PimCapability::FlagsFlagged => "mail.flags.flagged",
+        PimCapability::FlagsDraft => "mail.flags.draft",
+        PimCapability::FlagsImportant => "mail.flags.important",
+        PimCapability::FlagsJunk => "mail.flags.junk",
+        PimCapability::Submit => "mail.submit",
+        PimCapability::SubmitCopy => "mail.submit.copy",
+        PimCapability::MailboxList
+        | PimCapability::EnvelopeList
+        | PimCapability::EnvelopeSearch
+        | PimCapability::Search(_)
+        | PimCapability::MessageRead
+        | PimCapability::AttachmentList
+        | PimCapability::Vacation => return None,
+    };
+
+    Some(name)
 }
 
 /// Logs each partial support the gate (pimdir STORAGE §15.6) passed `rows`
@@ -3587,7 +3623,10 @@ mod tests {
     fn the_store_says_which_writes_its_sources_serve() {
         let (dir, client) = sent_store();
 
-        assert_eq!(client.store_support(Capability::FlagsSeen).unwrap(), None);
+        assert_eq!(
+            client.store_support(PimCapability::FlagsSeen).unwrap(),
+            None
+        );
 
         declare(
             dir.path(),
@@ -3595,12 +3634,15 @@ mod tests {
         );
 
         let full = |capability| client.store_support(capability).unwrap().unwrap().level;
-        assert_eq!(full(Capability::FlagsSeen), CapabilityLevel::Full);
-        assert_eq!(full(Capability::MailboxRename), CapabilityLevel::Full);
-        assert_eq!(full(Capability::FlagsAnswered), CapabilityLevel::None);
-        assert_eq!(full(Capability::MailboxDelete), CapabilityLevel::None);
+        assert_eq!(full(PimCapability::FlagsSeen), CapabilityLevel::Full);
+        assert_eq!(full(PimCapability::MailboxRename), CapabilityLevel::Full);
+        assert_eq!(full(PimCapability::FlagsAnswered), CapabilityLevel::None);
+        assert_eq!(full(PimCapability::MailboxDelete), CapabilityLevel::None);
 
-        assert_eq!(client.store_support(Capability::MessageRead).unwrap(), None);
+        assert_eq!(
+            client.store_support(PimCapability::MessageRead).unwrap(),
+            None
+        );
     }
 
     /// A Graph source as neverest declares it, `msgraph/Drafts` and
@@ -3680,19 +3722,19 @@ mod tests {
     #[test]
     fn the_annex_b_names_are_pimdirs() {
         assert_eq!(
-            Capability::MailboxCreate.annex_b_name(),
+            annex_b_name(PimCapability::MailboxCreate),
             Some(capability::COLLECTION_CREATE)
         );
         assert_eq!(
-            Capability::MessageTrash.annex_b_name(),
+            annex_b_name(PimCapability::MessageTrash),
             Some(capability::MAIL_MESSAGE_MOVE)
         );
         assert_eq!(
-            Capability::FlagsJunk.annex_b_name(),
+            annex_b_name(PimCapability::FlagsJunk),
             Some(capability::MAIL_FLAGS_JUNK)
         );
         assert_eq!(
-            Capability::SubmitCopy.annex_b_name(),
+            annex_b_name(PimCapability::SubmitCopy),
             Some(capability::MAIL_SUBMIT_COPY)
         );
     }

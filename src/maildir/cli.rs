@@ -17,7 +17,6 @@ use crate::{
         flag::cli::MaildirFlagCommand, list::MaildirMailboxListCommand,
         message::cli::MaildirMessageCommand, raw::MaildirRaw, rename::MaildirMailboxRenameCommand,
     },
-    pim,
 };
 
 /// Maildir-specific API.
@@ -77,6 +76,6 @@ pub fn maildir_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let pim = pim::maildir_backend(maildir_config);
+    let pim = MaildirPimBackend::from(maildir_config);
     Ok((account, (pim, App::local())))
 }

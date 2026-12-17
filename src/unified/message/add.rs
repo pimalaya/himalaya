@@ -4,10 +4,9 @@
 //! mailbox; it runs over the PIM contract ([`crate::pim::message_add`]).
 
 use clap::Parser;
+use io_pim::capability::PimCapability;
 
-use crate::unified::{
-    capability::Capability, email::flag::Flag, flag::arg::FlagArg, message::arg::MessageArg,
-};
+use crate::unified::{email::flag::Flag, flag::arg::FlagArg, message::arg::MessageArg};
 
 /// Add a raw RFC 5322 message to a mailbox as it is.
 ///
@@ -35,10 +34,10 @@ pub struct MessageAddCommand {
 impl MessageAddCommand {
     /// The capabilities the command reaches: the addition, or the send
     /// and its copy with `--send`, then the flags it sets.
-    pub fn capabilities(&self) -> Vec<Capability> {
+    pub fn capabilities(&self) -> Vec<PimCapability> {
         let mut capabilities = match self.send {
-            true => vec![Capability::SubmitCopy, Capability::Submit],
-            false => vec![Capability::MessageAdd],
+            true => vec![PimCapability::SubmitCopy, PimCapability::Submit],
+            false => vec![PimCapability::MessageAdd],
         };
         let flags = self.flag.iter().map(Flag::from);
         capabilities.extend(flags.filter_map(|flag| flag.capability()));

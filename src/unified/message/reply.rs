@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use io_pim::mail::flag::PimFlagIana;
+use io_pim::{capability::PimCapability, mail::flag::PimFlagIana};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
@@ -14,7 +14,6 @@ use crate::{
     error::{self, ItemError},
     pim::Opened,
     unified::{
-        capability::Capability,
         mailbox::arg::MailboxArg,
         message::builder::{self, BuilderArgs, InlineAttachment, SourceArgs, SourceMode},
     },
@@ -181,7 +180,7 @@ impl MessageReplyCommand {
             return Ok(());
         };
 
-        let answered = opened.resolution().support(Capability::FlagsAnswered);
+        let answered = opened.resolution().support(PimCapability::FlagsAnswered);
         if self.send && answered.is_served() {
             output
                 .errors

@@ -81,7 +81,7 @@ pub fn smtp_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let (app, session, data) = pim::smtp_open(smtp_config, &mut SecretHost::default())?;
+    let (app, session, data) = pim::smtp::smtp_open(smtp_config, &mut SecretHost::default())?;
     let capabilities = data.capabilities;
     let raw = SmtpRaw {
         app,

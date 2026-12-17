@@ -16,7 +16,7 @@ A Stalwart v0.16 (`stalwartlabs/stalwart:v0.16-alpine`) in the rootless Docker c
 
 - User: `test@pimalaya.org`, password `P!malaya-test-2026` (a local fixture; Stalwart refuses weak passwords).
 - Admin: `admin` / `test` (recovery admin, `STALWART_RECOVERY_ADMIN`).
-- JMAP runs over plain HTTP: `STALWART_PUBLIC_URL=http://localhost:28080` makes the session name `http://localhost:28080/jmap/` as `apiUrl`, and Himalaya's `jmap.server` accepts an `http://` URL (`parse_jmap_server` in /home/soywod/code/pimalaya/himalaya/src/pim.rs allows `http` and `https`). No certificate, no pasta.
+- JMAP runs over plain HTTP: `STALWART_PUBLIC_URL=http://localhost:28080` makes the session name `http://localhost:28080/jmap/` as `apiUrl`, and Himalaya's `jmap.server` accepts an `http://` URL (`parse_jmap_server` in /home/soywod/code/pimalaya/himalaya/src/pim/jmap.rs allows `http` and `https`). No certificate, no pasta.
 - `/.well-known/jmap` answers `307` to `/jmap/session`; Himalaya follows no redirect, so the config points at `/jmap/session` directly.
 - Data lives in the container: it survives `docker stop`/`start.sh`, not `stop.sh`.
 

@@ -7,13 +7,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use clap::{Parser, value_parser};
+use io_pim::capability::PimCapability;
 use jiff::tz::TimeZone;
 use pimalaya_cli::clap::args::PageTokenArg;
 
 use crate::{
     error::ErrorCode,
     unified::{
-        capability::Capability,
         email::search::query::{self, SearchEmailsOrder, SearchEmailsQuery},
         mailbox::arg::MailboxArg,
     },
@@ -100,10 +100,10 @@ pub struct EnvelopeSearchCommand {
 impl EnvelopeSearchCommand {
     /// `envelope.search` and the options its query and order use; a
     /// refused query fails here already, its error one line under `json`.
-    pub fn capabilities(&self, json: bool) -> Result<Vec<Capability>> {
-        let mut capabilities = vec![Capability::EnvelopeSearch];
+    pub fn capabilities(&self, json: bool) -> Result<Vec<PimCapability>> {
+        let mut capabilities = vec![PimCapability::EnvelopeSearch];
         let query = self.search_query(json)?;
-        capabilities.extend(query.options().into_iter().map(Capability::Search));
+        capabilities.extend(query.options().into_iter().map(PimCapability::Search));
         Ok(capabilities)
     }
 
@@ -184,7 +184,7 @@ mod tests {
             .capabilities(false)
             .unwrap()
             .into_iter()
-            .map(|capability| capability.name())
+            .map(|capability| capability.to_string())
             .collect();
         assert_eq!(
             names,

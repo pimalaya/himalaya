@@ -391,6 +391,7 @@ mod tests {
         index::sync::MboxIndexSyncError,
         lock::acquire::MboxLockAcquireError,
         path::MboxFsPath,
+        pim::MboxPimBackend,
     };
     use io_pim::mail::mailbox::PimMailboxCreate;
 
@@ -399,7 +400,6 @@ mod tests {
         app::App,
         config::mbox::{MboxConfig, MboxFormatConfig, MboxLockConfig},
         error::ErrorCode,
-        pim::mbox_backend,
     };
 
     const MESSAGE: &[u8] = b"From: a@x.org\nSubject: hi\nMessage-ID: <1@x>\n\nbody\n";
@@ -422,7 +422,7 @@ mod tests {
     fn open(config: MboxConfig, mailbox: &str) -> anyhow::Result<MboxFsPath> {
         let raw = &mut MboxRaw {
             app: &mut App::local(),
-            pim: &mut mbox_backend(config),
+            pim: &mut MboxPimBackend::from(config),
             cache_dir: None,
         };
         raw.open(mailbox)
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn the_config_reaches_io_mbox() {
-        let session = mbox_backend(config()).session;
+        let session = MboxPimBackend::from(config()).session;
 
         assert_eq!(session.format, MboxFormat::MboxCl2);
         assert!(session.scanner.content_length);
@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn copies_report_the_ids_they_get_in_the_target() {
         let root = tempfile::tempdir().unwrap();
-        let mut pim = mbox_backend(MboxConfig {
+        let mut pim = MboxPimBackend::from(MboxConfig {
             root: root.path().to_path_buf(),
             inbox: None,
             format: MboxFormatConfig::Mboxrd,

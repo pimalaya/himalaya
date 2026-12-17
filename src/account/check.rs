@@ -86,7 +86,7 @@ impl AccountCheckCommand {
             && let Some(imap_config) = &account_config.imap
         {
             let result = connect_imap(imap_config, &mut secrets);
-            let encrypted = crate::pim::parse_imap_server(&imap_config.server)
+            let encrypted = crate::pim::imap::parse_imap_server(&imap_config.server)
                 .is_ok_and(|server| server.scheme() == "imaps" || imap_config.starttls);
             backends.push(check(
                 "imap",
@@ -100,7 +100,7 @@ impl AccountCheckCommand {
             && let Some(jmap_config) = &account_config.jmap
         {
             let result = connect_jmap(jmap_config, &mut secrets);
-            let encrypted = crate::pim::parse_jmap_server(&jmap_config.server)
+            let encrypted = crate::pim::jmap::parse_jmap_server(&jmap_config.server)
                 .is_ok_and(|server| server.scheme() == "https");
             backends.push(check(
                 "jmap",
@@ -156,7 +156,7 @@ impl AccountCheckCommand {
             && let Some(smtp_config) = &account_config.smtp
         {
             let result = connect_smtp(smtp_config, &mut secrets);
-            let encrypted = crate::pim::parse_smtp_server(&smtp_config.server)
+            let encrypted = crate::pim::smtp::parse_smtp_server(&smtp_config.server)
                 .is_ok_and(|server| server.scheme() == "smtps" || smtp_config.starttls);
             backends.push(check(
                 "smtp",
@@ -208,7 +208,7 @@ impl AccountCheckCommand {
 /// the account's `secrets` taken back for the next backend.
 #[cfg(feature = "imap")]
 fn connect_imap(imap_config: &ImapConfig, secrets: &mut SecretHost) -> Result<()> {
-    let (_, mut app) = crate::pim::imap_open(imap_config.clone(), secrets)?;
+    let (_, mut app) = crate::pim::imap::imap_open(imap_config.clone(), secrets)?;
     *secrets = mem::take(&mut app.modules.secret);
     Ok(())
 }
@@ -220,7 +220,7 @@ fn connect_jmap(
     jmap_config: &crate::config::jmap::JmapConfig,
     secrets: &mut SecretHost,
 ) -> Result<()> {
-    let (_, mut app) = crate::pim::jmap_open(jmap_config.clone(), secrets)?;
+    let (_, mut app) = crate::pim::jmap::jmap_open(jmap_config.clone(), secrets)?;
     *secrets = mem::take(&mut app.modules.secret);
     Ok(())
 }
@@ -235,7 +235,7 @@ fn connect_gmail(
     use io_free::run::Run;
     use io_gmail::v1::client::GmailRun;
 
-    use crate::pim::{gmail_open, report};
+    use crate::pim::{gmail::gmail_open, report};
 
     let (mut gmail, mut app) = gmail_open(gmail_config.clone(), secrets)?;
     *secrets = mem::take(&mut app.modules.secret);
@@ -255,7 +255,7 @@ fn connect_msgraph(
     use io_free::run::Run;
     use io_msgraph::v1::client::MsgraphRun;
 
-    use crate::pim::{msgraph_open, report};
+    use crate::pim::{msgraph::msgraph_open, report};
 
     let (mut msgraph, mut app) = msgraph_open(msgraph_config.clone(), secrets)?;
     *secrets = mem::take(&mut app.modules.secret);
@@ -270,11 +270,12 @@ fn connect_msgraph(
 #[cfg(feature = "maildir")]
 fn connect_maildir(maildir_config: &crate::config::maildir::MaildirConfig) -> Result<()> {
     use io_free::run::Run;
+    use io_maildir::pim::MaildirPimBackend;
     use io_pim::mail::mailbox::PimMailboxList;
 
     use crate::{app::App, pim};
 
-    let mut maildir = pim::maildir_backend(maildir_config.clone());
+    let mut maildir = MaildirPimBackend::from(maildir_config.clone());
     let listed = App::local().run(|io| maildir.mailbox_list(io, false));
     listed.map_err(pim::report)?;
 
@@ -337,7 +338,7 @@ fn connect_smtp(
     smtp_config: &crate::config::smtp::SmtpConfig,
     secrets: &mut SecretHost,
 ) -> Result<()> {
-    let (mut app, _, _) = crate::pim::smtp_open(smtp_config.clone(), secrets)?;
+    let (mut app, _, _) = crate::pim::smtp::smtp_open(smtp_config.clone(), secrets)?;
     *secrets = mem::take(&mut app.modules.secret);
     Ok(())
 }
@@ -552,12 +553,10 @@ mod maildir_tests {
     use std::{fs, path::Path};
 
     use io_free::run::Run;
+    use io_maildir::pim::MaildirPimBackend;
     use io_pim::{error::PimErrorCode, mail::mailbox::PimMailboxList};
 
-    use crate::{
-        account::check::connect_maildir, app::App, config::maildir::MaildirConfig,
-        pim::maildir_backend,
-    };
+    use crate::{account::check::connect_maildir, app::App, config::maildir::MaildirConfig};
 
     /// The configuration of the store at `root`.
     fn config(root: &Path) -> MaildirConfig {
@@ -607,7 +606,7 @@ mod maildir_tests {
         }
 
         let checked = connect_maildir(&config(dir.path()));
-        let mut pim = maildir_backend(config(dir.path()));
+        let mut pim = MaildirPimBackend::from(config(dir.path()));
         let listed = App::local().run(|io| pim.mailbox_list(io, false));
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         checked.unwrap();
