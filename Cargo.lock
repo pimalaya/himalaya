@@ -969,6 +969,7 @@ dependencies = [
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
+source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#74c4298a9089094942239f4fa6250f6e005b9a86"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1005,6 +1006,7 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
+source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#98b9935dcbffb75d9dec93b48eec598b10fd5d71"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1024,6 +1026,7 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
+source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#0c4dbec975b5666f2c2d7fb2d89b356cfed4a5d9"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1042,6 +1045,7 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
+source = "git+https://github.com/pimalaya/io-maildir?branch=coroutine-v2#a199b2a3bbb156cb473d71471d0edd4131242b06"
 dependencies = [
  "gethostname",
  "io-free",
@@ -1068,6 +1072,7 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
+source = "git+https://github.com/pimalaya/io-mbox?branch=coroutine-v2#482677579b70c8e7ab0dec1c163b9e1b0680c69f"
 dependencies = [
  "io-free",
  "io-fs",
@@ -1085,6 +1090,7 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
+source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#bc560861497d67e19b9c6474477f0e7d5886fb25"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1159,6 +1165,7 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
+source = "git+https://github.com/pimalaya/io-pim#b04f265448d04ddd2449bbf569c49c22c272e5fe"
 dependencies = [
  "chrono",
  "io-free",
@@ -1246,6 +1253,7 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
+source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#310e789fcf7f51b58d9265dd4b8806ccb8275557"
 dependencies = [
  "base64-codec",
  "bounded-static",
