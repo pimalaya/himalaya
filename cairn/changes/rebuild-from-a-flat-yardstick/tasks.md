@@ -70,7 +70,7 @@ change: rebuild-from-a-flat-yardstick
 - [ ] Tests and parity at the end, then src/unified deleted
 - [x] Search matcher: a coroutine break in place of the closure (deferred by the owner)
 - [ ] mbox cache: v3 wrote and read ~/.cache/himalaya/mbox, the binding rereads every message (deferred by the owner)
-- [ ] Raw commands open their session through the binding, Himalaya's own clients deleted (owner, 2026-12-16): IMAP first, then JMAP, SMTP, Maildir, mbox, Gmail, Graph; parity of the raw commands against v3
+- [x] Raw commands open their session through the binding, Himalaya's own clients deleted (owner, 2026-12-16): IMAP first, then JMAP, SMTP, Maildir, mbox, Gmail, Graph; parity of the raw commands against v3
   - [x] IMAP: the raw `imap` commands and `account check` on the binding session, src/imap/client.rs unreferenced (2026-12-16)
   - [x] JMAP: the raw `jmap` commands and `account check` on the binding session, `vacation` back on their slot as in v3, src/jmap/client.rs unreferenced (2026-12-16)
   - [x] SMTP: the raw `smtp` commands and `account check` on the binding session, src/smtp/client.rs unreferenced (2026-12-16)
@@ -78,5 +78,7 @@ change: rebuild-from-a-flat-yardstick
   - [x] mbox: the raw `mbox` commands on the binding store, their v3 cache kept in src/mbox/cache.rs, src/mbox/client.rs and src/mbox/backend.rs unreferenced (2026-12-16)
   - [x] Gmail: the raw `gmail` commands and `account check` on the binding session, `vacation` back on their slot as in v3, src/gmail/client.rs unreferenced; offline parity 332 of 332 with Graph (2026-12-16)
   - [x] Graph: the raw `msgraph` commands and `account check` on the binding session, the listing rows on the binding's envelope, src/msgraph/client.rs and src/msgraph/backend.rs unreferenced (2026-12-16)
-  - [ ] Live parity of the raw `gmail` and `msgraph` commands, `vacation` and `account check` on the Google and Microsoft test accounts: plan in the journal, waits on the owner's grant
+  - [x] pimdir: the raw `pimdir` commands, `account check` and `account capability` on the binding store, `PimdirClient` folded into `PimdirPimBackend`, src/pimdir/client.rs deleted; offline parity 198 of 198 new cases (2026-12-17)
+  - [x] Live parity of the raw `gmail` and `msgraph` commands, `vacation` and `account check` on the Google and Microsoft test accounts: 347 of 347 identical (2026-12-17, owner's grant)
+  - [ ] Gmail settings writes (`settings vacation set`, unified `vacation set`, `settings filters create`) on their success path: the delegated token needs https://www.googleapis.com/auth/gmail.settings.basic granted to the service account in the Workspace domain-wide delegation (owner)
 - [ ] Git pins, relock, spec fold and log
