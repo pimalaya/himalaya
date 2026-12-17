@@ -91,30 +91,30 @@ simd-cpu = { version = "0.1", default-features = false, features = ["std"] }
 url = { version = "2.5", default-features = false, optional = true }
 
 [patch.crates-io]
-io-env = { path = "../io-env" }
-io-env-std = { path = "../io-env-std" }
-io-free = { path = "../io-free" }
-io-fs = { path = "../io-fs" }
-io-fs-std = { path = "../io-fs-std" }
-io-gmail = { path = "../io-gmail" }
-io-http = { path = "../io-http" }
-io-imap = { path = "../io-imap" }
-io-jmap = { path = "../io-jmap" }
-io-maildir = { path = "../io-maildir" }
-io-managesieve = { path = "../io-managesieve" }
-io-mbox = { path = "../io-mbox" }
-io-msgraph = { path = "../io-msgraph" }
-io-net = { path = "../io-net" }
-io-net-std = { path = "../io-net-std" }
-io-notify = { path = "../io-notify" }
-io-oauth = { path = "../io-oauth" }
-io-pim = { path = "../io-pim" }
-io-process = { path = "../io-process" }
-io-process-std = { path = "../io-process-std" }
-io-random = { path = "../io-random" }
-io-random-std = { path = "../io-random-std" }
-io-smtp = { path = "../io-smtp" }
-io-socks = { path = "../io-socks" }
-io-time = { path = "../io-time" }
-io-time-std = { path = "../io-time-std" }
-pimalaya-config = { path = "../config" }
+io-env = { git = "https://github.com/pimalaya/io-env", branch = "master" }
+io-env-std = { git = "https://github.com/pimalaya/io-env-std", branch = "master" }
+io-free = { git = "https://github.com/pimalaya/io-free", branch = "master" }
+io-fs = { git = "https://github.com/pimalaya/io-fs", branch = "master" }
+io-fs-std = { git = "https://github.com/pimalaya/io-fs-std", branch = "master" }
+io-gmail = { git = "https://github.com/pimalaya/io-gmail", branch = "coroutine-v2" }
+io-http = { git = "https://github.com/pimalaya/io-http", branch = "coroutine-v2" }
+io-imap = { git = "https://github.com/pimalaya/io-imap", branch = "coroutine-v2" }
+io-jmap = { git = "https://github.com/pimalaya/io-jmap", branch = "coroutine-v2" }
+io-maildir = { git = "https://github.com/pimalaya/io-maildir", branch = "coroutine-v2" }
+io-managesieve = { git = "https://github.com/pimalaya/io-managesieve", branch = "coroutine-v2" }
+io-mbox = { git = "https://github.com/pimalaya/io-mbox", branch = "coroutine-v2" }
+io-msgraph = { git = "https://github.com/pimalaya/io-msgraph", branch = "coroutine-v2" }
+io-net = { git = "https://github.com/pimalaya/io-net", branch = "master" }
+io-net-std = { git = "https://github.com/pimalaya/io-net-std", branch = "master" }
+io-notify = { git = "https://github.com/pimalaya/io-notify", branch = "master" }
+io-oauth = { git = "https://github.com/pimalaya/io-oauth", branch = "coroutine-v2" }
+io-pim.git = "https://github.com/pimalaya/io-pim"
+io-process = { git = "https://github.com/pimalaya/io-process", branch = "master" }
+io-process-std = { git = "https://github.com/pimalaya/io-process-std", branch = "master" }
+io-random = { git = "https://github.com/pimalaya/io-random", branch = "master" }
+io-random-std = { git = "https://github.com/pimalaya/io-random-std", branch = "master" }
+io-smtp = { git = "https://github.com/pimalaya/io-smtp", branch = "coroutine-v2" }
+io-socks = { git = "https://github.com/pimalaya/io-socks", branch = "master" }
+io-time = { git = "https://github.com/pimalaya/io-time", branch = "master" }
+io-time-std = { git = "https://github.com/pimalaya/io-time-std", branch = "master" }
+pimalaya-config = { git = "https://github.com/pimalaya/config", branch = "coroutine-v2" }

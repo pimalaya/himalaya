@@ -81,8 +81,9 @@
 //! The imap, jmap, smtp, gmail, msgraph, maildir, mbox and pimdir commands
 //! have no client of their own: they work on the session or store the
 //! binding opens, as the unified commands do (`pim::imap_open`, ...,
-//! `PimdirPimBackend::new`), each kept apart from the unified one. Only
-//! sieve, which no unified command uses, keeps its own client:
+//! `PimdirPimBackend::new`), each kept apart from the unified one.
+//!
+//! Only sieve, which no unified command uses, keeps its own client:
 //! `build_sieve_client` gives a `SieveClient` holding its `App` and the
 //! ManageSieve session.
 //!
