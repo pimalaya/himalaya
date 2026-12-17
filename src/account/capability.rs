@@ -13,7 +13,7 @@ use pimalaya_cli::{
 };
 
 #[cfg(feature = "pimdir")]
-use crate::pimdir::client::PimdirClient;
+use crate::pimdir::pim::PimdirPimBackend;
 use crate::{
     cli::resolve_account,
     unified::{
@@ -47,7 +47,7 @@ impl AccountCapabilityCommand {
 
         #[cfg(feature = "pimdir")]
         let pimdir = match (resolution.storage, account_config.pimdir) {
-            (Some(Backend::Pimdir), Some(config)) => Some(PimdirClient::new(config)?),
+            (Some(Backend::Pimdir), Some(config)) => Some(PimdirPimBackend::new(config)?),
             _ => None,
         };
 

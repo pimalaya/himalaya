@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::{
     account::context::Account,
     listing,
-    pimdir::{backend::PimdirCoveredMailbox, client::PimdirClient},
+    pimdir::{backend::PimdirCoveredMailbox, pim::PimdirPimBackend},
     unified::{
         backend::Backend,
         email::mailbox::{Mailbox, MailboxRole},
@@ -38,9 +38,9 @@ impl PimdirMailboxListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
-        let covered = client.list_covered_mailboxes()?;
+        let covered = pim.list_covered_mailboxes()?;
         let (mut mailboxes, rest): (Vec<_>, Vec<_>) = covered
             .into_iter()
             .map(|covered| (covered.mailbox, (covered.coverage, covered.round)))

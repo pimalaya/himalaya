@@ -9,8 +9,8 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     pimdir::{
-        client::PimdirClient,
         message::{add::PimdirMessageAddCommand, send::PimdirMessageSendCommand},
+        pim::PimdirPimBackend,
     },
 };
 
@@ -33,11 +33,11 @@ impl PimdirMessageCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         match self {
-            Self::Add(cmd) => cmd.execute(printer, account, client),
-            Self::Send(cmd) => cmd.execute(printer, account, client),
+            Self::Add(cmd) => cmd.execute(printer, account, pim),
+            Self::Send(cmd) => cmd.execute(printer, account, pim),
         }
     }
 }

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::{
     account::context::Account,
-    pimdir::client::PimdirClient,
+    pimdir::pim::PimdirPimBackend,
     unified::{backend::Backend, email::flag::Flag, mailbox::arg::MailboxArg},
 };
 
@@ -37,10 +37,10 @@ impl PimdirFlagListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let mailbox = self.mailbox.resolve(account);
-        let flags = client.read_flags(&mailbox, &self.id)?;
+        let flags = pim.read_flags(&mailbox, &self.id)?;
         if flags.is_none() {
             warn!(
                 "the flags of `{}` were never read by the sync engine",

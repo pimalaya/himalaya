@@ -10,7 +10,7 @@ use crate::{
     account::context::Account,
     pimdir::{
         attachment::{list::PimdirAttachmentListCommand, search::PimdirAttachmentSearchCommand},
-        client::PimdirClient,
+        pim::PimdirPimBackend,
     },
 };
 
@@ -33,11 +33,11 @@ impl PimdirAttachmentCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Search(cmd) => cmd.execute(printer, account, client),
+            Self::List(cmd) => cmd.execute(printer, account, pim),
+            Self::Search(cmd) => cmd.execute(printer, account, pim),
         }
     }
 }

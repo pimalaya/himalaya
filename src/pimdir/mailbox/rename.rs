@@ -11,7 +11,7 @@ use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, pimdir::client::PimdirClient};
+use crate::{account::context::Account, pimdir::pim::PimdirPimBackend};
 
 /// Queue the renaming of a mailbox, printing its queue row.
 ///
@@ -37,10 +37,10 @@ impl PimdirMailboxRenameCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let mailbox = account.resolve_mailbox(&self.mailbox).to_owned();
-        let renamed = client.rename_mailbox(&mailbox, &self.name)?;
+        let renamed = pim.rename_mailbox(&mailbox, &self.name)?;
 
         printer.out(PimdirMailboxRenameOutput {
             id: renamed.mailbox.unwrap_or_else(|| mailbox.clone()),

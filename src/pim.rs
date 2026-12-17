@@ -141,7 +141,7 @@ use crate::mcp;
 ))]
 use crate::net::NetBackend;
 #[cfg(feature = "pimdir")]
-use crate::pimdir::{client::PimdirClient, pim::PimdirPimBackend};
+use crate::pimdir::pim::PimdirPimBackend;
 #[cfg(any(feature = "imap", feature = "jmap", feature = "smtp"))]
 use crate::server::parse_server;
 #[cfg(any(feature = "jmap", feature = "gmail"))]
@@ -1758,17 +1758,8 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         Some(Backend::Pimdir) => {
             let config = account_config.pimdir.take();
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `pimdir`"))?;
-            let pimdir = PimdirPimBackend {
-                client: PimdirClient::new(config)?,
-                outbox: None,
-                copy: false,
-                carried: false,
-            };
-            (
-                Some(Storage::Pimdir(Box::new(pimdir))),
-                App::local(),
-                BUFFER_SIZE,
-            )
+            let pimdir = Storage::Pimdir(Box::new(PimdirPimBackend::new(config)?));
+            (Some(pimdir), App::local(), BUFFER_SIZE)
         }
         #[cfg(feature = "msgraph")]
         Some(Backend::Msgraph) => {

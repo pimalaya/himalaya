@@ -36,13 +36,13 @@ use crate::{
     error::{ErrorCode, ItemError, pimdir_error},
     pimdir::{
         backend::{envelope, envelope_from_item},
-        client::PimdirClient,
         mailbox::list::span,
+        pim::PimdirPimBackend,
     },
     unified::email::{envelope::Envelope, flag::Flag},
 };
 
-impl PimdirClient {
+impl PimdirPimBackend {
     /// One page of the messages `query` matches in the account, ordered
     /// and paged by `options`.
     pub fn search_mail(
@@ -726,7 +726,7 @@ mod tests {
 
     /// An indexed `imap/INBOX` holding `a`, its reply `b`, a flagged `c`
     /// and a bodiless `d`, and the client reading it.
-    fn indexed_store() -> (tempfile::TempDir, PimdirClient) {
+    fn indexed_store() -> (tempfile::TempDir, PimdirPimBackend) {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = PimdirStore::open(dir.path())
             .unwrap()
@@ -813,8 +813,8 @@ mod tests {
         (dir, client)
     }
 
-    fn client(dir: &std::path::Path) -> PimdirClient {
-        PimdirClient::new(PimdirConfig {
+    fn client(dir: &std::path::Path) -> PimdirPimBackend {
+        PimdirPimBackend::new(PimdirConfig {
             root: dir.to_path_buf(),
             account: None,
         })
@@ -833,13 +833,13 @@ mod tests {
         parse_query(&[text.to_string()], true).unwrap()
     }
 
-    fn page(client: &PimdirClient, text: &str) -> PimdirMailPage {
+    fn page(client: &PimdirPimBackend, text: &str) -> PimdirMailPage {
         let options = PimdirSearchOptions::default();
         client.search_mail(query(text), &options).unwrap()
     }
 
     /// The subjects of the hits of `text`.
-    fn subjects(client: &PimdirClient, text: &str) -> Vec<String> {
+    fn subjects(client: &PimdirPimBackend, text: &str) -> Vec<String> {
         page(client, text)
             .hits
             .into_iter()
@@ -847,7 +847,7 @@ mod tests {
             .collect()
     }
 
-    fn id_of(client: &PimdirClient, subject: &str) -> String {
+    fn id_of(client: &PimdirPimBackend, subject: &str) -> String {
         page(client, &format!("subject:\"{subject}\""))
             .hits
             .into_iter()
@@ -1607,7 +1607,7 @@ mod tests {
                 .unwrap();
         }
         let client = |account: &str| {
-            PimdirClient::new(PimdirConfig {
+            PimdirPimBackend::new(PimdirConfig {
                 root: dir.path().to_path_buf(),
                 account: Some(account.into()),
             })

@@ -9,7 +9,7 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     pimdir::{
-        client::PimdirClient,
+        pim::PimdirPimBackend,
         queue::{
             cancel::PimdirQueueCancelCommand, list::PimdirQueueListCommand,
             show::PimdirQueueShowCommand,
@@ -40,12 +40,12 @@ impl PimdirQueueCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Show(cmd) => cmd.execute(printer, client),
-            Self::Cancel(cmd) => cmd.execute(printer, client),
+            Self::List(cmd) => cmd.execute(printer, account, pim),
+            Self::Show(cmd) => cmd.execute(printer, pim),
+            Self::Cancel(cmd) => cmd.execute(printer, pim),
         }
     }
 }

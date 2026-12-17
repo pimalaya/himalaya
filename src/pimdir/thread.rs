@@ -15,8 +15,8 @@ use crate::{
     account::context::Account,
     error::{ItemError, partial_when},
     pimdir::{
-        client::PimdirClient,
         index::{PimdirListStyle, PimdirMailThread},
+        pim::PimdirPimBackend,
     },
     unified::{
         backend::Backend,
@@ -45,9 +45,9 @@ impl PimdirThreadCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
-        let (thread, errors) = client.mail_thread(&self.id)?;
+        let (thread, errors) = pim.mail_thread(&self.id)?;
         let output = PimdirThreadOutput {
             account: account.name().to_string(),
             style: PimdirListStyle::new(account),

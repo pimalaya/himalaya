@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::{
     error::ErrorCode,
-    pimdir::client::{PimdirClient, uncancellable},
+    pimdir::{pim::PimdirPimBackend, raw::uncancellable},
 };
 
 /// Cancel one queued or parked action, by the handle a receipt prints or
@@ -48,8 +48,8 @@ pub struct PimdirQueueCancelCommand {
 
 impl PimdirQueueCancelCommand {
     /// Retracts the queued action the row id names.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
-        let (named, unconfirmed) = match client.queue_row(&self.id)? {
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimBackend) -> Result<()> {
+        let (named, unconfirmed) = match pim.queue_row(&self.id)? {
             PimdirActionStatus::Pending { kind, .. } | PimdirActionStatus::Parked { kind, .. } => {
                 (kind, false)
             }
@@ -81,8 +81,8 @@ impl PimdirQueueCancelCommand {
             bail!("Cancellation aborted");
         }
 
-        let handle = client.named(&self.id)?;
-        let kind = client.cancel_queued(&self.id)?;
+        let handle = pim.named(&self.id)?;
+        let kind = pim.cancel_queued(&self.id)?;
         printer.out(PimdirQueueCancelOutput {
             row: handle.id,
             handle: handle.to_string(),

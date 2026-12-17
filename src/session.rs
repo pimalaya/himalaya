@@ -39,7 +39,7 @@ use crate::app::App;
 #[cfg(any(backend, feature = "smtp"))]
 use crate::pim::Opened;
 #[cfg(feature = "pimdir")]
-use crate::pimdir::client::PimdirClient;
+use crate::pimdir::pim::PimdirPimBackend;
 #[cfg(feature = "sieve")]
 use crate::sieve::client::SieveClient;
 #[cfg(feature = "smtp")]
@@ -83,9 +83,10 @@ pub struct Session<'a> {
     /// one as v3 kept its client.
     #[cfg(feature = "mbox")]
     pub mbox: Option<(Account, (MboxPimBackend, App<'static>))>,
-    /// The client of the `pimdir` commands.
+    /// The binding store of the `pimdir` commands, apart from the unified
+    /// one as v3 kept its client.
     #[cfg(feature = "pimdir")]
-    pub pimdir: Option<(Account, PimdirClient)>,
+    pub pimdir: Option<(Account, PimdirPimBackend)>,
     /// The binding session of the `smtp` commands.
     #[cfg(feature = "smtp")]
     pub smtp: Option<(Account, SmtpRaw)>,

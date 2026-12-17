@@ -12,8 +12,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::pimdir::{
-    client::PimdirClient,
     index::{PimdirMailCoverage, local_clock, parse_query},
+    pim::PimdirPimBackend,
 };
 
 /// Count the account's messages a query matches.
@@ -33,9 +33,9 @@ pub struct PimdirCountCommand {
 
 impl PimdirCountCommand {
     /// Counts and prints the count.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimBackend) -> Result<()> {
         let query = parse_query(&self.query, printer.is_json())?;
-        let (count, coverage) = client.count_mail(query, &local_clock())?;
+        let (count, coverage) = pim.count_mail(query, &local_clock())?;
         printer.out(PimdirCountOutput { count, coverage })
     }
 }

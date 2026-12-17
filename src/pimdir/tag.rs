@@ -14,9 +14,9 @@ use serde::Serialize;
 use crate::{
     account::context::Account,
     pimdir::{
-        client::PimdirClient,
         flag::parse_flag,
         index::{PimdirMailCoverage, PimdirTagged, local_clock, parse_query},
+        pim::PimdirPimBackend,
     },
     unified::{backend::Backend, envelope::list::format_flags},
 };
@@ -61,13 +61,13 @@ impl PimdirTagCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let add = flags(&self.add)?;
         let remove = flags(&self.remove)?;
         let query = parse_query(&self.query, printer.is_json())?;
 
-        let tag = client.tag_mail(query, &add, &remove, self.dry_run, &local_clock())?;
+        let tag = pim.tag_mail(query, &add, &remove, self.dry_run, &local_clock())?;
         printer.out(PimdirTagOutput {
             account: account.name().to_string(),
             query: self.query.join(" "),

@@ -61,8 +61,7 @@ use crate::{
         missing_message, pimdir_error,
     },
     pimdir::{
-        client::{PimdirClient, handle},
-        pim::pim_envelope,
+        pim::{PimdirPimBackend, handle, pim_envelope},
         queue::list::{PimdirQueueRefused, PimdirQueueRow},
         status::{
             PimdirMailboxStatus, PimdirParkedStatus, PimdirRefusedStatus, PimdirStatusOutput,
@@ -95,7 +94,7 @@ const WALK_MIN: usize = 64;
 /// The sort key of a dated mail: its summary date (pimdir STORAGE Annex A.1).
 const KEY_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
-impl PimdirClient {
+impl PimdirPimBackend {
     /// The collection a user-typed mailbox addresses: itself, else the
     /// mailbox carrying the role it names.
     ///
@@ -1970,7 +1969,7 @@ mod tests {
         ) -> Result<Vec<Envelope>>;
     }
 
-    impl ListEnvelopes for PimdirClient {
+    impl ListEnvelopes for PimdirPimBackend {
         fn list_envelopes(
             &mut self,
             mailbox: &str,
@@ -2034,7 +2033,7 @@ mod tests {
                 .unwrap();
         }
 
-        let mut client = PimdirClient::new(PimdirConfig {
+        let mut client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -2072,7 +2071,7 @@ mod tests {
                 store.set_collection_role(id, Some("trash")).unwrap();
             }
         }
-        let mut client = PimdirClient::new(PimdirConfig {
+        let mut client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -2142,7 +2141,7 @@ mod tests {
                 .unwrap();
         }
 
-        let mut client = PimdirClient::new(PimdirConfig {
+        let mut client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -2417,7 +2416,7 @@ mod tests {
             .send_message(Some("imap/Sent"), RAW.to_vec(), false)
             .unwrap();
 
-        let list = |client: &mut PimdirClient, args: &[&str]| {
+        let list = |client: &mut PimdirPimBackend, args: &[&str]| {
             let command = PimdirQueueListCommand::try_parse_from(args).unwrap();
             let mut printer = CapturePrinter::default();
             let mut account = Account::default();
@@ -2435,7 +2434,7 @@ mod tests {
 
     /// A store holding one mail collection, `imap/Sent`, and the client
     /// reading it.
-    fn sent_store() -> (tempfile::TempDir, PimdirClient) {
+    fn sent_store() -> (tempfile::TempDir, PimdirPimBackend) {
         let dir = tempfile::tempdir().unwrap();
         let store = io_pimdir::client::PimdirStore::open(dir.path()).unwrap();
         store.ensure_collection("imap/Sent", MAIL_KIND).unwrap();
@@ -2445,7 +2444,7 @@ mod tests {
             root: dir.path().to_path_buf(),
             account: None,
         };
-        (dir, PimdirClient::new(config).unwrap())
+        (dir, PimdirPimBackend::new(config).unwrap())
     }
 
     const RAW: &[u8] = b"From: a@x.org\r\nTo: b@y.org\r\nBcc: c@y.org\r\nSubject: hi\r\n\r\nhello";
@@ -2762,7 +2761,7 @@ mod tests {
     /// Runs `stage` under a collector's exclusive staging lock (pimdir
     /// STORAGE §8), checking nothing lands before its release, the row after.
     fn assert_stages_after_the_collector(
-        stage: impl FnOnce(&mut PimdirClient) -> Result<i64> + Send + 'static,
+        stage: impl FnOnce(&mut PimdirPimBackend) -> Result<i64> + Send + 'static,
     ) {
         let (dir, mut client) = sent_store();
         syncs(dir.path());
@@ -2923,7 +2922,7 @@ mod tests {
         drop(producer);
 
         let mut account = Account::default();
-        let mut run = |args: &[&str], client: &mut PimdirClient| {
+        let mut run = |args: &[&str], client: &mut PimdirPimBackend| {
             let mut printer = CapturePrinter::default();
             match args[0] {
                 "list" => PimdirQueueListCommand::try_parse_from(args)
@@ -3170,7 +3169,7 @@ mod tests {
                 None => stamp_format(dir.path(), version),
             }
 
-            let err = PimdirClient::new(PimdirConfig {
+            let err = PimdirPimBackend::new(PimdirConfig {
                 root: dir.path().to_path_buf(),
                 account: None,
             })
@@ -3197,7 +3196,7 @@ mod tests {
         let (dir, _client) = sent_store();
         stamp_release(dir.path(), 2, 1, 1);
 
-        let client = PimdirClient::new(PimdirConfig {
+        let client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         });
@@ -3218,7 +3217,7 @@ mod tests {
                 .unwrap();
         }
 
-        let err = PimdirClient::new(PimdirConfig {
+        let err = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -3241,7 +3240,7 @@ mod tests {
         db.execute_batch("DROP TABLE summary_value").unwrap();
         drop(db);
 
-        let err = PimdirClient::new(PimdirConfig {
+        let err = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -3266,7 +3265,7 @@ mod tests {
         let (dir, _client) = sent_store();
         std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o755)).unwrap();
 
-        let err = PimdirClient::new(PimdirConfig {
+        let err = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -3283,7 +3282,7 @@ mod tests {
 
     /// A store two accounts share, `work` and `home`, each holding one
     /// mailbox, and a client reading each.
-    fn shared_store() -> (tempfile::TempDir, PimdirClient, PimdirClient) {
+    fn shared_store() -> (tempfile::TempDir, PimdirPimBackend, PimdirPimBackend) {
         let dir = tempfile::tempdir().unwrap();
         for account in ["work", "home"] {
             io_pimdir::client::PimdirStore::open(dir.path())
@@ -3294,7 +3293,7 @@ mod tests {
         }
 
         let client = |account: &str| {
-            PimdirClient::new(PimdirConfig {
+            PimdirPimBackend::new(PimdirConfig {
                 root: dir.path().to_path_buf(),
                 account: Some(account.into()),
             })
@@ -3321,7 +3320,7 @@ mod tests {
     fn a_store_two_accounts_share_is_refused_without_an_account() {
         let (dir, _work, _home) = shared_store();
 
-        let err = PimdirClient::new(PimdirConfig {
+        let err = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -3574,7 +3573,7 @@ mod tests {
     }
 
     /// The one pending intent of `imap/Sent`: its row id, kind and payload.
-    fn intent(client: &PimdirClient) -> (i64, String, serde_json::Value) {
+    fn intent(client: &PimdirPimBackend) -> (i64, String, serde_json::Value) {
         let pending = client.store.pending_actions("imap/Sent").unwrap();
         assert_eq!(pending.len(), 1);
         let PimdirAction::Unknown { kind, payload, .. } = &pending[0].action else {
@@ -3606,7 +3605,7 @@ mod tests {
 
     /// A Graph source as neverest declares it, `msgraph/Drafts` and
     /// `msgraph/Archive`, `mail.message.add` `full` on drafts alone.
-    fn drafts_only_store() -> (tempfile::TempDir, PimdirClient) {
+    fn drafts_only_store() -> (tempfile::TempDir, PimdirPimBackend) {
         use io_pimdir::capability::{PimdirCapability, PimdirSupport};
 
         let dir = tempfile::tempdir().unwrap();
@@ -3645,7 +3644,7 @@ mod tests {
             root: dir.path().to_path_buf(),
             account: None,
         };
-        (dir, PimdirClient::new(config).unwrap())
+        (dir, PimdirPimBackend::new(config).unwrap())
     }
 
     /// A collection's own `mail.message.add` row wins over its source's:
@@ -3924,11 +3923,11 @@ mod tests {
 
     /// A store holding `imap/INBOX` (300 mails) and `imap/Archive` (20), and
     /// the client reading it.
-    fn seeded_store() -> (tempfile::TempDir, PimdirClient) {
+    fn seeded_store() -> (tempfile::TempDir, PimdirPimBackend) {
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), "imap/INBOX", &mails("in", 300));
         seed(dir.path(), "imap/Archive", &mails("ar", 20));
-        let client = PimdirClient::new(PimdirConfig {
+        let client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -3991,7 +3990,7 @@ mod tests {
 
     /// Every page of every query the paged reads answer as the whole-mailbox
     /// read did, byte for byte, through the pushed-down path.
-    fn assert_paged_reads_agree(client: &mut PimdirClient, mailbox: &str) {
+    fn assert_paged_reads_agree(client: &mut PimdirPimBackend, mailbox: &str) {
         for (page, size) in PAGES {
             let scanned: Vec<Envelope> = client
                 .scan_items(mailbox)
@@ -4084,7 +4083,7 @@ mod tests {
             ids.iter().map(String::as_str).collect()
         }
 
-        let synced = |client: &PimdirClient, ids: Vec<String>| -> Vec<String> {
+        let synced = |client: &PimdirPimBackend, ids: Vec<String>| -> Vec<String> {
             ids.into_iter()
                 .filter(|id| client.read_flags("imap/INBOX", id).unwrap().is_some())
                 .collect()
@@ -4161,7 +4160,7 @@ mod tests {
         seed(dir.path(), "imap/INBOX", &canonical("in", 60));
         seed(dir.path(), "imap/Archive", &canonical("ar", 20));
         seed(dir.path(), "imap/Work", &canonical("wo", 5));
-        let mut client = PimdirClient::new(PimdirConfig {
+        let mut client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -4185,7 +4184,7 @@ mod tests {
             .move_messages("imap/INBOX", "imap/Archive", &unread[2..])
             .unwrap();
 
-        let listed = |client: &mut PimdirClient, mailbox: &str| {
+        let listed = |client: &mut PimdirPimBackend, mailbox: &str| {
             let envelopes = client.list_envelopes(mailbox, None, None, false).unwrap();
             let unread = envelopes
                 .iter()
@@ -4237,7 +4236,7 @@ mod tests {
             .unwrap();
         assert_eq!(moved, 1);
         drop(db);
-        let mut client = PimdirClient::new(PimdirConfig {
+        let mut client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -4337,7 +4336,7 @@ mod tests {
             }],
         );
 
-        let subjects = |client: &mut PimdirClient, query: &str| {
+        let subjects = |client: &mut PimdirPimBackend, query: &str| {
             let query = search_query(query);
             let scanned = client
                 .search_scanned("imap/Sent", Some(&query), None, None, None)
@@ -4405,7 +4404,7 @@ mod tests {
         }
         seed(dir.path(), "imap/INBOX", &many);
         eprintln!("seeded 50,000 mails in {:?}", seeded.elapsed());
-        let mut client = PimdirClient::new(PimdirConfig {
+        let mut client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -4498,7 +4497,7 @@ mod tests {
     /// flags unknown, `k4` `\seen` and `Junk`; `declared` the source's gate.
     fn flag_store(
         declared: Option<&[(&str, io_pimdir::capability::PimdirSupport)]>,
-    ) -> (tempfile::TempDir, PimdirClient) {
+    ) -> (tempfile::TempDir, PimdirPimBackend) {
         let dir = tempfile::tempdir().unwrap();
         let sets = [
             Some(&[][..]),
@@ -4540,7 +4539,7 @@ mod tests {
             store.declare("imap", &declaration).unwrap();
         }
 
-        let client = PimdirClient::new(PimdirConfig {
+        let client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -4549,7 +4548,7 @@ mod tests {
     }
 
     /// The public id of the mail `k<n>` in `imap/INBOX`.
-    fn id_of(client: &mut PimdirClient, n: usize) -> String {
+    fn id_of(client: &mut PimdirPimBackend, n: usize) -> String {
         let message_id = format!("k{n}@x.test");
         client
             .list_envelopes("imap/INBOX", None, None, false)
@@ -5079,7 +5078,7 @@ mod tests {
         let (dir, mut client) = flag_store(None);
         seed(dir.path(), "imap/Archive", &[]);
         let ids: Vec<String> = (0..3).map(|n| id_of(&mut client, n)).collect();
-        let queued = |client: &PimdirClient| client.store.list_pending_actions().unwrap().len();
+        let queued = |client: &PimdirPimBackend| client.store.list_pending_actions().unwrap().len();
 
         let copied = client.copy_messages("imap/INBOX", "imap/Archive", &[&ids[0], "999"]);
         let copied = copied.unwrap();
@@ -5126,7 +5125,7 @@ mod tests {
         seed(dir.path(), "imap/Archive", &[]);
         let ids: Vec<String> = (0..3).map(|n| id_of(&mut client, n)).collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let queued = |client: &PimdirClient| client.store.list_pending_actions().unwrap().len();
+        let queued = |client: &PimdirPimBackend| client.store.list_pending_actions().unwrap().len();
 
         let copied = client.copy_messages("imap/INBOX", "imap/Archive", &ids);
         let err = format!("{:#}", copied.unwrap_err());
@@ -5258,7 +5257,7 @@ mod tests {
 
     /// A conflicted draft in `imap/Drafts` beside an empty `imap/Trash`,
     /// the client, and the diverging body's hash.
-    fn conflicted_store() -> (tempfile::TempDir, PimdirClient, PimdirHash) {
+    fn conflicted_store() -> (tempfile::TempDir, PimdirPimBackend, PimdirHash) {
         use io_pimdir::{
             change::PimdirWriteOp,
             object::PimdirObject,
@@ -5318,7 +5317,7 @@ mod tests {
             root: dir.path().to_path_buf(),
             account: None,
         };
-        (dir, PimdirClient::new(config).unwrap(), theirs)
+        (dir, PimdirPimBackend::new(config).unwrap(), theirs)
     }
 
     /// A move on a conflicted message is parked (pimdir SYNC §7, STORAGE
@@ -5328,7 +5327,7 @@ mod tests {
         use crate::pimdir::queue::show::{PimdirQueueShowOutput, PimdirQueueState};
 
         let (dir, mut client, theirs) = conflicted_store();
-        let listed = |client: &mut PimdirClient, mailbox: &str| -> Vec<String> {
+        let listed = |client: &mut PimdirPimBackend, mailbox: &str| -> Vec<String> {
             client
                 .list_envelopes(mailbox, None, None, false)
                 .unwrap()
@@ -5398,7 +5397,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), "imap/INBOX", &mails("in", 3));
         seed(dir.path(), "imap/Archive", &mails("ar", 1));
-        let mut client = PimdirClient::new(PimdirConfig {
+        let mut client = PimdirPimBackend::new(PimdirConfig {
             root: dir.path().to_path_buf(),
             account: None,
         })
@@ -5413,13 +5412,13 @@ mod tests {
         assert_eq!(owner.drain().unwrap().applied, 1);
         drop(owner);
 
-        let counts = |client: &PimdirClient| {
+        let counts = |client: &PimdirPimBackend| {
             let status = client.status().unwrap();
             let inbox = status.mailboxes.iter().find(|m| m.id == "imap/INBOX");
             let inbox = inbox.unwrap();
             (inbox.hydrated, inbox.total)
         };
-        let walked = |client: &PimdirClient| {
+        let walked = |client: &PimdirPimBackend| {
             let items = client.scan_items("imap/INBOX").unwrap();
             let hydrated = items.iter().filter(|item| item.object.is_some()).count();
             (hydrated as u64, items.len() as u64)

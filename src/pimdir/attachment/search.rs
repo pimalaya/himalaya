@@ -11,7 +11,7 @@ use crate::{
     account::context::Account,
     pimdir::{
         attachment::{AttachmentQuery, list::PageArgs},
-        client::PimdirClient,
+        pim::PimdirPimBackend,
     },
 };
 
@@ -39,9 +39,9 @@ impl PimdirAttachmentSearchCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let query = AttachmentQuery::new(&self.query.join(" "))?;
-        self.page.print(printer, account, client, Some(&query))
+        self.page.print(printer, account, pim, Some(&query))
     }
 }

@@ -75,15 +75,16 @@
 //!
 //! ## Protocol-specific commands
 //!
-//! Each protocol module builds its client via a `build_<proto>_client`
-//! helper, a `<Proto>Client` holding its `App` and the library's session,
-//! ignoring `--backend`. Subcommands are clap structs the module's command
-//! enum dispatches to.
+//! Each protocol module ignores `--backend`. Subcommands are clap structs
+//! the module's command enum dispatches to.
 //!
-//! The imap, jmap, smtp, gmail, msgraph, maildir and mbox commands have no
-//! client of their own: they work on the session or store the library's
-//! binding opens, as the unified commands do (`pim::imap_open`, ...),
-//! each kept apart from the unified one.
+//! The imap, jmap, smtp, gmail, msgraph, maildir, mbox and pimdir commands
+//! have no client of their own: they work on the session or store the
+//! binding opens, as the unified commands do (`pim::imap_open`, ...,
+//! `PimdirPimBackend::new`), each kept apart from the unified one. Only
+//! sieve, which no unified command uses, keeps its own client:
+//! `build_sieve_client` gives a `SieveClient` holding its `App` and the
+//! ManageSieve session.
 //!
 //! `vacation` runs on the jmap or gmail one, as v3 shared its client.
 //!

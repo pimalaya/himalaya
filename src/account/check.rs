@@ -314,9 +314,11 @@ fn connect_mbox(mbox_config: &crate::config::mbox::MboxConfig) -> Result<()> {
 fn connect_pimdir(pimdir_config: &crate::config::pimdir::PimdirConfig) -> Result<()> {
     use anyhow::Context;
 
-    let mut client = crate::pimdir::client::PimdirClient::new(pimdir_config.clone())?;
-    client.list_mailboxes(false)?;
-    client
+    use crate::pimdir::pim::PimdirPimBackend;
+
+    let mut pimdir = PimdirPimBackend::new(pimdir_config.clone())?;
+    pimdir.list_mailboxes(false)?;
+    pimdir
         .producer()?
         .probe()
         .map_err(crate::error::pimdir_error)

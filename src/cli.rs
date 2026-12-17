@@ -37,7 +37,7 @@ use crate::msgraph::cli::{MsgraphCommand, msgraph_account_open};
 #[cfg(any(backend, feature = "smtp"))]
 use crate::pim;
 #[cfg(feature = "pimdir")]
-use crate::pimdir::{cli::PimdirCommand, client::build_pimdir_client};
+use crate::pimdir::cli::{PimdirCommand, pimdir_account_open};
 #[cfg(feature = "sieve")]
 use crate::sieve::{cli::SieveCommand, client::build_sieve_client};
 #[cfg(feature = "smtp")]
@@ -303,7 +303,7 @@ impl Command {
             Self::Pimdir(cmd) => account.run(
                 printer,
                 &mut session.pimdir,
-                build_pimdir_client,
+                pimdir_account_open,
                 |printer, account, client| cmd.execute(printer, account, client),
             ),
             #[cfg(feature = "smtp")]

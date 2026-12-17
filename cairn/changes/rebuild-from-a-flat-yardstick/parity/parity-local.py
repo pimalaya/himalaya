@@ -7,9 +7,9 @@ and the whole run directory afterwards (stores, mbox caches, downloads):
 file names, modes and contents, SQLite databases as their dump.
 
 The mbox caches are compared apart: a unified case only counts a
-different cache, while the cases of the raw `maildir` and `mbox`
-commands and of `account check` (made by raw()) must match it too, its
-inode and times masked.
+different cache, while the cases of the raw `maildir`, `mbox` and
+`pimdir` commands and of `account check` (made by raw()) must match it
+too, its inode and times masked.
 
 Normalized, because v3 draws them anew on each run too: Maildir unique
 names (time, counter, nanoseconds, pid, host), the time of day of an mbox
@@ -959,6 +959,243 @@ EXTRA["mbox"] += [
     raw("raw repl", "repl", {"stdin": MBOX_REPL_RAW}),
     raw("raw repl json", "--json repl", {"stdin": MBOX_REPL_RAW}),
     ("raw repl unified", "repl", {"stdin": MBOX_REPL}),
+]
+
+STAGED = "{BIN} -a pd pimdir message add -m {WORK} 'Subject: q\n\nx'"
+AMBIGUOUS = ("{SQLITE} pd/pimdir.db \"INSERT INTO capabilities VALUES"
+             " ('work', 'smtp', NULL, 'mail.submit', 'full', NULL)\"")
+WRITES = (STAGED + " && {BIN} -a pd pimdir flag add {M1} -f '\\Flagged'"
+          " && {BIN} -a pd pimdir mailbox create New"
+          " && {BIN} -a pd pimdir message send <" + R + "/msg.eml")
+MSG_FILE = "printf 'From: me@example.org\\nTo: b@example.org\\nSubject: s\\n\\nx\\n' >msg.eml"
+HANDLE = "9dbf6d5517a17294b59b9e2c470fffc7.1.1"
+RESET_HANDLE = "9dbf6d5517a17294b59b9e2c470fffc7.2.1"
+OTHER_HANDLE = "0123456789abcdef0123456789abcdef.1.1"
+# A sync engine owning the store while the binary runs: flock holds the
+# owner lock for three seconds, its output detached so that the prelude
+# returns at once.
+OWNED = "(flock pd/owner.lock sleep 3 >/dev/null 2>&1 </dev/null &) && sleep 0.3"
+
+PD_REPL = (
+    "pimdir queue list\n"
+    "pimdir flag add {M1} -f '\\Flagged'\n"
+    "pimdir queue list\n"
+    "mailbox list --counts\n"
+    "envelope list -s 3\n"
+    "flag add {M2} -f seen\n"
+    "pimdir flag list {M2}\n"
+    "pimdir queue show 2\n"
+    "pimdir queue cancel 1 --yes\n"
+    "pimdir queue show 1\n"
+    "message move {M3} -t {WORK}\n"
+    "pimdir mailbox create New\n"
+    "mailbox list\n"
+    "pimdir flag list nope\n"
+    "pimdir status\n"
+    "envelope list -m {WORK}\n"
+    "pimdir performer mail.submit\n"
+    "pimdir queue list\n"
+)
+
+EXTRA["pd"] += [
+    raw("raw queue list empty", "pimdir queue list"),
+    raw("raw queue list empty json", "pimdir queue list --json"),
+    raw("raw queue list", "pimdir queue list", {"pre": STAGED}),
+    raw("raw queue list json", "pimdir queue list --json", {"pre": STAGED}),
+    raw("raw queue list mailbox", "pimdir queue list -m {WORK}", {"pre": STAGED}),
+    raw("raw queue list other mailbox", "pimdir queue list -m inbox --json", {"pre": STAGED}),
+    raw("raw queue list missing mailbox", "pimdir queue list -m Nope"),
+    raw("raw queue list writes", "pimdir queue list", {"pre": MSG_FILE + " && " + WRITES}),
+    raw("raw queue list writes json", "pimdir queue list --json", {"pre": MSG_FILE + " && " + WRITES}),
+    raw("raw queue show", "pimdir queue show 1", {"pre": STAGED}),
+    raw("raw queue show json", "pimdir queue show 1 --json", {"pre": STAGED}),
+    raw("raw queue show handle", "pimdir queue show " + HANDLE, {"pre": STAGED}),
+    raw("raw queue show missing", "pimdir queue show 9", {"pre": STAGED}),
+    raw("raw queue show missing json", "pimdir queue show 9 --json"),
+    raw("raw queue show reset", "pimdir queue show " + RESET_HANDLE, {"pre": STAGED}),
+    raw("raw queue show reset json", "pimdir queue show " + RESET_HANDLE + " --json", {"pre": STAGED}),
+    raw("raw queue show other store", "pimdir queue show " + OTHER_HANDLE, {"pre": STAGED}),
+    raw("raw queue show malformed", "pimdir queue show abc"),
+    raw("raw queue show other account", "-a pdother pimdir queue show 1", {"pre": STAGED}),
+    raw("raw queue cancel", "pimdir queue cancel 1 --yes", {"pre": STAGED}),
+    raw("raw queue cancel json", "pimdir queue cancel 1 -y --json", {"pre": STAGED}),
+    raw("raw queue cancel no terminal", "pimdir queue cancel 1", {"pre": STAGED}),
+    raw("raw queue cancel handle", "pimdir queue cancel -y " + HANDLE, {"pre": STAGED}),
+    raw("raw queue cancel missing", "pimdir queue cancel 9 -y"),
+    raw("raw queue cancel missing json", "pimdir queue cancel 9 -y --json", {"pre": STAGED}),
+    raw("raw queue cancel twice", "pimdir queue cancel 1 -y", {"pre": STAGED + " && {BIN} -a pd pimdir queue cancel 1 -y"}),
+    raw("raw queue cancel reset", "pimdir queue cancel -y " + RESET_HANDLE, {"pre": STAGED}),
+    raw("raw queue cancel other store json", "pimdir queue cancel -y " + OTHER_HANDLE + " --json", {"pre": STAGED}),
+    raw("raw queue cancel readonly", "pimdir queue cancel 1 -y", {"pre": STAGED + " && chmod 400 pd/pimdir.db"}),
+    raw("raw queue cancel sync running", "pimdir queue cancel 1 -y", {"pre": STAGED + " && " + OWNED}),
+    raw("raw queue cancel sync running json", "pimdir queue cancel 1 -y --json", {"pre": STAGED + " && " + OWNED}),
+    raw("raw queue cancel then list", "pimdir queue list --json", {"pre": STAGED + " && {BIN} -a pd pimdir queue cancel 1 -y"}),
+    raw("raw message add", "pimdir message add -m {WORK}", {"stdin": MSG}),
+    raw("raw message add json", "pimdir message add -m {WORK} --json", {"stdin": MSG}),
+    raw("raw message add flags", "pimdir message add -m {WORK} -f seen -f junk -f important", {"stdin": MSG}),
+    raw("raw message add raw flag", "pimdir message add -m {WORK} -f '\\Seen'", {"stdin": MSG}),
+    raw("raw message add sync running", "pimdir message add -m {WORK} --json", {"stdin": MSG, "pre": OWNED}),
+    raw("raw message add arg", "pimdir message add -m inbox 'Subject: arg\n\nx'"),
+    raw("raw message add role", "pimdir message add -m sent", {"stdin": MSG}),
+    raw("raw message add alias", "-a pdalias pimdir message add -m boss", {"stdin": MSG}),
+    raw("raw message add missing mailbox", "pimdir message add -m Nope", {"stdin": MSG}),
+    raw("raw message add bare", "-a pdbare pimdir message add -m {WORK} --json", {"stdin": MSG}),
+    raw("raw message add empty", "pimdir message add -m {WORK}", {"stdin": ""}),
+    raw("raw message add readonly dir", "pimdir message add -m {WORK}", {"stdin": MSG, "pre": "chmod 500 pd"}),
+    raw("raw message add missing store", "-a pdmissing pimdir message add -m INBOX", {"stdin": MSG}),
+    raw("raw message send", "pimdir message send", {"stdin": MSG}),
+    raw("raw message send json", "pimdir message send --json", {"stdin": MSG}),
+    raw("raw message send save", "pimdir message send --save {DRAFTS}", {"stdin": MSG}),
+    raw("raw message send no save", "pimdir message send --no-save --json", {"stdin": MSG}),
+    raw("raw message send no from", "pimdir message send", {"stdin": "Subject: s\n\nx\n"}),
+    raw("raw message send refused", "pimdir message send", {"stdin": MSG, "pre": REFUSED}),
+    raw("raw message send ambiguous", "pimdir message send", {"stdin": MSG, "pre": AMBIGUOUS}),
+    raw("raw message send ambiguous json", "pimdir message send --json", {"stdin": MSG, "pre": AMBIGUOUS + " && {BIN} -a pd pimdir performer mail.submit smtp"}),
+    raw("raw message send bare", "-a pdbare pimdir message send", {"stdin": MSG}),
+    raw("raw flag list", "pimdir flag list {M1}"),
+    raw("raw flag list json", "pimdir flag list {M4} --json"),
+    raw("raw flag list mailbox", "pimdir flag list -m {WORK} {W1}"),
+    raw("raw flag list meta", "pimdir flag list -m {WORK} 19 --json"),
+    raw("raw flag list missing", "pimdir flag list 99"),
+    raw("raw flag list malformed", "pimdir flag list abc --json"),
+    raw("raw flag list missing mailbox", "pimdir flag list -m Nope {M1}"),
+    raw("raw flag list unknown", "pimdir flag list {M1}", {"pre": UNKNOWN}),
+    raw("raw flag list staged", "pimdir flag list {M1} --json", {"pre": "{BIN} -a pd pimdir flag add {M1} -f '\\Flagged'"}),
+    raw("raw flag add", "pimdir flag add {M1} -f '\\Flagged'"),
+    raw("raw flag add json", "pimdir flag add {M1} {M2} -f '\\Flagged' -f work --json"),
+    raw("raw flag add keyword", "pimdir flag add {M1} -f '$Important'"),
+    raw("raw flag add missing id", "pimdir flag add {M1} 99 -f '\\Flagged' --json"),
+    raw("raw flag add malformed", "pimdir flag add abc -f '\\Flagged'"),
+    raw("raw flag add mailbox", "pimdir flag add -m {WORK} {W1} -f '\\Seen'"),
+    raw("raw flag add refused", "pimdir flag add {M1} -f '$Junk'", {"pre": REFUSED}),
+    raw("raw flag add refused json", "pimdir flag add {M1} -f '$Junk' --json", {"pre": REFUSED}),
+    raw("raw flag add bare", "-a pdbare pimdir flag add {M1} -f '\\Flagged'"),
+    raw("raw flag add readonly", "pimdir flag add {M1} -f '\\Flagged'", {"pre": "chmod 400 pd/pimdir.db"}),
+    raw("raw flag set", "pimdir flag set {M1} -f '\\Seen' -f '\\Flagged'"),
+    raw("raw flag set json", "pimdir flag set {M3} -f '\\Answered' --json"),
+    raw("raw flag set unknown", "pimdir flag set {M1} -f '\\Seen' --json", {"pre": UNKNOWN}),
+    raw("raw flag remove", "pimdir flag remove {M1} -f '\\Seen'"),
+    raw("raw flag remove json", "pimdir flag remove {M1} {M2} -f '\\Seen' --json"),
+    raw("raw flag remove absent", "pimdir flag remove {M1} -f '\\Draft'"),
+    raw("raw flag remove then list", "pimdir flag list {M1}", {"pre": "{BIN} -a pd pimdir flag remove {M1} -f '\\Seen'"}),
+    raw("raw mailbox list", "pimdir mailbox list"),
+    raw("raw mailbox list json", "pimdir mailbox list --json"),
+    raw("raw mailbox list other", "-a pdother pimdir mailbox list"),
+    raw("raw mailbox list bare", "-a pdbare pimdir mailbox list --json"),
+    raw("raw mailbox list staged", "pimdir mailbox list", {"pre": STAGED}),
+    raw("raw mailbox create", "pimdir mailbox create New"),
+    raw("raw mailbox create json", "pimdir mailbox create New --json"),
+    raw("raw mailbox create parent", "pimdir mailbox create Sub --parent {WORK}"),
+    raw("raw mailbox create parent missing", "pimdir mailbox create Sub --parent Nope --json"),
+    raw("raw mailbox create duplicate", "pimdir mailbox create Work"),
+    raw("raw mailbox create refused", "pimdir mailbox create New", {"pre": REFUSED}),
+    raw("raw mailbox create refused json", "pimdir mailbox create New --json", {"pre": REFUSED}),
+    raw("raw mailbox create bare", "-a pdbare pimdir mailbox create New"),
+    raw("raw mailbox create empty", "pimdir mailbox create ''"),
+    raw("raw mailbox rename", "pimdir mailbox rename {WORK} Job"),
+    raw("raw mailbox rename json", "pimdir mailbox rename {WORK} Job --json"),
+    raw("raw mailbox rename alias", "-a pdalias pimdir mailbox rename boss Job"),
+    raw("raw mailbox rename missing", "pimdir mailbox rename Nope Job"),
+    raw("raw mailbox rename role", "pimdir mailbox rename trash Bin --json"),
+    raw("raw mailbox delete", "pimdir mailbox delete {ARCHIVE}"),
+    raw("raw mailbox delete json", "pimdir mailbox delete {ARCHIVE} --json"),
+    raw("raw mailbox delete missing", "pimdir mailbox delete Nope --json"),
+    raw("raw mailbox delete bare", "-a pdbare pimdir mailbox delete {ARCHIVE}"),
+    raw("raw performer show", "pimdir performer mail.submit"),
+    raw("raw performer show json", "pimdir performer mail.submit --json"),
+    raw("raw performer show ambiguous", "pimdir performer mail.submit", {"pre": AMBIGUOUS}),
+    raw("raw performer show unknown capability", "pimdir performer x-nothing"),
+    raw("raw performer show none", "-a pdbare pimdir performer collection.create"),
+    raw("raw performer show collection", "pimdir performer collection.delete --json"),
+    raw("raw performer show bare", "-a pdbare pimdir performer mail.submit --json"),
+    raw("raw performer set", "pimdir performer mail.submit imap"),
+    raw("raw performer set json", "pimdir performer mail.submit smtp --json", {"pre": AMBIGUOUS}),
+    raw("raw performer set unknown source", "pimdir performer mail.submit nope"),
+    raw("raw performer set no performer", "-a pdbare pimdir performer collection.create imap --json"),
+    raw("raw performer set collection", "pimdir performer collection.rename imap"),
+    raw("raw performer set bare", "-a pdbare pimdir performer mail.submit imap"),
+    raw("raw performer clear", "pimdir performer mail.submit --clear"),
+    raw("raw performer clear json", "pimdir performer mail.submit --clear --json"),
+    raw("raw performer set and clear", "pimdir performer mail.submit imap --clear"),
+    raw("raw performer set then queue", "pimdir queue list --json", {"pre": AMBIGUOUS + " && {BIN} -a pd pimdir performer mail.submit smtp"}),
+    raw("raw attachment list", "pimdir attachment list"),
+    raw("raw attachment list json", "pimdir attachment list --json"),
+    raw("raw attachment list page", "pimdir attachment list -s 1"),
+    raw("raw attachment list token", "pimdir attachment list -s 1 --page-token 14.2026-11-17T06:00:00Z --json"),
+    raw("raw attachment list bad token", "pimdir attachment list --page-token nope"),
+    raw("raw attachment list bare", "-a pdbare pimdir attachment list --json"),
+    raw("raw attachment search", "pimdir attachment search pdf"),
+    raw("raw attachment search json", "pimdir attachment search r.pdf --json"),
+    raw("raw attachment search none", "pimdir attachment search nothing-here"),
+    raw("raw attachment search page", "pimdir attachment search eml -s 1 --json"),
+    raw("raw search", "pimdir search from:alice"),
+    raw("raw search json", "pimdir search from:alice --json"),
+    raw("raw search page", "pimdir search kind:mail -s 3"),
+    raw("raw search page json", "pimdir search kind:mail -s 3 --json"),
+    raw("raw search sort title", "pimdir search kind:mail --sort title"),
+    raw("raw search sort sender json", "pimdir search kind:mail --sort sender --json"),
+    raw("raw search sort oldest", "pimdir search kind:mail --sort oldest-first -s 4"),
+    raw("raw search sort relevance", "pimdir search hello --sort relevance"),
+    raw("raw search threads", "pimdir search kind:mail --threads"),
+    raw("raw search threads json", "pimdir search kind:mail --threads --json -s 2"),
+    raw("raw search bad query", "pimdir search 'from:('"),
+    raw("raw search bad token", "pimdir search kind:mail --page-token nope"),
+    raw("raw search body", "pimdir search body:fetched"),
+    raw("raw search staged", "pimdir search subject:q", {"pre": STAGED}),
+    raw("raw search bare", "-a pdbare pimdir search from:alice --json"),
+    raw("raw count", "pimdir count kind:mail"),
+    raw("raw count json", "pimdir count from:alice --json"),
+    raw("raw count bad", "pimdir count 'from:('"),
+    raw("raw count bare", "-a pdbare pimdir count kind:mail"),
+    raw("raw thread", "pimdir thread {M1}"),
+    raw("raw thread json", "pimdir thread {M2} --json"),
+    raw("raw thread missing", "pimdir thread 99"),
+    raw("raw thread malformed", "pimdir thread abc --json"),
+    raw("raw tag dry run", "pimdir tag --add '$Junk' from:alice --dry-run"),
+    raw("raw tag dry run json", "pimdir tag --add '$Junk' from:alice --dry-run --json"),
+    raw("raw tag add", "pimdir tag --add '\\Flagged' from:alice"),
+    raw("raw tag remove json", "pimdir tag --remove '\\Seen' kind:mail --json"),
+    raw("raw tag both", "pimdir tag --add work --remove '\\Seen' from:alice"),
+    raw("raw tag none", "pimdir tag --add work from:nobody"),
+    raw("raw tag refused", "pimdir tag --add '$Junk' from:alice", {"pre": REFUSED}),
+    raw("raw tag bad", "pimdir tag --add x 'from:('"),
+    raw("raw tag then queue", "pimdir queue list --json", {"pre": "{BIN} -a pd pimdir tag --add '\\Flagged' from:alice"}),
+    raw("raw status", "pimdir status"),
+    raw("raw status json", "pimdir status --json"),
+    raw("raw status staged", "pimdir status --json", {"pre": STAGED}),
+    raw("raw status bare", "-a pdbare pimdir status"),
+    raw("raw status other", "-a pdother pimdir status"),
+    raw("raw missing store", "-a pdmissing pimdir status"),
+    raw("raw missing store json", "-a pdmissing pimdir queue list --json"),
+    raw("raw unreadable store", "pimdir status", {"pre": "chmod 000 pd"}),
+    raw("raw unreadable store json", "pimdir mailbox list --json", {"pre": "chmod 000 pd"}),
+    raw("raw corrupt store", "pimdir status", {"pre": "printf garbage >pd/pimdir.db"}),
+    raw("raw no pimdir block", "-a md pimdir status"),
+    raw("raw no pimdir block json", "-a md pimdir queue list --json"),
+    raw("raw backend flag", "-b imap pimdir status"),
+    raw("raw unknown account", "-a nope pimdir status"),
+    raw("check", "account check"),
+    raw("check json", "account check --json"),
+    raw("check bare", "-a pdbare account check"),
+    raw("check other", "-a pdother account check --json"),
+    raw("check missing store", "-a pdmissing account check"),
+    raw("check missing store json", "-a pdmissing account check --json"),
+    raw("check unreadable store", "account check", {"pre": "chmod 000 pd"}),
+    raw("check readonly db", "account check --json", {"pre": "chmod 400 pd/pimdir.db"}),
+    raw("check readonly dir", "account check", {"pre": "chmod 500 pd"}),
+    raw("check corrupt store", "account check", {"pre": "printf garbage >pd/pimdir.db"}),
+    raw("check sync running", "account check --json", {"pre": OWNED}),
+    raw("raw status sync running", "pimdir status", {"pre": OWNED}),
+    raw("check backend own", "-b pimdir account check --json"),
+    raw("check backend other", "-b imap account check"),
+    raw("capability", "account capability"),
+    raw("capability json", "account capability --json"),
+    raw("capability refused", "account capability", {"pre": REFUSED}),
+    raw("capability bare", "-a pdbare account capability --json"),
+    raw("capability missing store", "-a pdmissing account capability"),
+    raw("capability other", "-a pdother account capability"),
+    raw("raw repl", "repl", {"stdin": PD_REPL}),
+    raw("raw repl json", "--json repl", {"stdin": PD_REPL}),
 ]
 
 

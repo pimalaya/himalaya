@@ -12,7 +12,7 @@ use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::pimdir::client::PimdirClient;
+use crate::pimdir::pim::PimdirPimBackend;
 
 /// The intents Himalaya queues, each performed by one source (pimdir
 /// STORAGE Annex B.2).
@@ -45,9 +45,9 @@ pub struct PimdirPerformerCommand {
 
 impl PimdirPerformerCommand {
     /// Lists the candidates, or queues the choice.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimBackend) -> Result<()> {
         if self.source.is_none() && !self.clear {
-            let (candidates, chosen) = client.performers(&self.capability)?;
+            let (candidates, chosen) = pim.performers(&self.capability)?;
             return printer.out(PimdirPerformers {
                 capability: self.capability,
                 candidates,
@@ -55,7 +55,7 @@ impl PimdirPerformerCommand {
             });
         }
 
-        client.set_performer(&self.capability, self.source.as_deref())?;
+        pim.set_performer(&self.capability, self.source.as_deref())?;
         printer.out(PimdirPerformerChosen {
             capability: self.capability,
             source: self.source,

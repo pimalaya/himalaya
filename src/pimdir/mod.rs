@@ -18,7 +18,6 @@
 pub mod attachment;
 pub mod backend;
 pub mod cli;
-pub mod client;
 pub mod count;
 pub mod flag;
 pub mod index;
@@ -27,6 +26,7 @@ pub mod message;
 pub mod performer;
 pub mod pim;
 pub mod queue;
+pub mod raw;
 pub mod search;
 pub mod status;
 pub mod tag;

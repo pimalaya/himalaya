@@ -23,11 +23,11 @@ use crate::{
     account::context::Account,
     error::{ItemError, page_token_invalid, partial_when},
     pimdir::{
-        client::PimdirClient,
         index::{
             PimdirListStyle, PimdirMailCoverage, PimdirMailHit, PimdirMailMatched,
             PimdirMailThread, local_clock, parse_query,
         },
+        pim::PimdirPimBackend,
     },
     unified::{
         backend::Backend,
@@ -100,7 +100,7 @@ impl PimdirSearchCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let words = self.query.join(" ");
         let query = parse_query(&self.query, printer.is_json())?;
@@ -123,7 +123,7 @@ impl PimdirSearchCommand {
         };
 
         if self.threads {
-            let page = client.search_mail_threads(query, &options)?;
+            let page = pim.search_mail_threads(query, &options)?;
             let output = PimdirSearchThreadsOutput {
                 next_page: page.next.as_ref().map(|next| place.token(next)),
                 place,
@@ -136,7 +136,7 @@ impl PimdirSearchCommand {
             return partial_when(&output.errors);
         }
 
-        let page = client.search_mail(query, &options)?;
+        let page = pim.search_mail(query, &options)?;
         let output = PimdirSearchOutput {
             next_page: page.next.as_ref().map(|next| place.token(next)),
             place,

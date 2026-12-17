@@ -21,7 +21,7 @@ use io_pimdir::client::reader::{PimdirAccountAttachment, PimdirAccountAttachment
 
 use crate::{
     error::{page_token_invalid, pimdir_error},
-    pimdir::client::PimdirClient,
+    pimdir::pim::PimdirPimBackend,
     unified::message::part,
 };
 
@@ -38,7 +38,7 @@ pub struct PimdirAttachmentPage {
     pub next: Option<PimdirAccountAttachmentCursor>,
 }
 
-impl PimdirClient {
+impl PimdirPimBackend {
     /// One page of the account's attachments matching `query`, newest
     /// message first, from after `after` or from the newest.
     ///

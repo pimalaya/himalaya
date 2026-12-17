@@ -23,7 +23,7 @@ use crate::{
     account::context::Account,
     pimdir::{
         attachment::{AttachmentQuery, PimdirAttachmentPage, page_token, parse_page_token},
-        client::PimdirClient,
+        pim::PimdirPimBackend,
     },
     unified::{backend::Backend, email::address::Address},
 };
@@ -71,7 +71,7 @@ impl PageArgs {
         self,
         printer: &mut impl Printer,
         account: &Account,
-        client: &PimdirClient,
+        pim: &PimdirPimBackend,
         query: Option<&AttachmentQuery>,
     ) -> Result<()> {
         let after = self
@@ -83,8 +83,8 @@ impl PageArgs {
             .page_size
             .unwrap_or_else(|| account.envelopes_list_page_size())
             .max(1) as usize;
-        let page = client.list_attachments(after.as_ref(), limit, query)?;
-        let parts = client.part_ids(&page.attachments)?;
+        let page = pim.list_attachments(after.as_ref(), limit, query)?;
+        let parts = pim.part_ids(&page.attachments)?;
 
         let mut output = PimdirAttachmentListOutput::from(page);
         for (file, part) in output.attachments.iter_mut().zip(parts) {
@@ -104,9 +104,9 @@ impl PimdirAttachmentListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
-        self.page.print(printer, account, client, None)
+        self.page.print(printer, account, pim, None)
     }
 }
 

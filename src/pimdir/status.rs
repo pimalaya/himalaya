@@ -12,7 +12,7 @@ use pimalaya_cli::{columns::Columns, listing::Listing, printer::Printer, sanitiz
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, pimdir::client::PimdirClient, unified::backend::Backend};
+use crate::{account::context::Account, pimdir::pim::PimdirPimBackend, unified::backend::Backend};
 
 /// Report what the local pimdir store holds of the account.
 ///
@@ -44,9 +44,9 @@ impl PimdirStatusCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
-        let mut status = client.status()?;
+        let mut status = pim.status()?;
         status.name = account.name().to_string();
         printer.out(status)
     }

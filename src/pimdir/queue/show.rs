@@ -15,8 +15,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::pimdir::{
-    client::{PimdirClient, row_not_found, store_reset},
+    pim::PimdirPimBackend,
     queue::list::PimdirQueueRow,
+    raw::{row_not_found, store_reset},
 };
 
 /// Show where one queue row stands, by the id `pimdir message add`,
@@ -57,10 +58,10 @@ pub struct PimdirQueueShowCommand {
 
 impl PimdirQueueShowCommand {
     /// Looks the row up in the account's queue and receipts.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
-        let status = client.queue_row(&self.id)?;
-        let handle = client.named(&self.id)?;
-        let listed = client.listed_row(&handle, &status)?;
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimBackend) -> Result<()> {
+        let status = pim.queue_row(&self.id)?;
+        let handle = pim.named(&self.id)?;
+        let listed = pim.listed_row(&handle, &status)?;
         printer.out(PimdirQueueShowOutput::new(&handle, status, listed)?)
     }
 }

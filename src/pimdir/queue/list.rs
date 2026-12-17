@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::{
     account::context::Account,
     error::{ItemError, partial_when, write_item_errors},
-    pimdir::client::PimdirClient,
+    pimdir::pim::PimdirPimBackend,
     unified::backend::Backend,
 };
 
@@ -64,11 +64,11 @@ impl PimdirQueueListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let mailboxes = match &self.mailbox {
             Some(mailbox) => vec![account.resolve_mailbox(mailbox).to_string()],
-            None => client.mail_collection_ids()?,
+            None => pim.mail_collection_ids()?,
         };
 
         let mut output = PimdirQueueListOutput {
@@ -81,11 +81,11 @@ impl PimdirQueueListCommand {
         };
 
         for mailbox in &mailboxes {
-            let queued = client.queued_rows(mailbox)?;
+            let queued = pim.queued_rows(mailbox)?;
             output.actions.extend(queued.value);
             output.errors.extend(queued.errors);
-            output.parked.extend(client.parked_rows(mailbox)?);
-            output.refused.extend(client.refused_rows(mailbox)?);
+            output.parked.extend(pim.parked_rows(mailbox)?);
+            output.refused.extend(pim.refused_rows(mailbox)?);
         }
 
         let partial = partial_when(&output.errors);

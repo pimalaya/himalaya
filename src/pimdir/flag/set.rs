@@ -10,8 +10,8 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     account::context::Account,
     pimdir::{
-        client::PimdirClient,
         flag::{PimdirFlagStageOutput, RawFlagsArg, message_ids},
+        pim::PimdirPimBackend,
     },
     unified::{email::flag::FlagOp, flag::arg::MessageIdsArg, mailbox::arg::MailboxArg},
 };
@@ -38,12 +38,12 @@ impl PimdirFlagSetCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let flags = self.flags.parse()?;
         let mailbox = self.mailbox.resolve(account);
         let ids = message_ids(&self.message_ids)?;
-        let staged = client.stage_flags(&mailbox, &ids, &flags, FlagOp::Set)?;
+        let staged = pim.stage_flags(&mailbox, &ids, &flags, FlagOp::Set)?;
         printer.out(PimdirFlagStageOutput::found(staged)?)
     }
 }

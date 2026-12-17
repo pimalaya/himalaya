@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::{
     account::context::Account,
-    pimdir::client::PimdirClient,
+    pimdir::pim::PimdirPimBackend,
     unified::{email::flag::Flag, flag::arg::FlagArg, message::arg::MessageArg},
 };
 
@@ -40,12 +40,12 @@ impl PimdirMessageAddCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimBackend,
     ) -> Result<()> {
         let raw = self.message.parse()?;
         let flags: Vec<Flag> = self.flag.iter().map(Into::into).collect();
         let mailbox = account.resolve_mailbox(&self.mailbox);
-        let staged = client.add_message(mailbox, &flags, raw)?;
+        let staged = pim.add_message(mailbox, &flags, raw)?;
 
         printer.out(PimdirMessageAddOutput {
             id: staged.link_id,

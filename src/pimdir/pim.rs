@@ -3,16 +3,22 @@
 //! pimdir beside io-pim's contract: [`PimdirPimBackend`] lists the mail
 //! collections and the envelopes of one, searches them over the store's
 //! own search and reads a message. Its methods mirror the contract's and
-//! keep Himalaya's errors.
+//! keep Himalaya's errors. The raw `pimdir` commands run on it too.
 //!
-//! Through the client, it queues for the store's owner the creation,
-//! renaming and deletion of a collection and a message to send, and
-//! stages a message to add, the flags of messages and their copy, move
-//! and deletion.
+//! It queues for the store's owner the creation, renaming and deletion of
+//! a collection and a message to send, and stages a message to add, the
+//! flags of messages and their copy, move and deletion.
+//!
+//! The store belongs to the sync engine. Reads take the lockless reader
+//! role, so a sync in flight neither blocks Himalaya nor is blocked by
+//! it, and writes take the shared lock for one enqueue.
+//!
+//! The reader overlays the queue, so an action this process staged shows
+//! on the next read rather than wait for the owner to apply it.
 
-use std::mem;
+use std::{mem, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use io_free::io::Io;
 use io_pim::{
     error::{PimError, PimErrorCode},
@@ -23,10 +29,21 @@ use io_pim::{
         message::{PimDeletion, PimMessage, PimMessagesDeleted, PimMessagesDone},
     },
 };
+use io_pimdir::{
+    client::{
+        PimdirError,
+        blobs::PimdirBlobs,
+        producer::{PimdirEnqueue, PimdirEnqueued, PimdirProducer},
+        reader::PimdirReader,
+    },
+    codec::{PimdirAction, PimdirActionHandle, PimdirStoreIdentity},
+};
+use pimalaya_cli::error::CodedError;
 
 use crate::{
-    error::{ErrorCode, ItemError},
-    pimdir::client::PimdirClient,
+    config::pimdir::PimdirConfig,
+    error::{ErrorCode, ItemError, pimdir_error},
+    pimdir::backend::MAIL_KIND,
     unified::email::{
         address::Address,
         envelope::Envelope,
@@ -36,13 +53,23 @@ use crate::{
     },
 };
 
-/// The pimdir backend: the client of the store, where a sent message is
-/// queued and whether its copy is asked.
+/// The producer name recorded on every action this backend enqueues, so
+/// the owner's queue says which process staged a row.
+const PRODUCER: &str = "himalaya";
+
+/// The pimdir backend: an overlaying reader and a blob reader of the
+/// store, the account its collections are grouped under.
 ///
-/// It also keeps whether the last send carried that copy.
+/// It also keeps where a sent message is queued, whether its copy is
+/// asked, and whether the last send carried that copy.
 pub struct PimdirPimBackend {
-    /// The client of the store.
-    pub client: PimdirClient,
+    pub(crate) store: PimdirReader,
+    pub(crate) blobs: PimdirBlobs,
+    /// The store directory, reopened as a producer for each staged write.
+    pub(crate) root: PathBuf,
+    /// The account grouping this backend's collections (pimdir STORAGE
+    /// §9.2), or `None` in a store holding a single ungrouped account.
+    pub(crate) account: Option<String>,
     /// The mailbox a sent message is queued under.
     pub outbox: Option<String>,
     /// Whether the copy of a sent message is asked.
@@ -52,10 +79,194 @@ pub struct PimdirPimBackend {
 }
 
 impl PimdirPimBackend {
+    /// Opens the pimdir store at the configured root, read-only, for the
+    /// unified and the raw commands.
+    ///
+    /// The store has to exist: Himalaya reads a replica a sync populated, so
+    /// creating one here would answer a mistyped root with an empty mailbox
+    /// list rather than say the path is wrong.
+    pub fn new(config: PimdirConfig) -> Result<Self> {
+        let root = config.root.clone();
+
+        if !root.join("pimdir.db").exists() {
+            let message = format!(
+                "No pimdir store at `{}`; check `pimdir.root`, and run a sync to create one",
+                root.display(),
+            );
+            return Err(CodedError::new(ErrorCode::StoreUncreated, message).into());
+        }
+
+        let store = PimdirReader::open(&root)
+            .map_err(pimdir_error)
+            .with_context(|| format!("Open pimdir store `{}`", root.display()))?
+            .with_pending();
+
+        let account = resolve_account(&store, config.account.clone())?;
+        let blobs = PimdirBlobs::open(&root);
+
+        Ok(Self {
+            store,
+            blobs,
+            root,
+            account,
+            outbox: None,
+            copy: false,
+            carried: false,
+        })
+    }
+
+    /// Queues `actions` on `collection` as one batch (pimdir STORAGE
+    /// §15.1), each gated once (§15.6), and answers their rows in order.
+    ///
+    /// A gate refusal or store failure stages nothing, the failure read by
+    /// `context` with the refused id (`None` if none). No action, no write.
+    pub(crate) fn enqueue_all(
+        &self,
+        collection: &str,
+        actions: &[(&str, PimdirAction)],
+        context: impl Fn(Option<&str>) -> String,
+    ) -> Result<Vec<PimdirEnqueued>> {
+        if actions.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut producer = self.producer()?;
+        let batch: Vec<PimdirEnqueue> = actions
+            .iter()
+            .map(|(_, action)| PimdirEnqueue::new(collection, action.clone()))
+            .collect();
+
+        producer.enqueue_batch(&batch).map_err(|err| {
+            let refused = actions
+                .iter()
+                .find(|(_, action)| producer.check(collection, action).is_err())
+                .map(|(id, _)| *id);
+            pimdir_error(err).context(context(refused))
+        })
+    }
+
+    /// Opens a producer for the length of one staging batch.
+    ///
+    /// A producer holds the store's shared lock, so it is opened for the
+    /// writes it stages and dropped as they land.
+    pub(crate) fn producer(&self) -> Result<PimdirProducer> {
+        let producer = PimdirProducer::open(&self.root, PRODUCER)
+            .map_err(pimdir_error)
+            .with_context(|| format!("Open pimdir producer `{}`", self.root.display()))?;
+
+        Ok(match &self.account {
+            Some(account) => producer.for_account(account),
+            None => producer,
+        })
+    }
+
+    /// The store's identity, its id and incarnation (pimdir STORAGE §4.5),
+    /// which a row's handle names.
+    pub(crate) fn store_identity(&self) -> Result<PimdirStoreIdentity> {
+        let cursor = self
+            .store
+            .change_cursor()
+            .map_err(pimdir_error)
+            .context("Read the pimdir store identity")?;
+
+        Ok(PimdirStoreIdentity {
+            store_id: cursor.store_id,
+            incarnation: cursor.incarnation,
+        })
+    }
+
+    /// The source performing an intent `capability` (pimdir STORAGE
+    /// §15.6), `None` when `collection`'s sources declare nothing.
+    ///
+    /// Several candidates and no recorded choice are the user's to settle:
+    /// Himalaya never picks one.
+    pub(crate) fn performer(
+        &self,
+        producer: &PimdirProducer,
+        collection: &str,
+        capability: &str,
+    ) -> Result<Option<String>> {
+        let declared = producer
+            .capabilities(collection)
+            .map_err(pimdir_error)
+            .with_context(|| format!("Read the capabilities of `{collection}`"))?
+            .iter()
+            .any(|source| source.declared.is_some())
+            || !self.performers(capability)?.0.is_empty();
+        if !declared {
+            return Ok(None);
+        }
+
+        match producer.performer(collection, capability, None) {
+            Ok(source) => Ok(Some(source)),
+            Err(PimdirError::Ambiguous { candidates, .. }) => Err(CodedError::new(
+                ErrorCode::AmbiguousPerformer,
+                format!(
+                    "Several sources can perform {capability} for this account ({}): \
+                     choose one with `himalaya pimdir performer {capability} <SOURCE>`",
+                    candidates.join(", "),
+                ),
+            )
+            .into()),
+            Err(err) => Err(pimdir_error(err)),
+        }
+    }
+
+    /// The one source syncing `collection` when its sources declare nothing
+    /// (pimdir STORAGE §15.6, Annex B.2), ungated but named in the payload.
+    ///
+    /// None or several are refused rather than guessed.
+    pub(crate) fn undeclared_performer(
+        &self,
+        producer: &PimdirProducer,
+        collection: &str,
+        capability: &str,
+    ) -> Result<String> {
+        let sources: Vec<String> = producer
+            .capabilities(collection)
+            .map_err(pimdir_error)
+            .with_context(|| format!("Read the sources of `{collection}`"))?
+            .into_iter()
+            .map(|source| source.source)
+            .collect();
+
+        match sources.as_slice() {
+            [source] => Ok(source.clone()),
+            [] => Err(CodedError::new(
+                ErrorCode::NoPerformer,
+                format!(
+                    "No source syncs `{collection}` yet, so none performs {capability} \
+                     there: run a sync first"
+                ),
+            )
+            .into()),
+            _ => Err(CodedError::new(
+                ErrorCode::AmbiguousPerformer,
+                format!(
+                    "Several sources sync `{collection}` ({}) and none declares \
+                     {capability}: their sync engine has to declare who performs it",
+                    sources.join(", "),
+                ),
+            )
+            .into()),
+        }
+    }
+
+    /// The sources able to perform `capability` for this account, and the
+    /// one the user chose among them, if any.
+    pub fn performers(&self, capability: &str) -> Result<(Vec<String>, Option<String>)> {
+        self.store
+            .performers(self.account.as_deref(), capability)
+            .map_err(pimdir_error)
+            .with_context(|| format!("Read who performs {capability}"))
+    }
+}
+
+impl PimdirPimBackend {
     /// The mail collections of the account by id, with the role the store
     /// records; with `counts`, the live total and unread.
     pub async fn mailbox_list<V>(&mut self, _io: Io<V>, counts: bool) -> Result<PimMailboxes> {
-        let listed = self.client.list_mailboxes(counts)?;
+        let listed = self.list_mailboxes(counts)?;
         let mailboxes = listed.into_iter().map(|mailbox| PimMailbox {
             role: mailbox
                 .role
@@ -80,9 +291,9 @@ impl PimdirPimBackend {
         name: &str,
         parent: Option<&str>,
     ) -> Result<(Option<String>, String)> {
-        let parent = parent.map(|parent| self.client.resolve_mailbox_id(parent));
+        let parent = parent.map(|parent| self.resolve_mailbox_id(parent));
         let parent = parent.transpose()?;
-        self.client.create_mailbox(name, parent.as_deref())?;
+        self.create_mailbox(name, parent.as_deref())?;
         Ok((None, name.to_string()))
     }
 
@@ -94,16 +305,16 @@ impl PimdirPimBackend {
         mailbox: &str,
         name: &str,
     ) -> Result<(Option<String>, String)> {
-        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
-        self.client.rename_mailbox(&mailbox, name)?;
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
+        self.rename_mailbox(&mailbox, name)?;
         Ok((None, name.to_string()))
     }
 
     /// Queues the deletion of the collection the mailbox names for the
     /// owner to perform, giving its id.
     pub async fn mailbox_delete<V>(&mut self, _io: Io<V>, mailbox: &str) -> Result<String> {
-        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
-        self.client.delete_mailbox(&mailbox)?;
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
+        self.delete_mailbox(&mailbox)?;
         Ok(mailbox)
     }
 
@@ -117,10 +328,8 @@ impl PimdirPimBackend {
         size: Option<u32>,
         attachment: bool,
     ) -> Result<PimEnvelopes> {
-        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
-        let listed = self
-            .client
-            .list_envelopes_counted(&mailbox, Some(page), size, attachment);
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
+        let listed = self.list_envelopes_counted(&mailbox, Some(page), size, attachment);
         let (listed, total) = listed?;
 
         Ok(PimEnvelopes {
@@ -142,10 +351,8 @@ impl PimdirPimBackend {
         size: Option<u32>,
         attachment: bool,
     ) -> Result<PimEnvelopes> {
-        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
-        let found =
-            self.client
-                .search_envelopes(&mailbox, Some(query), Some(page), size, attachment);
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
+        let found = self.search_envelopes(&mailbox, Some(query), Some(page), size, attachment);
         let (envelopes, more) = found?;
 
         Ok(PimEnvelopes {
@@ -164,7 +371,7 @@ impl PimdirPimBackend {
         id: &str,
         seen: bool,
     ) -> Result<PimMessage> {
-        let (raw, flags) = self.client.get_message(mailbox, id, seen)?;
+        let (raw, flags) = self.get_message(mailbox, id, seen)?;
         let flags = flags.iter().map(|flag| PimFlag::from_raw(flag.raw()));
         let flags = flags.collect();
         Ok(PimMessage { raw, flags })
@@ -173,10 +380,8 @@ impl PimdirPimBackend {
     /// Queues the message under [`Self::outbox`] for the owner to send,
     /// carrying its copy when asked and a source declares sending.
     pub async fn submit<V>(&mut self, _io: Io<V>, message: &[u8]) -> Result<()> {
-        let outbox = self.outbox.as_deref();
-        let sent = self
-            .client
-            .send_message(outbox, message.to_vec(), self.copy);
+        let outbox = self.outbox.clone();
+        let sent = self.send_message(outbox.as_deref(), message.to_vec(), self.copy);
         self.carried = sent?.carried;
         Ok(())
     }
@@ -194,9 +399,9 @@ impl PimdirPimBackend {
             return Ok(None);
         }
 
-        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
         let flags = Vec::from_iter(flags.iter().map(|flag| Flag::from_raw(flag.raw.as_str())));
-        let staged = self.client.add_message(&mailbox, &flags, message.to_vec());
+        let staged = self.add_message(&mailbox, &flags, message.to_vec());
         Ok(Some(staged?.link_id))
     }
 
@@ -210,14 +415,14 @@ impl PimdirPimBackend {
         flags: &[PimFlag],
         op: PimFlagOp,
     ) -> Result<PimFlagged> {
-        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
         let flags = Vec::from_iter(flags.iter().map(|flag| Flag::from_raw(flag.raw.as_str())));
         let op = match op {
             PimFlagOp::Add => FlagOp::Add,
             PimFlagOp::Remove => FlagOp::Remove,
             PimFlagOp::Set => FlagOp::Set,
         };
-        let staged = self.client.store_flags(&mailbox, ids, &flags, op)?;
+        let staged = self.store_flags(&mailbox, ids, &flags, op)?;
         let (count, errors) = (staged.value, pim_errors(staged.errors));
         Ok(PimFlagged { count, errors })
     }
@@ -231,9 +436,9 @@ impl PimdirPimBackend {
         to: &str,
         ids: &[&str],
     ) -> Result<PimMessagesDone> {
-        let from = self.client.resolve_mailbox_id(from)?;
-        let to = self.client.resolve_mailbox_id(to)?;
-        let staged = self.client.copy_messages(&from, &to, ids)?;
+        let from = self.resolve_mailbox_id(from)?;
+        let to = self.resolve_mailbox_id(to)?;
+        let staged = self.copy_messages(&from, &to, ids)?;
         let (count, errors) = (staged.value, pim_errors(staged.errors));
         Ok(PimMessagesDone { count, errors })
     }
@@ -247,9 +452,9 @@ impl PimdirPimBackend {
         to: &str,
         ids: &[&str],
     ) -> Result<PimMessagesDone> {
-        let from = self.client.resolve_mailbox_id(from)?;
-        let to = self.client.resolve_mailbox_id(to)?;
-        let staged = self.client.move_messages(&from, &to, ids)?;
+        let from = self.resolve_mailbox_id(from)?;
+        let to = self.resolve_mailbox_id(to)?;
+        let staged = self.move_messages(&from, &to, ids)?;
         let (count, errors) = (staged.value, pim_errors(staged.errors));
         Ok(PimMessagesDone { count, errors })
     }
@@ -267,17 +472,17 @@ impl PimdirPimBackend {
     ) -> Result<Option<PimMessagesDeleted>> {
         let trash = match trash {
             Some(trash) => trash.to_string(),
-            None => match self.client.role_mailbox_id(&MailboxRole::Trash)? {
+            None => match self.role_mailbox_id(&MailboxRole::Trash)? {
                 Some(trash) => trash,
                 None => return Ok(None),
             },
         };
 
-        let mailbox = self.client.resolve_mailbox_id(mailbox)?;
-        let trash = self.client.resolve_mailbox_id(&trash)?;
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
+        let trash = self.resolve_mailbox_id(&trash)?;
         let (deletion, done) = match mailbox == trash {
             true => {
-                let staged = self.client.delete_messages(&mailbox, ids)?;
+                let staged = self.delete_messages(&mailbox, ids)?;
                 let (count, errors) = (staged.value, pim_errors(staged.errors));
                 (PimDeletion::Removed, PimMessagesDone { count, errors })
             }
@@ -295,7 +500,7 @@ impl PimdirPimBackend {
     }
 }
 
-/// The contract's envelope of the client's, its flags in the contract's
+/// The contract's envelope of Himalaya's, its flags in the contract's
 /// order.
 pub fn pim_envelope(envelope: Envelope) -> PimEnvelope {
     let address = |address: Address| PimAddress {
@@ -323,7 +528,7 @@ pub fn pim_envelope(envelope: Envelope) -> PimEnvelope {
     }
 }
 
-/// The contract's item errors of the client's, each code kept as the
+/// The contract's item errors of Himalaya's, each code kept as the
 /// contract's code Himalaya prints it back under, any other as `backend`.
 fn pim_errors(errors: Vec<ItemError>) -> Vec<(Option<String>, PimError)> {
     let errors = errors.into_iter().map(|err| {
@@ -354,4 +559,58 @@ fn pim_errors(errors: Vec<ItemError>) -> Vec<(Option<String>, PimError)> {
         )
     });
     errors.collect()
+}
+
+/// The account this backend reads, configured or derived.
+///
+/// Several mail accounts and no `pimdir.account` errors as
+/// `store-account-ambiguous` rather than guess; a name a store with
+/// collections lacks errors as `store-account-unknown`, not read as empty.
+fn resolve_account(store: &PimdirReader, configured: Option<String>) -> Result<Option<String>> {
+    if let Some(account) = configured {
+        let held = store
+            .accounts_of(None)
+            .map_err(pimdir_error)
+            .context("List pimdir accounts")?;
+        let named = Some(account.as_str());
+        if !held.is_empty() && !held.iter().any(|held| held.as_deref() == named) {
+            let message = format!(
+                "The pimdir store holds no account `{account}`; check `pimdir.account`, \
+                 or run a sync of that account"
+            );
+            return Err(CodedError::new(ErrorCode::StoreAccountUnknown, message).into());
+        }
+        return Ok(Some(account));
+    }
+
+    let accounts = store
+        .accounts_of(Some(MAIL_KIND))
+        .map_err(pimdir_error)
+        .context("List pimdir accounts")?;
+
+    match accounts.as_slice() {
+        [] | [_] => Ok(accounts.into_iter().next().flatten()),
+        _ => {
+            let names: Vec<&str> = accounts
+                .iter()
+                .map(|account| account.as_deref().unwrap_or("<ungrouped>"))
+                .collect();
+            let message = format!(
+                "The pimdir store holds several accounts of mail ({}); name one with \
+                 `pimdir.account`",
+                names.join(", "),
+            );
+            Err(CodedError::new(ErrorCode::StoreAccountAmbiguous, message).into())
+        }
+    }
+}
+
+/// The handle of the row `id` of the store `identity`, as `pimdir queue
+/// list` and `pimdir status` print it.
+pub(crate) fn handle(identity: &PimdirStoreIdentity, id: i64) -> String {
+    PimdirActionHandle {
+        id,
+        store: Some(identity.clone()),
+    }
+    .to_string()
 }
