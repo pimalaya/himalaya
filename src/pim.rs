@@ -5,8 +5,9 @@
 //! of the backends the libraries bind (IMAP, JMAP, Gmail, Graph, Maildir,
 //! mbox, and pimdir in Himalaya) before the command.
 //!
-//! Its secrets are resolved ahead, the configuration converted by hand,
-//! and the contract's answers converted into Himalaya's output.
+//! The configuration is converted by hand, each secret keyed for its
+//! binding to ask the App's secret module when its session opens, and the
+//! contract's answers converted into Himalaya's output.
 //!
 //! The storage a command reaches is the one [`Resolution`] picks, so
 //! `--backend` and the refusals stay the unified commands'; the auto-reply
@@ -14,6 +15,14 @@
 
 #[cfg(feature = "mbox")]
 use std::env;
+#[cfg(any(
+    feature = "imap",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph",
+    feature = "smtp"
+))]
+use std::mem;
 #[cfg(feature = "smtp")]
 use std::net::Ipv4Addr;
 use std::{fmt, iter, sync::Arc};
@@ -85,8 +94,6 @@ use io_pim::mail::{
 };
 #[cfg(any(feature = "imap", feature = "smtp"))]
 use io_pim::sasl::{PimSasl, PimSaslUser};
-#[cfg(network)]
-use io_pim::secret::{PimSecret, PimSecretMemo};
 use io_pim::{
     error::{self as pim, PimError, PimErrorCode},
     mail::{
@@ -111,8 +118,6 @@ use pimalaya_cli::{
     printer::Printer,
     sanitize,
 };
-#[cfg(network)]
-use pimalaya_config::secret::{Secret, SecretResolver};
 use schemars::JsonSchema;
 use serde::Serialize;
 #[cfg(any(feature = "imap", feature = "jmap", feature = "smtp"))]
@@ -183,6 +188,8 @@ use crate::{
         vacation::cli::VacationCommand,
     },
 };
+#[cfg(network)]
+use crate::{app::secret::SecretHost, net, secret};
 #[cfg(feature = "imap")]
 use crate::{config::imap::ImapConfig, imap::id::resolve_auto_id_params};
 #[cfg(feature = "jmap")]
@@ -190,8 +197,6 @@ use crate::{
     config::jmap::{JmapAuthConfig, JmapConfig},
     jmap::cli::jmap_account_open,
 };
-#[cfg(network)]
-use crate::{net, secret};
 
 /// The size each read buffer starts at, in octets.
 const BUFFER_SIZE: usize = 16 * 1024;
@@ -889,10 +894,6 @@ pub struct Opened {
     app: App<'static>,
     #[cfg(feature = "smtp")]
     limit: usize,
-    #[cfg(feature = "smtp")]
-    resolver: SecretResolver,
-    #[cfg(feature = "smtp")]
-    memo: Arc<PimSecretMemo>,
 }
 
 impl Opened {
@@ -1598,7 +1599,7 @@ fn deliver(
     #[cfg(feature = "smtp")]
     let mut smtp = match smtp {
         Some(config) => {
-            let (smtp, view) = smtp_backend(config, &mut opened.resolver, &opened.memo)?;
+            let (smtp, view) = smtp_backend(config, &mut opened.app.modules.secret)?;
             let profile = smtp_profile(view)?;
             if let Err(NetProfileAddError::Exists(_)) =
                 opened.app.modules.net.profile_add(net::SMTP, profile)
@@ -1686,8 +1687,8 @@ async fn send(
 /// for the auto-reply the backend keeping it.
 ///
 /// Refuses first the first of `capabilities` it does not serve (and
-/// `--no-save` when `no_copy` and its sender keeps a copy anyway). The
-/// secrets are resolved ahead, the configuration converted by hand.
+/// `--no-save` when `no_copy` and its sender keeps a copy anyway). Each
+/// secret is keyed in the account's [`SecretHost`], kept by the App.
 fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> Result<Opened> {
     let (config, name, mut account_config) = resolve_account(session.config_paths, session.name)?;
     let resolution = Resolution::of(&name, &account_config, session.backend);
@@ -1705,14 +1706,16 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
 
     let logins = logins(&account_config);
     #[cfg(network)]
-    let (resolver, memo) = (SecretResolver::new(), Arc::<PimSecretMemo>::default());
-    #[cfg(any(
-        feature = "imap",
-        feature = "jmap",
-        feature = "gmail",
-        feature = "msgraph"
-    ))]
-    let mut resolver = resolver;
+    #[cfg_attr(
+        not(any(
+            feature = "imap",
+            feature = "jmap",
+            feature = "gmail",
+            feature = "msgraph"
+        )),
+        allow(unused_mut)
+    )]
+    let mut secrets = SecretHost::default();
     #[cfg(feature = "smtp")]
     let smtp = account_config.smtp.take();
 
@@ -1728,7 +1731,7 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         Some(Backend::Jmap) => {
             let config = account_config.jmap.take();
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `jmap`"))?;
-            let (jmap, app) = jmap_backend(config, &mut resolver, &memo)?;
+            let (jmap, app) = jmap_backend(config, &mut secrets)?;
             let limit = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
             (Some(Storage::Jmap(Box::new(jmap))), app, limit)
         }
@@ -1736,14 +1739,14 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         Some(Backend::Imap) => {
             let config = account_config.imap.take();
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `imap`"))?;
-            let (imap, app) = imap_backend(config, &mut resolver, &memo)?;
+            let (imap, app) = imap_backend(config, &mut secrets)?;
             (Some(Storage::Imap(imap)), app, 2 * IMAP_MAX_MESSAGE_LEN)
         }
         #[cfg(feature = "gmail")]
         Some(Backend::Gmail) => {
             let config = account_config.gmail.take();
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `gmail`"))?;
-            let (gmail, app) = gmail_backend(config, &mut resolver, &memo)?;
+            let (gmail, app) = gmail_backend(config, &mut secrets)?;
             let limit = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
             (Some(Storage::Gmail(Box::new(gmail))), app, limit)
         }
@@ -1765,7 +1768,7 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         Some(Backend::Msgraph) => {
             let config = account_config.msgraph.take();
             let config = config.ok_or_else(|| anyhow!("Account `{name}` has no `msgraph`"))?;
-            let (msgraph, app) = msgraph_backend(config, &mut resolver, &memo)?;
+            let (msgraph, app) = msgraph_backend(config, &mut secrets)?;
             let limit = 16 * HTTP_DEFAULT_MAX_HEADERS_LEN;
             (Some(Storage::Msgraph(Box::new(msgraph))), app, limit)
         }
@@ -1773,6 +1776,10 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
     };
 
     app.buffers = ReadBuffers::new(BUFFER_SIZE, limit);
+    #[cfg(network)]
+    {
+        app.modules.secret = secrets;
+    }
     let account = Account {
         logins,
         ..Account::from(config).merge(Account::from(account_config))
@@ -1788,10 +1795,6 @@ fn open(session: SessionAccount, capabilities: &[Capability], no_copy: bool) -> 
         app,
         #[cfg(feature = "smtp")]
         limit,
-        #[cfg(feature = "smtp")]
-        resolver,
-        #[cfg(feature = "smtp")]
-        memo,
     })
 }
 
@@ -1893,31 +1896,29 @@ pub fn mbox_backend(config: MboxConfig) -> MboxPimBackend {
 /// The library configuration of an `imap` block, with the App on its
 /// network settings.
 ///
-/// The SASL secret and the proxy password are resolved up front in the
-/// account's `resolver`, none over a unix socket.
+/// The proxy password is resolved up front in the account's `secrets`,
+/// the SASL secret keyed there for the session to ask, none over a unix
+/// socket.
 #[cfg(feature = "imap")]
 fn imap_backend(
     config: ImapConfig,
-    resolver: &mut SecretResolver,
-    memo: &Arc<PimSecretMemo>,
+    secrets: &mut SecretHost,
 ) -> Result<(ImapPimBackend, App<'static>)> {
     let server = parse_imap_server(&config.server)?;
     let sasl = config.sasl.filter(|_| server.scheme() != "unix");
     let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
-    let secrets = sasl.as_ref().and_then(SaslConfig::secret);
-    secret::resolve(resolver, secrets.into_iter().chain(password))?;
+    secret::resolve(&mut secrets.resolver, password)?;
 
     let backend = NetBackend {
         profile: NetProfile::default(),
         tls: &config.tls,
         proxy: config.proxy.as_ref(),
     };
-    let view = net::view([backend], resolver)?;
+    let view = net::view([backend], &secrets.resolver)?;
 
     let auto_id = resolve_auto_id_params(&config.id)?;
-    let sasl = sasl.map(|sasl| pim_sasl(sasl, resolver, memo));
     let config = ImapPimConfig {
-        sasl: sasl.transpose()?,
+        sasl: sasl.map(|sasl| pim_sasl(sasl, secrets)),
         transport: ImapSessionTransport::from_url(&server)?,
         session: ImapSessionOpenOptions {
             starttls: config.starttls,
@@ -1934,15 +1935,19 @@ fn imap_backend(
 }
 
 /// Opens the session of an `imap` block through its binding, for the raw
-/// `imap` commands and `account check`, its secrets resolved in `resolver`.
+/// `imap` commands and `account check`.
+///
+/// The account's `secrets` are lent to its App as [`secrets_lent`] does.
 #[cfg(feature = "imap")]
 pub fn imap_open(
     config: ImapConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<(ImapPimBackend, App<'static>)> {
-    let (mut imap, mut app) = imap_backend(config, resolver, &Arc::default())?;
+    let (mut imap, mut app) = imap_backend(config, secrets)?;
     app.buffers = ReadBuffers::new(BUFFER_SIZE, 2 * IMAP_MAX_MESSAGE_LEN);
-    app.run(|io| imap.session(io)).map_err(report)?;
+    secrets_lent(&mut app, secrets, |app| {
+        app.run(|io| imap.session(io)).map(drop)
+    })?;
     Ok((imap, app))
 }
 
@@ -1954,16 +1959,18 @@ pub fn parse_imap_server(server: &str) -> Result<Url> {
 }
 
 /// Opens the session of an `smtp` block through its binding, for the raw
-/// `smtp` commands and `account check`, its secrets resolved in `resolver`.
+/// `smtp` commands and `account check`.
+///
+/// The account's `secrets` are lent to its App as [`secrets_lent`] does.
 #[cfg(feature = "smtp")]
 pub fn smtp_open(
     config: SmtpConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<(App<'static>, SmtpSession, SmtpSessionOpenData)> {
-    let (smtp, view) = smtp_backend(config, resolver, &Arc::default())?;
+    let (smtp, view) = smtp_backend(config, secrets)?;
     let mut app = App::open(view);
     app.buffers = ReadBuffers::new(BUFFER_SIZE, 2 * SMTP_MAX_REPLY_LEN);
-    let (session, data) = app.run(|io| smtp.session(io)).map_err(report)?;
+    let (session, data) = secrets_lent(&mut app, secrets, |app| app.run(|io| smtp.session(io)))?;
     Ok((app, session, data))
 }
 
@@ -1979,26 +1986,21 @@ pub fn parse_smtp_server(server: &str) -> Result<Url> {
 /// The library configuration of an `smtp` block, greeting as 127.0.0.1,
 /// with the network settings of its [`net::SMTP`] profile.
 ///
-/// Its secrets are resolved in the account's `resolver`, a command the
-/// storage ran not run again, none over a unix socket.
+/// Its proxy password is resolved in the account's `secrets`, a command
+/// the storage ran not run again, its SASL secret keyed there for the
+/// session to ask, none over a unix socket.
 #[cfg(feature = "smtp")]
-fn smtp_backend(
-    config: SmtpConfig,
-    resolver: &mut SecretResolver,
-    memo: &Arc<PimSecretMemo>,
-) -> Result<(SmtpPimBackend, NetView)> {
+fn smtp_backend(config: SmtpConfig, secrets: &mut SecretHost) -> Result<(SmtpPimBackend, NetView)> {
     let server = parse_smtp_server(&config.server)?;
-    let sasl = config.sasl.as_ref().filter(|_| server.scheme() != "unix");
     let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
-    let secrets = sasl.and_then(SaslConfig::secret);
-    secret::resolve(resolver, secrets.into_iter().chain(password))?;
+    secret::resolve(&mut secrets.resolver, password)?;
 
     let backend = NetBackend {
         profile: net::SMTP,
         tls: &config.tls,
         proxy: config.proxy.as_ref(),
     };
-    let view = net::view([backend], resolver)?;
+    let view = net::view([backend], &secrets.resolver)?;
 
     let sasl = config.sasl.filter(|_| server.scheme() != "unix");
     let backend = SmtpPimBackend {
@@ -2010,9 +2012,7 @@ fn smtp_backend(
             profile: net::SMTP,
             ..Default::default()
         },
-        sasl: sasl
-            .map(|sasl| pim_sasl(sasl, resolver, memo))
-            .transpose()?,
+        sasl: sasl.map(|sasl| pim_sasl(sasl, secrets)),
     };
     Ok((backend, view))
 }
@@ -2036,35 +2036,29 @@ fn smtp_profile(mut view: NetView) -> Result<NetProfileView> {
 /// The library configuration of a `jmap` block, with the App on its
 /// network settings.
 ///
-/// Its secret and the proxy password are resolved up front in the
-/// account's `resolver`.
+/// The proxy password is resolved up front in the account's `secrets`,
+/// the secret of the credentials keyed there for the session to ask.
 #[cfg(feature = "jmap")]
 fn jmap_backend(
     config: JmapConfig,
-    resolver: &mut SecretResolver,
-    memo: &Arc<PimSecretMemo>,
+    secrets: &mut SecretHost,
 ) -> Result<(JmapPimBackend, App<'static>)> {
     let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
-    let (JmapAuthConfig::Header(token)
-    | JmapAuthConfig::Bearer { token }
-    | JmapAuthConfig::Basic {
-        password: token, ..
-    }) = &config.auth;
-    secret::resolve(resolver, iter::once(token).chain(password))?;
+    secret::resolve(&mut secrets.resolver, password)?;
 
     let backend = NetBackend {
         profile: NetProfile::default(),
         tls: &config.tls,
         proxy: config.proxy.as_ref(),
     };
-    let view = net::view([backend], resolver)?;
+    let view = net::view([backend], &secrets.resolver)?;
 
     let auth = match config.auth {
-        JmapAuthConfig::Header(token) => JmapPimAuth::Header(pim_secret(token, resolver, memo)?),
-        JmapAuthConfig::Bearer { token } => JmapPimAuth::Bearer(pim_secret(token, resolver, memo)?),
+        JmapAuthConfig::Header(token) => JmapPimAuth::Header(secrets.key(token)),
+        JmapAuthConfig::Bearer { token } => JmapPimAuth::Bearer(secrets.key(token)),
         JmapAuthConfig::Basic { username, password } => JmapPimAuth::Basic {
             username,
-            password: pim_secret(password, resolver, memo)?,
+            password: secrets.key(password),
         },
     };
 
@@ -2081,15 +2075,19 @@ fn jmap_backend(
 }
 
 /// Reads the session of a `jmap` block through its binding, for the raw
-/// `jmap` commands and `account check`, its secrets resolved in `resolver`.
+/// `jmap` commands and `account check`.
+///
+/// The account's `secrets` are lent to its App as [`secrets_lent`] does.
 #[cfg(feature = "jmap")]
 pub fn jmap_open(
     config: JmapConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<(JmapPimBackend, App<'static>)> {
-    let (mut jmap, mut app) = jmap_backend(config, resolver, &Arc::default())?;
+    let (mut jmap, mut app) = jmap_backend(config, secrets)?;
     app.buffers = ReadBuffers::new(BUFFER_SIZE, 16 * HTTP_DEFAULT_MAX_HEADERS_LEN);
-    app.run(|io| jmap.session(io)).map_err(report)?;
+    secrets_lent(&mut app, secrets, |app| {
+        app.run(|io| jmap.session(io)).map(drop)
+    })?;
     Ok((jmap, app))
 }
 
@@ -2103,26 +2101,25 @@ pub fn parse_jmap_server(server: &str) -> Result<Url> {
 /// The library configuration of a `gmail` block, with the App on its
 /// network settings.
 ///
-/// Its token and the proxy password are resolved up front in the
-/// account's `resolver`.
+/// The proxy password is resolved up front in the account's `secrets`,
+/// the token keyed there for the session to ask.
 #[cfg(feature = "gmail")]
 fn gmail_backend(
     config: GmailConfig,
-    resolver: &mut SecretResolver,
-    memo: &Arc<PimSecretMemo>,
+    secrets: &mut SecretHost,
 ) -> Result<(GmailPimBackend, App<'static>)> {
     let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
-    secret::resolve(resolver, [&config.auth.token].into_iter().chain(password))?;
+    secret::resolve(&mut secrets.resolver, password)?;
 
     let backend = NetBackend {
         profile: NetProfile::default(),
         tls: &config.tls,
         proxy: config.proxy.as_ref(),
     };
-    let view = net::view([backend], resolver)?;
+    let view = net::view([backend], &secrets.resolver)?;
 
     let config = GmailPimConfig {
-        token: pim_secret(config.auth.token, resolver, memo)?,
+        token: secrets.key(config.auth.token),
         user_id: config.user_id,
         alpn: config.alpn,
     };
@@ -2139,40 +2136,43 @@ fn gmail_backend(
 
 /// Builds the session of a `gmail` block through its binding, no request
 /// sent, for the raw `gmail` commands, `vacation` and `account check`.
+///
+/// The account's `secrets` are lent to its App as [`secrets_lent`] does.
 #[cfg(feature = "gmail")]
 pub fn gmail_open(
     config: GmailConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<(GmailPimBackend, App<'static>)> {
-    let (mut gmail, mut app) = gmail_backend(config, resolver, &Arc::default())?;
+    let (mut gmail, mut app) = gmail_backend(config, secrets)?;
     app.buffers = ReadBuffers::new(BUFFER_SIZE, 16 * HTTP_DEFAULT_MAX_HEADERS_LEN);
-    app.run(|io| gmail.session(io)).map_err(report)?;
+    secrets_lent(&mut app, secrets, |app| {
+        app.run(|io| gmail.session(io)).map(drop)
+    })?;
     Ok((gmail, app))
 }
 
 /// The library configuration of an `msgraph` block, with the App on its
 /// network settings.
 ///
-/// Its token and the proxy password are resolved up front in the
-/// account's `resolver`.
+/// The proxy password is resolved up front in the account's `secrets`,
+/// the token keyed there for the session to ask.
 #[cfg(feature = "msgraph")]
 fn msgraph_backend(
     config: MsgraphConfig,
-    resolver: &mut SecretResolver,
-    memo: &Arc<PimSecretMemo>,
+    secrets: &mut SecretHost,
 ) -> Result<(MsgraphPimBackend, App<'static>)> {
     let password = config.proxy.as_ref().and_then(|p| p.password.as_ref());
-    secret::resolve(resolver, [&config.auth.token].into_iter().chain(password))?;
+    secret::resolve(&mut secrets.resolver, password)?;
 
     let backend = NetBackend {
         profile: NetProfile::default(),
         tls: &config.tls,
         proxy: config.proxy.as_ref(),
     };
-    let view = net::view([backend], resolver)?;
+    let view = net::view([backend], &secrets.resolver)?;
 
     let config = MsgraphPimConfig {
-        token: pim_secret(config.auth.token, resolver, memo)?,
+        token: secrets.key(config.auth.token),
         user_id: config.user_id,
         alpn: config.alpn,
     };
@@ -2189,65 +2189,65 @@ fn msgraph_backend(
 
 /// Builds the session of an `msgraph` block through its binding, no
 /// request sent, for the raw `msgraph` commands and `account check`.
+///
+/// The account's `secrets` are lent to its App as [`secrets_lent`] does.
 #[cfg(feature = "msgraph")]
 pub fn msgraph_open(
     config: MsgraphConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<(MsgraphPimBackend, App<'static>)> {
-    let (mut msgraph, mut app) = msgraph_backend(config, resolver, &Arc::default())?;
+    let (mut msgraph, mut app) = msgraph_backend(config, secrets)?;
     app.buffers = ReadBuffers::new(BUFFER_SIZE, 16 * HTTP_DEFAULT_MAX_HEADERS_LEN);
-    app.run(|io| msgraph.session(io)).map_err(report)?;
+    secrets_lent(&mut app, secrets, |app| {
+        app.run(|io| msgraph.session(io)).map(drop)
+    })?;
     Ok((msgraph, app))
 }
 
-/// The contract's view of a secret, the value of a command, resolved,
-/// kept in the account's memo.
-#[cfg(network)]
-fn pim_secret(
-    secret: Secret,
-    resolver: &SecretResolver,
-    memo: &Arc<PimSecretMemo>,
-) -> Result<PimSecret> {
-    Ok(match &secret {
-        Secret::Raw(raw) => PimSecret::Raw(raw.clone()),
-        Secret::Command(command) => {
-            let value = secret::get(resolver, &secret)?;
-            let memo = memo.clone();
-            let mut values = memo
-                .lock()
-                .map_err(|_| anyhow!("The secret memo is poisoned"))?;
-            values.insert(command.argv(), value);
-            drop(values);
-            let argv = command.argv();
-            PimSecret::Command { argv, memo }
-        }
-    })
+/// Runs `open` on `app` holding the account's `secrets`.
+///
+/// They stay with the App once it succeeds, for a session opened again to
+/// ask, and come back when it fails, for the next backend of the account.
+#[cfg(any(
+    feature = "imap",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph",
+    feature = "smtp"
+))]
+fn secrets_lent<T>(
+    app: &mut App<'static>,
+    secrets: &mut SecretHost,
+    open: impl FnOnce(&mut App<'static>) -> pim::Result<T>,
+) -> Result<T> {
+    app.modules.secret = mem::take(secrets);
+    let opened = open(app);
+    if opened.is_err() {
+        *secrets = mem::take(&mut app.modules.secret);
+    }
+    opened.map_err(report)
 }
 
-/// The contract's view of a `sasl` block, its secret as [`pim_secret`]
-/// gives it.
+/// The contract's view of a `sasl` block, its secret keyed in the
+/// account's `secrets`.
 #[cfg(any(feature = "imap", feature = "smtp"))]
-fn pim_sasl(
-    sasl: SaslConfig,
-    resolver: &SecretResolver,
-    memo: &Arc<PimSecretMemo>,
-) -> Result<PimSasl> {
-    let user = |username, secret| -> Result<PimSaslUser> {
-        let secret = pim_secret(secret, resolver, memo)?;
-        Ok(PimSaslUser { username, secret })
+fn pim_sasl(sasl: SaslConfig, secrets: &mut SecretHost) -> PimSasl {
+    let mut user = |username, secret| PimSaslUser {
+        username,
+        secret: secrets.key(secret),
     };
 
-    Ok(match sasl {
+    match sasl {
         SaslConfig::Anonymous(c) => PimSasl::Anonymous(c.message),
-        SaslConfig::Login(c) => PimSasl::Login(user(c.username, c.password)?),
+        SaslConfig::Login(c) => PimSasl::Login(user(c.username, c.password)),
         SaslConfig::Plain(c) => PimSasl::Plain {
             authzid: c.authzid,
-            user: user(c.authcid, c.passwd)?,
+            user: user(c.authcid, c.passwd),
         },
-        SaslConfig::Oauthbearer(c) => PimSasl::Oauthbearer(user(c.username, c.token)?),
-        SaslConfig::Xoauth2(c) => PimSasl::Xoauth2(user(c.username, c.token)?),
-        SaslConfig::ScramSha256(c) => PimSasl::ScramSha256(user(c.username, c.password)?),
-    })
+        SaslConfig::Oauthbearer(c) => PimSasl::Oauthbearer(user(c.username, c.token)),
+        SaslConfig::Xoauth2(c) => PimSasl::Xoauth2(user(c.username, c.token)),
+        SaslConfig::ScramSha256(c) => PimSasl::ScramSha256(user(c.username, c.password)),
+    }
 }
 
 /// Himalaya's item errors of the contract's, under its codes.
@@ -2588,10 +2588,9 @@ Page:     1, envelopes 1 to 2, the last
         };
 
         use io_jmap::client::JmapRun;
-        use pimalaya_config::secret::SecretResolver;
         use serde_json::json;
 
-        use crate::config::jmap::JmapConfig;
+        use crate::{app::secret::SecretHost, config::jmap::JmapConfig};
 
         fn answer(listener: TcpListener, body: String, accepted: Arc<AtomicUsize>) {
             for stream in listener.incoming() {
@@ -2640,7 +2639,7 @@ Page:     1, envelopes 1 to 2, the last
         let config = format!("server = \"{api_url}/session\"\nauth.header.command = {command:?}\n");
         let config: JmapConfig = toml::from_str(&config).unwrap();
 
-        let (mut jmap, mut app) = super::jmap_open(config, &mut SecretResolver::new()).unwrap();
+        let (mut jmap, mut app) = super::jmap_open(config, &mut SecretHost::default()).unwrap();
         let state = jmap.session.as_mut().unwrap();
         for blob in ["B1", "B2"] {
             let url = url::Url::parse(&format!("{blob_url}/download/A/{blob}")).unwrap();

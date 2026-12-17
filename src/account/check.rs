@@ -21,8 +21,17 @@ use pimalaya_cli::{
 };
 #[cfg(network)]
 use pimalaya_config::net::{RustlsCryptoConfig, TlsConfig, TlsProviderConfig};
-use pimalaya_config::secret::SecretResolver;
+#[cfg(any(
+    feature = "imap",
+    feature = "jmap",
+    feature = "gmail",
+    feature = "msgraph",
+    feature = "smtp"
+))]
+use std::mem;
 
+#[cfg(network)]
+use crate::app::secret::SecretHost;
 #[cfg(feature = "imap")]
 use crate::config::imap::ImapConfig;
 use crate::{cli::resolve_account, error::ErrorCode, unified::backend::Backend};
@@ -69,24 +78,14 @@ impl AccountCheckCommand {
         )]
         let mut backends: Vec<BackendCheck<ErrorCode>> = Vec::new();
 
-        #[cfg_attr(
-            not(any(
-                feature = "imap",
-                feature = "jmap",
-                feature = "gmail",
-                feature = "msgraph",
-                feature = "smtp",
-                feature = "sieve"
-            )),
-            allow(unused_mut, unused_variables)
-        )]
-        let mut resolver = SecretResolver::new();
+        #[cfg(network)]
+        let mut secrets = SecretHost::default();
 
         #[cfg(feature = "imap")]
         if backend.allows_imap()
             && let Some(imap_config) = &account_config.imap
         {
-            let result = connect_imap(imap_config, &mut resolver);
+            let result = connect_imap(imap_config, &mut secrets);
             let encrypted = crate::pim::parse_imap_server(&imap_config.server)
                 .is_ok_and(|server| server.scheme() == "imaps" || imap_config.starttls);
             backends.push(check(
@@ -100,7 +99,7 @@ impl AccountCheckCommand {
         if backend.allows_jmap()
             && let Some(jmap_config) = &account_config.jmap
         {
-            let result = connect_jmap(jmap_config, &mut resolver);
+            let result = connect_jmap(jmap_config, &mut secrets);
             let encrypted = crate::pim::parse_jmap_server(&jmap_config.server)
                 .is_ok_and(|server| server.scheme() == "https");
             backends.push(check(
@@ -114,7 +113,7 @@ impl AccountCheckCommand {
         if backend.allows_gmail()
             && let Some(gmail_config) = &account_config.gmail
         {
-            let result = connect_gmail(gmail_config, &mut resolver);
+            let result = connect_gmail(gmail_config, &mut secrets);
             backends.push(check("gmail", result, tls_check(&gmail_config.tls, true)));
         }
 
@@ -122,7 +121,7 @@ impl AccountCheckCommand {
         if backend.allows_msgraph()
             && let Some(msgraph_config) = &account_config.msgraph
         {
-            let result = connect_msgraph(msgraph_config, &mut resolver);
+            let result = connect_msgraph(msgraph_config, &mut secrets);
             backends.push(check(
                 "msgraph",
                 result,
@@ -156,7 +155,7 @@ impl AccountCheckCommand {
         if backend.allows_smtp()
             && let Some(smtp_config) = &account_config.smtp
         {
-            let result = connect_smtp(smtp_config, &mut resolver);
+            let result = connect_smtp(smtp_config, &mut secrets);
             let encrypted = crate::pim::parse_smtp_server(&smtp_config.server)
                 .is_ok_and(|server| server.scheme() == "smtps" || smtp_config.starttls);
             backends.push(check(
@@ -170,7 +169,7 @@ impl AccountCheckCommand {
         if backend.allows_sieve()
             && let Some(sieve_config) = &account_config.sieve
         {
-            let result = connect_sieve(sieve_config, &mut resolver);
+            let result = connect_sieve(sieve_config, &mut secrets.resolver);
             let encrypted = crate::sieve::client::parse_sieve_server(&sieve_config.server)
                 .is_ok_and(|server| {
                     let starttls = sieve_config.starttls.unwrap_or(server.scheme() == "sieve");
@@ -205,36 +204,41 @@ impl AccountCheckCommand {
     }
 }
 
-/// Opens an authenticated IMAP session through the binding and drops it.
+/// Opens an authenticated IMAP session through the binding and drops it,
+/// the account's `secrets` taken back for the next backend.
 #[cfg(feature = "imap")]
-fn connect_imap(imap_config: &ImapConfig, resolver: &mut SecretResolver) -> Result<()> {
-    crate::pim::imap_open(imap_config.clone(), resolver)?;
+fn connect_imap(imap_config: &ImapConfig, secrets: &mut SecretHost) -> Result<()> {
+    let (_, mut app) = crate::pim::imap_open(imap_config.clone(), secrets)?;
+    *secrets = mem::take(&mut app.modules.secret);
     Ok(())
 }
 
-/// Reads the JMAP session object through the binding.
+/// Reads the JMAP session object through the binding, the account's
+/// `secrets` taken back for the next backend.
 #[cfg(feature = "jmap")]
 fn connect_jmap(
     jmap_config: &crate::config::jmap::JmapConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<()> {
-    crate::pim::jmap_open(jmap_config.clone(), resolver)?;
+    let (_, mut app) = crate::pim::jmap_open(jmap_config.clone(), secrets)?;
+    *secrets = mem::take(&mut app.modules.secret);
     Ok(())
 }
 
 /// Builds the Gmail session through the binding and fetches the account
-/// profile.
+/// profile, the account's `secrets` taken back for the next backend.
 #[cfg(feature = "gmail")]
 fn connect_gmail(
     gmail_config: &crate::config::gmail::GmailConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<()> {
     use io_free::run::Run;
     use io_gmail::v1::client::GmailRun;
 
     use crate::pim::{gmail_open, report};
 
-    let (mut gmail, mut app) = gmail_open(gmail_config.clone(), resolver)?;
+    let (mut gmail, mut app) = gmail_open(gmail_config.clone(), secrets)?;
+    *secrets = mem::take(&mut app.modules.secret);
     let session = app.run(|io| gmail.session(io)).map_err(report)?;
     app.gmail_profile_get(session)?;
 
@@ -242,18 +246,19 @@ fn connect_gmail(
 }
 
 /// Builds the Microsoft Graph session through the binding and fetches the
-/// signed-in user.
+/// signed-in user, the `secrets` taken back for the next backend.
 #[cfg(feature = "msgraph")]
 fn connect_msgraph(
     msgraph_config: &crate::config::msgraph::MsgraphConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<()> {
     use io_free::run::Run;
     use io_msgraph::v1::client::MsgraphRun;
 
     use crate::pim::{msgraph_open, report};
 
-    let (mut msgraph, mut app) = msgraph_open(msgraph_config.clone(), resolver)?;
+    let (mut msgraph, mut app) = msgraph_open(msgraph_config.clone(), secrets)?;
+    *secrets = mem::take(&mut app.modules.secret);
     let session = app.run(|io| msgraph.session(io)).map_err(report)?;
     app.msgraph_user_get(session)?;
 
@@ -325,13 +330,15 @@ fn connect_pimdir(pimdir_config: &crate::config::pimdir::PimdirConfig) -> Result
         .with_context(|| format!("Probe pimdir store `{}`", pimdir_config.root.display()))
 }
 
-/// Opens an authenticated SMTP session through the binding and drops it.
+/// Opens an authenticated SMTP session through the binding and drops it,
+/// the account's `secrets` taken back for the next backend.
 #[cfg(feature = "smtp")]
 fn connect_smtp(
     smtp_config: &crate::config::smtp::SmtpConfig,
-    resolver: &mut SecretResolver,
+    secrets: &mut SecretHost,
 ) -> Result<()> {
-    crate::pim::smtp_open(smtp_config.clone(), resolver)?;
+    let (mut app, _, _) = crate::pim::smtp_open(smtp_config.clone(), secrets)?;
+    *secrets = mem::take(&mut app.modules.secret);
     Ok(())
 }
 
@@ -339,7 +346,7 @@ fn connect_smtp(
 #[cfg(feature = "sieve")]
 fn connect_sieve(
     sieve_config: &crate::config::sieve::SieveConfig,
-    resolver: &mut SecretResolver,
+    resolver: &mut pimalaya_config::secret::SecretResolver,
 ) -> Result<()> {
     let _client = crate::sieve::client::SieveClient::new(sieve_config.clone(), resolver)?;
     Ok(())

@@ -969,7 +969,6 @@ dependencies = [
 [[package]]
 name = "io-gmail"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-gmail?branch=coroutine-v2#aace8452356d2707517e0a4fbced05c5db622adb"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -977,7 +976,6 @@ dependencies = [
  "io-http",
  "io-net",
  "io-pim",
- "io-process",
  "io-time",
  "log",
  "mime-rs",
@@ -1007,7 +1005,6 @@ dependencies = [
 [[package]]
 name = "io-imap"
 version = "0.12.0"
-source = "git+https://github.com/pimalaya/io-imap?branch=coroutine-v2#e18b001fbabdb34e5e773dae7f8fa2f869b7e701"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1015,7 +1012,6 @@ dependencies = [
  "io-free",
  "io-net",
  "io-pim",
- "io-process",
  "io-random",
  "io-sasl",
  "io-time",
@@ -1028,7 +1024,6 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=coroutine-v2#db1cd3f69395feeb8ce946e88e15f630ff07b5b5"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1036,7 +1031,6 @@ dependencies = [
  "io-http",
  "io-net",
  "io-pim",
- "io-process",
  "log",
  "schemars",
  "secrecy",
@@ -1093,7 +1087,6 @@ dependencies = [
 [[package]]
 name = "io-msgraph"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-msgraph?branch=coroutine-v2#0f210220f28b3d935cbaa8cb0fd5d2e61422242e"
 dependencies = [
  "base64-codec",
  "chrono",
@@ -1101,7 +1094,6 @@ dependencies = [
  "io-http",
  "io-net",
  "io-pim",
- "io-process",
  "io-time",
  "log",
  "schemars",
@@ -1169,11 +1161,9 @@ dependencies = [
 [[package]]
 name = "io-pim"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim#48871cd84c3ec99231fbd9c6dddee1d762bd0e63"
 dependencies = [
  "chrono",
  "io-free",
- "io-process",
  "io-sasl",
  "mime-rs",
  "secrecy",
@@ -1258,7 +1248,6 @@ dependencies = [
 [[package]]
 name = "io-smtp"
 version = "0.10.0"
-source = "git+https://github.com/pimalaya/io-smtp?branch=coroutine-v2#13670682f6b470923661f7194cf268544ad685fd"
 dependencies = [
  "base64-codec",
  "bounded-static",
@@ -1266,7 +1255,6 @@ dependencies = [
  "io-free",
  "io-net",
  "io-pim",
- "io-process",
  "io-random",
  "io-sasl",
  "log",
@@ -1739,7 +1727,6 @@ dependencies = [
 [[package]]
 name = "pimalaya-config"
 version = "0.6.0"
-source = "git+https://github.com/pimalaya/config?branch=coroutine-v2#85d6312b157ac1eeabdcda8a2819aafc34e1e9c8"
 dependencies = [
  "io-env",
  "io-free",

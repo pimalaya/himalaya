@@ -11,11 +11,10 @@ use io_imap::{
     pim::{ImapPimBackend, imap_pim_sort_fallback},
 };
 use pimalaya_cli::printer::Printer;
-use pimalaya_config::secret::SecretResolver;
 
 use crate::{
     account::context::Account,
-    app::App,
+    app::{App, secret::SecretHost},
     config::{AccountConfig, Config},
     imap::{
         envelope::{
@@ -160,6 +159,6 @@ pub fn imap_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let opened = pim::imap_open(imap_config, &mut SecretResolver::new())?;
+    let opened = pim::imap_open(imap_config, &mut SecretHost::default())?;
     Ok((account, opened))
 }

@@ -82,4 +82,5 @@ change: rebuild-from-a-flat-yardstick
   - [x] Live parity of the raw `gmail` and `msgraph` commands, `vacation` and `account check` on the Google and Microsoft test accounts: 347 of 347 identical (2026-12-17, owner's grant)
   - [ ] Gmail settings writes (`settings vacation set`, unified `vacation set`, `settings filters create`) on their success path: the delegated token needs https://www.googleapis.com/auth/gmail.settings.basic granted to the service account in the Workspace domain-wide delegation (owner)
 - [x] Git pins and relock: io-pim master 48871cd, io-imap e18b001, io-smtp 1367068, io-jmap db1cd3f, io-gmail aace845, io-msgraph 0f21022, io-maildir 45e6ab6, io-mbox d70edbc, Himalaya 437b1e70, all pushed with CI green (2026-12-17, owner's grant)
+- [x] Secrets asked of the host: io-pim keeps `PimSecretKey`, `PimSecretGet`, `PimSecretForget` and is no_std, the bindings ask at session open, Himalaya's `secret` module answers through `SecretResolver`; parity http 332/332, local 1450/1456, Stalwart partial 1230/1230 (2026-12-17)
 - [ ] Spec fold and log

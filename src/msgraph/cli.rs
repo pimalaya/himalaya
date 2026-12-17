@@ -8,11 +8,10 @@ use clap::Subcommand;
 use io_free::run::Run;
 use io_msgraph::pim::MsgraphPimBackend;
 use pimalaya_cli::printer::Printer;
-use pimalaya_config::secret::SecretResolver;
 
 use crate::{
     account::context::Account,
-    app::App,
+    app::{App, secret::SecretHost},
     config::{AccountConfig, Config},
     msgraph::{
         attachments::cli::MsgraphAttachmentsCommand, mail_folders::cli::MsgraphMailFoldersCommand,
@@ -92,6 +91,6 @@ pub fn msgraph_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let opened = pim::msgraph_open(msgraph_config, &mut SecretResolver::new())?;
+    let opened = pim::msgraph_open(msgraph_config, &mut SecretHost::default())?;
     Ok((account, opened))
 }

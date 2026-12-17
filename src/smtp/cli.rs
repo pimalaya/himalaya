@@ -9,11 +9,10 @@ use anyhow::{Result, anyhow};
 use clap::Subcommand;
 use io_smtp::client::SmtpSession;
 use pimalaya_cli::printer::Printer;
-use pimalaya_config::secret::SecretResolver;
 
 use crate::{
     account::context::Account,
-    app::App,
+    app::{App, secret::SecretHost},
     config::{AccountConfig, Config},
     pim,
     smtp::{raw::SmtpRawCommand, send::SmtpSendCommand},
@@ -82,7 +81,7 @@ pub fn smtp_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let (app, session, data) = pim::smtp_open(smtp_config, &mut SecretResolver::new())?;
+    let (app, session, data) = pim::smtp_open(smtp_config, &mut SecretHost::default())?;
     let capabilities = data.capabilities;
     let raw = SmtpRaw {
         app,

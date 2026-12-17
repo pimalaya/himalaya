@@ -8,11 +8,10 @@ use clap::Subcommand;
 use io_free::run::Run;
 use io_gmail::pim::GmailPimBackend;
 use pimalaya_cli::printer::Printer;
-use pimalaya_config::secret::SecretResolver;
 
 use crate::{
     account::context::Account,
-    app::App,
+    app::{App, secret::SecretHost},
     config::{AccountConfig, Config},
     gmail::{
         attachments::GmailAttachmentsCommand, drafts::GmailDraftsCommand,
@@ -111,6 +110,6 @@ pub fn gmail_account_open(
         name: Some(name.to_string()),
         ..Account::from(config).merge(Account::from(account_config))
     };
-    let opened = pim::gmail_open(gmail_config, &mut SecretResolver::new())?;
+    let opened = pim::gmail_open(gmail_config, &mut SecretHost::default())?;
     Ok((account, opened))
 }
