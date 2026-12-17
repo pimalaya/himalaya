@@ -81,4 +81,5 @@ change: rebuild-from-a-flat-yardstick
   - [x] pimdir: the raw `pimdir` commands, `account check` and `account capability` on the binding store, `PimdirClient` folded into `PimdirPimBackend`, src/pimdir/client.rs deleted; offline parity 198 of 198 new cases (2026-12-17)
   - [x] Live parity of the raw `gmail` and `msgraph` commands, `vacation` and `account check` on the Google and Microsoft test accounts: 347 of 347 identical (2026-12-17, owner's grant)
   - [ ] Gmail settings writes (`settings vacation set`, unified `vacation set`, `settings filters create`) on their success path: the delegated token needs https://www.googleapis.com/auth/gmail.settings.basic granted to the service account in the Workspace domain-wide delegation (owner)
-- [ ] Git pins, relock, spec fold and log
+- [x] Git pins and relock: io-pim master 48871cd, io-imap e18b001, io-smtp 1367068, io-jmap db1cd3f, io-gmail aace845, io-msgraph 0f21022, io-maildir 45e6ab6, io-mbox d70edbc, Himalaya 437b1e70, all pushed with CI green (2026-12-17, owner's grant)
+- [ ] Spec fold and log
