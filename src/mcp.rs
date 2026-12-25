@@ -99,6 +99,7 @@ const TOOLS: &[McpTool] = &[
     McpTool::read("attachment", "download")
         .without(&["inline"])
         .fixed(&["--stdout"])
+        .about("Read one attachment part of one message.")
         .one(&["attachment-id"])
         .describe(&[(
             "attachment-id",
@@ -236,6 +237,7 @@ struct McpTool {
     fixed: &'static [&'static str],
     one: &'static [&'static str],
     describe: &'static [(&'static str, &'static str)],
+    about: Option<&'static str>,
     part: bool,
 }
 
@@ -300,6 +302,7 @@ impl McpTool {
             fixed: &[],
             one: &[],
             describe: &[],
+            about: None,
             part: false,
         }
     }
@@ -334,6 +337,15 @@ impl McpTool {
     /// where it does not hold for the tool.
     const fn describe(self, describe: &'static [(&'static str, &'static str)]) -> Self {
         Self { describe, ..self }
+    }
+
+    /// Description replacing the command line help where it names flags
+    /// the tool does not take; the fixed flags go unannounced.
+    const fn about(self, about: &'static str) -> Self {
+        Self {
+            about: Some(about),
+            ..self
+        }
     }
 
     /// The command prints one part, `{id, mime, filename, size, data}`,
@@ -432,11 +444,14 @@ impl McpToolSpec {
             let sends = tool.kind == McpToolKind::Send
                 || grammar.names().any(|name| SEND_ARGS.contains(&name));
 
-            let mut description = cmd
-                .get_long_about()
-                .or(cmd.get_about())
-                .map(ToString::to_string)
-                .unwrap_or_default();
+            let mut description = match tool.about {
+                Some(about) => about.to_string(),
+                None => cmd
+                    .get_long_about()
+                    .or(cmd.get_about())
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            };
 
             if (tool.group, tool.leaf) == ("envelope", "search")
                 && let Some(resolution) = resolution
@@ -444,7 +459,7 @@ impl McpToolSpec {
                 description.push_str(&search_options(resolution));
             }
 
-            if !fixed.is_empty() {
+            if tool.about.is_none() && !fixed.is_empty() {
                 description.push_str(&format!("\n\nAlways run with `{}`.", fixed.join(" ")));
             }
 
@@ -1117,6 +1132,27 @@ mod tests {
                 .unwrap()
                 .contains(&json!("data"))
         );
+    }
+
+    #[cfg(any(backend, feature = "smtp"))]
+    #[test]
+    fn the_download_description_speaks_of_the_tool_not_the_command_line() {
+        let description = spec("attachment_download").definition["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        assert!(
+            description.starts_with("Read one attachment part"),
+            "{description}"
+        );
+        assert!(description.contains("embedded resource"), "{description}");
+        for cli_only in ["--stdout", "to disk", "Always run with", "inline"] {
+            assert!(
+                !description.contains(cli_only),
+                "{cli_only} in {description}"
+            );
+        }
     }
 
     /// The result of tool `name` having printed `values`, as the client

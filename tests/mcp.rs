@@ -594,6 +594,15 @@ fn the_download_tool_is_listed_read_only_without_its_disk_arguments() {
     assert!(properties.get("stdout").is_none(), "{properties:?}");
     assert!(properties.get("dir").is_none(), "{properties:?}");
 
+    let description = download["description"].as_str().unwrap();
+    assert!(description.contains("embedded resource"), "{description}");
+    for cli_only in ["--stdout", "to disk", "Always run with", "inline"] {
+        assert!(
+            !description.contains(cli_only),
+            "{cli_only} in {description}"
+        );
+    }
+
     let id = &properties["attachment-id"];
     assert_eq!(id["type"], "string");
 
