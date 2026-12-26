@@ -9,7 +9,7 @@ use io_gmail::v1::rest::settings::GmailLanguageSettings;
 use pimalaya_cli::printer::Printer;
 
 use crate::gmail::{
-    client::GmailClient, settings::language::get::GmailSettingsLanguageGetOutput, settings::raw_put,
+    raw::GmailRaw, settings::language::get::GmailSettingsLanguageGetOutput, settings::raw_put,
 };
 
 /// Update the Gmail display language settings.
@@ -22,7 +22,7 @@ pub struct GmailSettingsLanguageSetCommand {
 
 impl GmailSettingsLanguageSetCommand {
     /// Applies the display language.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let settings = GmailLanguageSettings {
             display_language: self.display_language,
         };

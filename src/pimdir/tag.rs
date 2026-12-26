@@ -7,18 +7,19 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::{ArgGroup, Parser};
+use io_pim_backends::BackendKind;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     pimdir::{
-        client::PimdirClient,
         flag::parse_flag,
-        index::{PimdirMailCoverage, PimdirTagged, local_clock, parse_query},
+        index::{PimdirMailCoverage, PimdirTagged, local_clock, parse_query, tag_mail},
     },
-    unified::{backend::Backend, envelope::list::format_flags},
+    unified::envelope::list::format_flags,
 };
 
 /// Add or remove flags on every message a query matches.
@@ -61,13 +62,13 @@ impl PimdirTagCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let add = flags(&self.add)?;
         let remove = flags(&self.remove)?;
         let query = parse_query(&self.query, printer.is_json())?;
 
-        let tag = client.tag_mail(query, &add, &remove, self.dry_run, &local_clock())?;
+        let tag = tag_mail(pim, query, &add, &remove, self.dry_run, &local_clock())?;
         printer.out(PimdirTagOutput {
             account: account.name().to_string(),
             query: self.query.join(" "),
@@ -107,7 +108,7 @@ pub struct PimdirTagOutput {
 
 impl fmt::Display for PimdirTagOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Pimdir.name()));
         listing.head("Query", &self.query);
 
         for tagged in &self.tagged {

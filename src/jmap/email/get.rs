@@ -7,10 +7,12 @@ use clap::Parser;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    error::{ErrorCode, partial_when},
+    account::Account,
+    error::{code::ErrorCode, item::partial_when},
     jmap::{
-        backend::not_found_errors, client::JmapClient, email::query::JmapEmailQueryOutput, raw,
+        cli::JmapRaw,
+        email::query::JmapEmailQueryOutput,
+        raw::{self, not_found_errors},
     },
 };
 
@@ -32,7 +34,7 @@ impl JmapEmailGetCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let output = raw::get(client, "Email", Some(&self.ids))?;
 

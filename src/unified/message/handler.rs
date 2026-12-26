@@ -1,51 +1,40 @@
 //! # Message handler
 //!
-//! Where the MIME bytes a composer produced go: stdout, a mailbox, the
-//! send path, or a mailbox then the send path.
-//!
-//! [`route`] runs one of those and prints its receipt, which is what the
-//! composers want. A caller needing a richer line, `message
-//! add` naming the id it appended, calls [`apply`] and renders the
-//! [`Outcome`] itself.
+//! What became of the MIME bytes a composer produced or `message send` and
+//! `message add` took (stdout, a mailbox, the send path, or a mailbox then
+//! the send path), which [`crate::unified::run`] routes, and the receipt it
+//! prints.
 //!
 //! Under `--json`, a message neither saved nor sent comes out as a
 //! [`MessageTemplateOutput`] rather than raw bytes, so an editor can lay it
 //! out.
 
-use std::{
-    fmt,
-    io::{Write, stdout},
-};
+use std::fmt;
 
 use anyhow::{Error, Result};
 use chrono::{DateTime, FixedOffset};
-use log::debug;
 use mime::{
     header::marker::{BCC, CC, FROM, SUBJECT, TO},
     tree::cst::MimeCst,
     value::address::{MimeAddressList, MimeMailbox},
 };
-use pimalaya_cli::{output::Bytes, printer::Printer};
+use pimalaya_cli::{output::Bytes, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{self, ItemError, partial_when, write_item_errors},
+    error::{
+        item::{ItemError, partial_when, write_item_errors},
+        report,
+    },
     unified::{
         attachment::list::attachments,
-        capability::Capability,
-        client::{EmailClient, SentCopy},
-        email::{
-            address::Address,
-            envelope,
-            flag::{Flag, IanaFlag},
-        },
+        email::{address::Address, envelope},
         message::part,
     },
 };
 
-/// What [`apply`] did with the bytes.
+/// What became of the bytes.
 pub enum Outcome {
     /// Neither saved nor sent, so written to stdout.
     Stdout,
@@ -64,120 +53,17 @@ pub enum Outcome {
     Unsaved(Error),
 }
 
-/// Sends the bytes, saves them, or both, printing nothing.
-///
-/// Both asked, the send goes first so a failed send leaves no copy; a save
-/// failing after it is [`Outcome::Unsaved`], the message having gone out.
-/// With neither, the bytes go to stdout.
-pub fn apply(
-    account: &Account,
-    client: &mut EmailClient,
-    raw: Vec<u8>,
-    flags: &[Flag],
-    save: Option<&str>,
-    send: bool,
-) -> Result<Outcome> {
-    if !send && save.is_none() {
-        let mut out = stdout().lock();
-        out.write_all(&raw)?;
-        return Ok(Outcome::Stdout);
+/// Prints a message neither saved nor sent: its decoded fields under
+/// `--json`, its bytes otherwise.
+pub fn print(printer: &mut impl Printer, raw: Vec<u8>) -> Result<()> {
+    if printer.is_json() {
+        return printer.out(MessageTemplateOutput::parse(&raw)?);
     }
 
-    let mailbox = save.map(|name| account.resolve_mailbox(name));
-
-    if send && client.files_sent_copy() {
-        if let Some(mailbox) = mailbox {
-            debug!("the backend files the sent copy itself, ignoring `{mailbox}`");
-        }
-        client.send_message(None, flags, raw, false)?;
-        return Ok(Outcome::Saved {
-            id: None,
-            sent: true,
-        });
-    }
-
-    if mailbox.is_some() {
-        client.require(&[Capability::MessageAdd])?;
-    }
-
-    let copy = match send {
-        true => {
-            let sent = mailbox.or_else(|| account.mailbox_alias.get("sent").map(String::as_str));
-            client.send_message(sent, flags, raw.clone(), mailbox.is_some())?
-        }
-        false => SentCopy::Owed,
-    };
-
-    let saved_id = match (mailbox, copy) {
-        (_, SentCopy::Unfiled(err)) => return Ok(Outcome::Unsaved(err)),
-        (Some(_), SentCopy::Filed(id)) => Some(id),
-        (Some(mailbox), SentCopy::Owed) if send => match client.add_message(mailbox, flags, raw) {
-            Ok(id) => Some(id),
-            Err(err) => {
-                let context = format!("Message sent, but saving a copy to {mailbox} failed");
-                return Ok(Outcome::Unsaved(err.context(context)));
-            }
-        },
-        (Some(mailbox), SentCopy::Owed) => Some(client.add_message(mailbox, flags, raw)?),
-        (None, _) => None,
-    };
-
-    Ok(match saved_id {
-        Some(id) => Outcome::Saved { id, sent: send },
-        None => Outcome::Sent,
+    printer.out_bytes(Bytes {
+        data: raw,
+        mime: "message/rfc822".into(),
     })
-}
-
-/// Runs [`route_unprinted`] and prints the receipt it hands back.
-pub fn route(
-    printer: &mut impl Printer,
-    account: &Account,
-    client: &mut EmailClient,
-    raw: Vec<u8>,
-    save: Option<&str>,
-    send: bool,
-) -> Result<()> {
-    match route_unprinted(printer, account, client, raw, save, send)? {
-        Some(output) => output.print(printer),
-        None => Ok(()),
-    }
-}
-
-/// Runs [`apply`] saving with `\Seen` and hands back its receipt, `None`
-/// when it printed the message.
-///
-/// A save failing after the send is an item error beside `sent`.
-pub fn route_unprinted(
-    printer: &mut impl Printer,
-    account: &Account,
-    client: &mut EmailClient,
-    raw: Vec<u8>,
-    save: Option<&str>,
-    send: bool,
-) -> Result<Option<MessageRouteOutput>> {
-    if !send && save.is_none() {
-        if printer.is_json() {
-            printer.out(MessageTemplateOutput::parse(&raw)?)?;
-            return Ok(None);
-        }
-
-        printer.out_bytes(Bytes {
-            data: raw,
-            mime: "message/rfc822".into(),
-        })?;
-        return Ok(None);
-    }
-
-    let queued = client.queues_writes();
-    let outcome = apply(
-        account,
-        client,
-        raw,
-        &[Flag::from_iana(IanaFlag::Seen)],
-        save,
-        send,
-    )?;
-    Ok(MessageRouteOutput::new(outcome, queued))
 }
 
 /// The receipt of a saved or sent message.
@@ -212,7 +98,7 @@ impl MessageRouteOutput {
             Outcome::Saved { id, sent } => (id, true, sent, Vec::new()),
             Outcome::Sent => (None, false, true, Vec::new()),
             Outcome::Unsaved(err) => {
-                let errors = vec![ItemError::new(None, &error::coded(err))];
+                let errors = vec![ItemError::new(None, &report::coded(err))];
                 (None, false, true, errors)
             }
         };
@@ -256,7 +142,7 @@ impl fmt::Display for MessageRouteOutput {
         };
 
         match &self.id {
-            Some(id) => writeln!(f, "Message {id} successfully {done}")?,
+            Some(id) => writeln!(f, "Message {} successfully {done}", sanitize::text(id))?,
             None => writeln!(f, "Message successfully {done}")?,
         }
 
@@ -392,7 +278,25 @@ impl fmt::Display for MessageTemplateOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::MessageTemplateOutput;
+    use serde_json::json;
+
+    use super::{MessageRouteOutput, MessageTemplateOutput};
+
+    /// An id is the server's: it cannot drive the terminal.
+    #[test]
+    fn a_saved_id_prints_defused() {
+        let output = MessageRouteOutput {
+            id: Some("a\u{1b}[2J".into()),
+            saved: true,
+            sent: false,
+            queued: false,
+            errors: Vec::new(),
+            sending: false,
+        };
+
+        let text = "Message a\u{fffd}[2J successfully saved\n";
+        assert_eq!(output.to_string(), text);
+    }
 
     #[test]
     fn template_decodes_headers_and_body_and_quotes_names() {
@@ -411,17 +315,17 @@ mod tests {
         let json = serde_json::to_value(&template).unwrap();
         assert_eq!(
             json["from"],
-            serde_json::json!({"name": "Clément", "email": "c@example.org"})
+            json!({"name": "Clément", "email": "c@example.org"})
         );
         assert_eq!(
             json["to"],
-            serde_json::json!([
+            json!([
                 {"name": null, "email": "a@example.org"},
                 {"name": "Bob", "email": "b@example.org"},
                 {"name": "Doe, J.", "email": "j@example.org"},
             ])
         );
-        assert_eq!(json["cc"], serde_json::json!([]));
+        assert_eq!(json["cc"], json!([]));
         assert_eq!(json["subject"], "Réunion");
         assert_eq!(template.body, "à demain\n");
         assert!(template.attachments.is_empty());

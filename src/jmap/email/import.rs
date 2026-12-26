@@ -5,17 +5,19 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
-use io_jmap::rfc8621::{JMAP_MAIL_CAPABILITY, email::import::JmapEmailImportArgs};
-use pimalaya_cli::printer::Printer;
+use io_jmap::{
+    client::JmapRun,
+    rfc8621::{JMAP_MAIL_CAPABILITY, email::import::JmapEmailImportArgs},
+};
+use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
-use url::Url;
 
 use crate::{
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         error::{format_set_error, set_error},
     },
     unified::message::arg::MessageArg,
@@ -45,34 +47,27 @@ pub struct JmapEmailImportCommand {
 
 impl JmapEmailImportCommand {
     /// Uploads the message as a blob, then imports it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let data = self.message.parse()?;
 
         let session = client
-            .session()
-            .expect("session loaded by build_jmap_client");
-        let api_url = session.api_url.clone();
+            .state
+            .session
+            .as_ref()
+            .expect("session read on opening");
         let account_id = session
             .primary_accounts
             .get(JMAP_MAIL_CAPABILITY)
             .map(|s| s.as_str())
             .unwrap_or("");
-        let upload_url: Url = session
-            .upload_url
-            .replace("{accountId}", account_id)
-            .parse()?;
+        let upload_url = session
+            .resolve_upload_url(account_id)
+            .context("Resolved JMAP upload URL is invalid")?;
 
-        let blob_id = if same_authority(&api_url, &upload_url) {
-            client
-                .blob_upload(&upload_url, "message/rfc822", data)?
-                .blob_id
-        } else {
-            client
-                .auxiliary(&upload_url, |upload| {
-                    upload.blob_upload(&upload_url, "message/rfc822", data.clone())
-                })?
-                .blob_id
-        };
+        let blob_id = client
+            .app
+            .jmap_blob_upload(client.state, &upload_url, "message/rfc822", data)?
+            .blob_id;
 
         if self.upload_only {
             return printer.out(JmapEmailImportOutput { id: None, blob_id });
@@ -97,7 +92,7 @@ impl JmapEmailImportCommand {
         let mut emails = BTreeMap::new();
         emails.insert(blob_id.clone(), import);
 
-        let output = client.email_import(emails)?;
+        let output = client.app.jmap_email_import(client.state, emails)?;
 
         if let Some(err) = output.not_created.get(&blob_id) {
             let mut msg = format!("Import JMAP email from blob `{blob_id}` error");
@@ -128,12 +123,32 @@ pub(crate) struct JmapEmailImportOutput {
 impl fmt::Display for JmapEmailImportOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.id {
-            Some(id) => writeln!(f, "JMAP email successfully imported: {id}"),
-            None => writeln!(f, "JMAP blob successfully uploaded: {}", self.blob_id),
+            Some(id) => {
+                let id = sanitize::text(id);
+                writeln!(f, "JMAP email successfully imported: {id}")
+            }
+            None => {
+                let id = sanitize::text(&self.blob_id);
+                writeln!(f, "JMAP blob successfully uploaded: {id}")
+            }
         }
     }
 }
 
-fn same_authority(a: &Url, b: &Url) -> bool {
-    a.host() == b.host() && a.port_or_known_default() == b.port_or_known_default()
+#[cfg(test)]
+mod tests {
+    use crate::jmap::email::import::JmapEmailImportOutput;
+
+    /// An id is the server's: it cannot drive the terminal.
+    #[test]
+    fn an_id_prints_defused() {
+        let mut output = JmapEmailImportOutput {
+            id: Some("a\u{1b}[2J".into()),
+            blob_id: "b\u{7}".into(),
+        };
+        assert!(output.to_string().ends_with(": a\u{fffd}[2J\n"));
+
+        output.id = None;
+        assert!(output.to_string().ends_with(": b\u{fffd}\n"));
+    }
 }

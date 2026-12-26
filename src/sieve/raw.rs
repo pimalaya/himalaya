@@ -6,12 +6,12 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_managesieve::{client::ManagesieveClient as _, rfc5804::response::ManagesieveStatus};
+use io_managesieve::{client::ManagesieveRun, rfc5804::response::ManagesieveStatus};
 use pimalaya_cli::{error::PartialOutcome, printer::Printer};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{raw::RawCommandArg, sieve::client::SieveClient};
+use crate::{raw::command::RawCommandArg, sieve::cli::SieveRaw};
 
 /// Send a raw ManageSieve command and print the verbatim server response.
 ///
@@ -33,7 +33,7 @@ impl SieveRawCommand {
     ///
     /// An interior newline is refused: the response reader would never
     /// account for that second command, desyncing the stream.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveRaw) -> Result<()> {
         let command = self.command.parse()?;
         let command = command.trim_end_matches(['\r', '\n']);
 
@@ -41,7 +41,9 @@ impl SieveRawCommand {
             bail!("ManageSieve raw accepts a single command line; batching is not supported");
         }
 
-        let response = client.raw(command.into())?;
+        let response = client
+            .app
+            .managesieve_raw(client.session, command.as_bytes())?;
         let data: Vec<String> = response.data.iter().map(ToString::to_string).collect();
 
         if printer.is_json() {

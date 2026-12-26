@@ -203,7 +203,7 @@ fn graph_refuses_an_instant_before_connecting() {
         MSGRAPH,
         &["envelope", "search", "date:5h"],
         "search-unsupported",
-        "Cannot search `date.instant` over msgraph: Microsoft Graph search compares days alone; give a day (`date:2026-11-24..`) or `today`",
+        "Cannot search `date.instant` over msgraph: search compares days; give a day or `today`",
     );
 }
 
@@ -238,12 +238,12 @@ fn graph_refuses_a_junk_mark_it_does_not_have() {
 }
 
 #[test]
-fn imap_refuses_the_auto_reply_and_names_sieve() {
+fn imap_refuses_the_auto_reply_and_points_to_a_sieve_script() {
     refused(
         IMAP,
         &["vacation", "get"],
         "capability-missing",
-        "himalaya sieve",
+        "Account `a` cannot `vacation` over imap: no auto-reply; a sieve script, without dates",
     );
 }
 

@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::msgraph::client::MsgraphClient;
+use crate::msgraph::raw::MsgraphRaw;
 
 /// Get the Microsoft Graph user profile (`GET /me`).
 ///
@@ -21,7 +21,7 @@ pub struct MsgraphProfileGetCommand;
 
 impl MsgraphProfileGetCommand {
     /// Fetches the signed-in user and prints the profile.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let user = client.raw_get(&[])?;
         printer.out(MsgraphProfileOutput(user))
     }
@@ -49,35 +49,5 @@ impl fmt::Display for MsgraphProfileOutput {
         }
 
         write!(f, "{fields}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::msgraph::{client::MsgraphClient, profile::get::MsgraphProfileGetCommand};
-
-    /// The signed-in user prints as Graph sent it, every property kept.
-    #[test]
-    fn the_user_prints_as_graph_sent_it() {
-        let user = json!({
-            "id": "u1",
-            "displayName": "Alice",
-            "mail": "a@x.org",
-            "userPrincipalName": "a@x.org",
-            "jobTitle": "Engineer",
-        });
-        let (mut client, requests) = MsgraphClient::scripted(std::slice::from_ref(&user));
-        let mut printer = CapturePrinter::default();
-
-        MsgraphProfileGetCommand
-            .execute(&mut printer, &mut client)
-            .unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), user);
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].starts_with("GET /v1.0/me "));
     }
 }

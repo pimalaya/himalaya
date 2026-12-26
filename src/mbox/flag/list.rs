@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     unified::email::flag::{Flag, IanaFlag},
 };
 
@@ -84,7 +84,7 @@ mod tests {
     use pimalaya_cli::printer::CapturePrinter;
     use serde_json::json;
 
-    use crate::{account::context::Account, mbox::flag::list::MboxFlagListCommand};
+    use crate::{account::Account, mbox::flag::list::MboxFlagListCommand};
 
     /// An mbox flag prints as every flag does, `{raw, iana}`, beside the
     /// header carrying its letter.

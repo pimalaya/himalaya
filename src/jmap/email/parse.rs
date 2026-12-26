@@ -6,13 +6,18 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_jmap::client::JmapRun;
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    error::{ErrorCode, ItemError, partial_when, write_item_errors},
-    jmap::client::JmapClient,
+    error::{
+        code::ErrorCode,
+        item::{ItemError, partial_when, write_item_errors},
+    },
+    jmap::cli::JmapRaw,
+    unified::message::read::sanitize_body,
 };
 
 /// Parse RFC 5322 message blobs without storing them (Email/parse).
@@ -29,8 +34,11 @@ pub struct JmapEmailParseCommand {
 
 impl JmapEmailParseCommand {
     /// Parses the blobs and prints the text bodies they hold.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
-        let output = client.email_parse(self.blob_ids.clone(), Default::default())?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
+        let output =
+            client
+                .app
+                .jmap_email_parse(client.state, self.blob_ids.clone(), Default::default())?;
 
         let mut errors = Vec::new();
 
@@ -107,7 +115,7 @@ impl fmt::Display for JmapEmailParseOutput {
                 writeln!(f)?;
             }
 
-            f.write_str(&body.body)?;
+            f.write_str(&sanitize_body(&body.body))?;
 
             if !body.body.ends_with('\n') {
                 writeln!(f)?;
@@ -120,6 +128,8 @@ impl fmt::Display for JmapEmailParseOutput {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::jmap::email::parse::{JmapEmailParseBody, JmapEmailParseOutput};
 
     /// Each body names the blob it came from, and the errors print, `[]`
@@ -135,10 +145,28 @@ mod tests {
         };
 
         let json = serde_json::to_value(&output).unwrap();
-        let expected = serde_json::json!({
+        let expected = json!({
             "bodies": [{"blobId": "B1", "body": "hello\n"}],
             "errors": [],
         });
         assert_eq!(json, expected);
+    }
+
+    /// A body cannot drive the terminal, and the JSON keeps it as served.
+    #[test]
+    fn a_body_prints_defused() {
+        let body = "a\u{1b}]0;x\u{7}\r\n\tb\u{202e}";
+        let output = JmapEmailParseOutput {
+            bodies: vec![JmapEmailParseBody {
+                blob_id: "B1".into(),
+                body: body.into(),
+            }],
+            errors: Vec::new(),
+        };
+
+        let text = "a\u{fffd}]0;x\u{fffd}\n\tb\u{fffd}\n";
+        assert_eq!(output.to_string(), text);
+        let json = serde_json::to_value(&output).unwrap();
+        assert_eq!(json["bodies"][0]["body"], body);
     }
 }

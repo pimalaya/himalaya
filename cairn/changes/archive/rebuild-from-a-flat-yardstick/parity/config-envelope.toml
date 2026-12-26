@@ -1,0 +1,49 @@
+mailbox.alias.drafts = "Drafts"
+
+[accounts.plain]
+default = true
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/plain"
+envelope.list.datetime-local-tz = false
+
+[accounts.local]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/plain"
+
+[accounts.fmt]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/plain"
+envelope.list.datetime-fmt = "%d/%m/%Y %H:%M:%S %z"
+envelope.list.datetime-local-tz = false
+envelope.list.page-size = 4
+
+[accounts.aliased]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/plain"
+envelope.list.datetime-local-tz = false
+mailbox.alias.inbox = "Sent"
+mailbox.alias.sent = "Sent"
+mailbox.alias.work = "./Empty/"
+
+[accounts.pp]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/pp"
+maildir.layout = "maildir++"
+envelope.list.datetime-local-tz = false
+
+[accounts.many]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/many"
+envelope.list.datetime-local-tz = false
+
+[accounts.missing]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/missing"
+
+[accounts.unix]
+imap.server = "unix:///tmp/claude-1000/s/000664943403/scratchpad/step5a/nonexistent.sock"
+
+[accounts.refused]
+imap.server = "imap://127.0.0.1:1"
+
+[accounts.secret]
+imap.server = "imap://127.0.0.1:1"
+imap.sasl.login.username = "alice"
+imap.sasl.login.password.command = "echo oops >&2; exit 4"
+
+[accounts.keywords]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step5a/mail/keywords"
+maildir.keywords.dovecot = true

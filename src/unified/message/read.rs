@@ -9,6 +9,11 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use humansize::{BINARY, format_size};
+use io_pim::{
+    capability::PimCapability,
+    mail::message::{PimMessage, PimMessageGetParams},
+    run::PimRun,
+};
 use mime::{
     header::marker::{DATE, IN_REPLY_TO, MESSAGE_ID, REFERENCES},
     tree::{cst::MimeCst, entity::MimeEntity, field::address::parse_mailboxes},
@@ -19,18 +24,19 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
+    session::Session,
     unified::{
-        client::EmailClient,
         email::{
             address::Address,
             envelope::{self, Envelope},
+            flag::Flag,
         },
         mailbox::arg::MailboxArg,
         message::{
             header,
             part::{self, PartRole},
         },
+        run::unified,
     },
 };
 
@@ -79,15 +85,40 @@ pub struct MessageReadCommand {
 }
 
 impl MessageReadCommand {
-    /// Fetches the message and prints it, raw or rendered.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let mailbox = self.mailbox.resolve(account);
-        let (raw, flags) = client.get_message(&mailbox, &self.id, self.seen)?;
+    /// The capabilities the command reaches: the read, then the seen flag
+    /// with `--seen`.
+    pub fn capabilities(&self) -> Vec<PimCapability> {
+        match self.seen {
+            true => vec![PimCapability::MessageRead, PimCapability::FlagsSeen],
+            false => vec![PimCapability::MessageRead],
+        }
+    }
+
+    /// Reads the message of the mailbox, its alias resolved, marked seen
+    /// with `--seen`, and prints it.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let capabilities = self.capabilities();
+        unified(session, &capabilities, false, |opened| {
+            opened.reach(&capabilities)?;
+
+            let mailbox = self.mailbox.resolve(&opened.account);
+            let params = PimMessageGetParams {
+                mailbox: &mailbox,
+                id: &self.id,
+                seen: self.seen,
+            };
+            let message = opened.run(&[PimCapability::MessageRead], |app, backends| {
+                app.message_get(backends, &params)
+            })?;
+            self.print(printer, message)
+        })
+    }
+
+    /// Prints the message read, raw or rendered.
+    pub fn print(self, printer: &mut impl Printer, message: PimMessage) -> Result<()> {
+        let PimMessage { raw, flags } = message;
+        let flags = flags.into_iter().map(|flag| Flag::from_raw(flag.raw));
+        let flags = flags.collect();
 
         if self.raw {
             return printer.out_bytes(Bytes {
@@ -711,9 +742,18 @@ fn address_line(entity: &MimeEntity, name: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::base64;
+    use serde_json::json;
+
+    use base64_codec::codec::Base64Codec;
 
     use super::*;
+
+    /// The standard alphabet of `bytes`, padded.
+    fn base64_of(bytes: &[u8]) -> String {
+        let mut encoded = Vec::new();
+        Base64Codec::default().encode_vec(bytes, &mut encoded);
+        String::from_utf8(encoded).unwrap()
+    }
 
     fn render(raw: &[u8]) -> String {
         MessageReadView::new(part::parse(raw).expect("parse")).to_string()
@@ -735,7 +775,7 @@ mod tests {
             "first\tline\r\n日本語\n\x1b[2J\x1b]52;c;YXVkaXQ=\x07\u{9b}\x7f\u{202e}end\rtail";
         let raw = format!(
             "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n",
-            base64::encode(text.as_bytes())
+            base64_of(text.as_bytes())
         );
         let view = MessageReadView::from_raw(raw.as_bytes()).unwrap();
         let rendered = view.to_string();
@@ -756,7 +796,7 @@ mod tests {
     fn message_headers_and_part_metadata_are_sanitized() {
         let encoded = format!(
             "=?utf-8?B?{}?=",
-            base64::encode("audit\x1b]52;c;YQ==\x07\u{202e}".as_bytes())
+            base64_of("audit\x1b]52;c;YQ==\x07\u{202e}".as_bytes())
         );
         let raw = format!(
             "From: {encoded} <audit@example.test>\r\nTo: {encoded} <to@example.test>\r\nCc: {encoded} <cc@example.test>\r\nSubject: {encoded}\r\nContent-Type: text/plain; name=\"{encoded}\"\r\nContent-Disposition: attachment; filename=\"{encoded}\"\r\nContent-Description: {encoded}\r\nContent-ID: <audit\x1b[2J@example.test>\r\n\r\nbody"
@@ -926,12 +966,12 @@ mod tests {
                 "to",
             ]
         );
-        assert_eq!(json["headers"]["to"], serde_json::json!([]));
+        assert_eq!(json["headers"]["to"], json!([]));
         assert_eq!(json["text"], "Hi Bob\r\n");
         assert_eq!(json["html"], serde_json::Value::Null);
         assert_eq!(
             json["parts"],
-            serde_json::json!([{
+            json!([{
                 "id": "1",
                 "role": "body",
                 "mime": "text/plain",
@@ -958,11 +998,11 @@ mod tests {
         assert_eq!(json["headers"]["subject"], "\u{c9}t\u{e9} \u{e0} Paris");
         assert_eq!(
             json["headers"]["from"],
-            serde_json::json!([{ "name": "Andr\u{e9} Dupont", "email": "andre@example.com" }])
+            json!([{ "name": "Andr\u{e9} Dupont", "email": "andre@example.com" }])
         );
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([{ "name": "\u{c9}lodie", "email": "elodie@example.com" }])
+            json!([{ "name": "\u{c9}lodie", "email": "elodie@example.com" }])
         );
     }
 
@@ -1001,13 +1041,13 @@ mod tests {
 
         assert_eq!(
             json["headers"]["from"],
-            serde_json::json!([{ "name": "Doe, John <john@x.org>", "email": "john@x.org" }])
+            json!([{ "name": "Doe, John <john@x.org>", "email": "john@x.org" }])
         );
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([{ "name": "Doe, John", "email": "john@x.org" }])
+            json!([{ "name": "Doe, John", "email": "john@x.org" }])
         );
-        assert_eq!(json["headers"]["invalid"]["from"], serde_json::json!([]));
+        assert_eq!(json["headers"]["invalid"]["from"], json!([]));
     }
 
     #[test]
@@ -1026,28 +1066,28 @@ mod tests {
 
         assert_eq!(
             json["headers"]["from"],
-            serde_json::json!([{ "name": null, "email": "alice@example.com" }])
+            json!([{ "name": null, "email": "alice@example.com" }])
         );
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([
+            json!([
                 { "name": "Bob", "email": "bob@example.com" },
                 { "name": null, "email": "carol@example.com" },
                 { "name": null, "email": "dave@example.org" },
             ])
         );
-        assert_eq!(json["headers"]["cc"], serde_json::json!([]));
+        assert_eq!(json["headers"]["cc"], json!([]));
         assert_eq!(
             json["headers"]["bcc"],
-            serde_json::json!([{ "name": null, "email": "grace@example.net" }])
+            json!([{ "name": null, "email": "grace@example.net" }])
         );
         assert_eq!(
             json["headers"]["replyTo"],
-            serde_json::json!([{ "name": "Support, Team", "email": "support@example.com" }])
+            json!([{ "name": "Support, Team", "email": "support@example.com" }])
         );
         assert_eq!(
             json["headers"]["sender"],
-            serde_json::json!([{ "name": "Mallory", "email": "mallory@example.com" }])
+            json!([{ "name": "Mallory", "email": "mallory@example.com" }])
         );
     }
 
@@ -1092,11 +1132,11 @@ mod tests {
         assert_eq!(json["headers"]["messageId"], "3@example.com");
         assert_eq!(
             json["headers"]["inReplyTo"],
-            serde_json::json!(["2@example.com", "1@example.com"])
+            json!(["2@example.com", "1@example.com"])
         );
         assert_eq!(
             json["headers"]["references"],
-            serde_json::json!(["1@example.com", "2@example.com"])
+            json!(["1@example.com", "2@example.com"])
         );
     }
 
@@ -1127,7 +1167,7 @@ mod tests {
 
     #[test]
     fn bodies_are_decoded_by_their_charset_and_transfer_encoding() {
-        let cp1252 = base64::encode(b"5 \x80 l\x92heure");
+        let cp1252 = base64_of(b"5 \x80 l\x92heure");
         let raw = format!(
             "Content-Type: multipart/mixed; boundary=\"b\"\r\n\
             \r\n\
@@ -1469,14 +1509,14 @@ mod tests {
 
         assert_eq!(
             json["headers"]["to"],
-            serde_json::json!([
+            json!([
                 { "name": "Bob", "email": "bob@example.com" },
                 { "name": null, "email": "carol@example.com" },
             ])
         );
         assert_eq!(
             json["headers"]["invalid"],
-            serde_json::json!({
+            json!({
                 "to": ["nobody"],
                 "cc": ["a@localhost", "\"john doe\"@example.com", "Caf\u{e9}"],
                 "bcc": [],
@@ -1485,11 +1525,11 @@ mod tests {
                 "sender": [],
             })
         );
-        assert_eq!(json["headers"]["cc"], serde_json::json!([]));
-        assert_eq!(json["headers"]["bcc"], serde_json::json!([]));
+        assert_eq!(json["headers"]["cc"], json!([]));
+        assert_eq!(json["headers"]["bcc"], json!([]));
         assert_eq!(
             json["headers"]["replyTo"],
-            serde_json::json!([{ "name": null, "email": "dave@example.org" }])
+            json!([{ "name": null, "email": "dave@example.org" }])
         );
     }
 
@@ -1504,11 +1544,7 @@ mod tests {
         let json = view(raw);
 
         for field in ["to", "cc", "bcc", "replyTo", "from", "sender"] {
-            assert_eq!(
-                json["headers"]["invalid"][field],
-                serde_json::json!([]),
-                "{field}"
-            );
+            assert_eq!(json["headers"]["invalid"][field], json!([]), "{field}");
         }
     }
 
@@ -1520,7 +1556,7 @@ mod tests {
 
         assert_eq!(
             json["headers"]["invalid"]["to"],
-            serde_json::json!(["x", "y <y@nowhere>", "Zed"])
+            json!(["x", "y <y@nowhere>", "Zed"])
         );
     }
 }

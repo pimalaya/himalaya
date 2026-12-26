@@ -16,12 +16,15 @@ pub mod vacation;
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_gmail::v1::send::{GmailSendError, gmail_api_url, gmail_request_json};
+use io_http::rfc9110::request::HttpRequest;
 use pimalaya_cli::printer::Printer;
+use secrecy::SecretString;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     gmail::{
-        client::GmailClient,
+        raw::GmailRaw,
         settings::{
             autoforwarding::GmailSettingsAutoForwardingCommand,
             delegates::GmailSettingsDelegatesCommand, filters::GmailSettingsFiltersCommand,
@@ -68,7 +71,7 @@ impl GmailSettingsCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::Vacation(cmd) => cmd.execute(printer, account, client),
@@ -87,12 +90,53 @@ impl GmailSettingsCommand {
 /// Replaces the settings at `users/<user>/settings/<path>`, returning
 /// Gmail's answer as sent.
 pub(crate) fn raw_put(
-    client: &mut GmailClient,
+    client: &mut GmailRaw<'_>,
     path: &str,
     settings: &impl serde::Serialize,
 ) -> Result<serde_json::Value> {
-    let user = client.user_id.clone();
-    let url = io_gmail::v1::send::gmail_api_url(&["users", &user, "settings", path])?;
-    let send = io_gmail::v1::send::GmailSend::put_json(&client.auth, url, settings)?;
-    Ok(client.run(send)?.response)
+    let request = raw_put_request(
+        &client.session.http_auth,
+        &client.session.user_id,
+        path,
+        settings,
+    )?;
+    Ok(client.send(request)?)
+}
+
+/// The `PUT` replacing the settings at `users/<user>/settings/<path>` with
+/// `settings`, authorized by `http_auth`.
+fn raw_put_request(
+    http_auth: &SecretString,
+    user: &str,
+    path: &str,
+    settings: &impl serde::Serialize,
+) -> Result<HttpRequest, GmailSendError> {
+    let url = gmail_api_url(&["users", user, "settings", path])?;
+    gmail_request_json(http_auth, "PUT", url, settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use io_gmail::v1::rest::settings::{GmailPopAccessWindow, GmailPopSettings};
+    use secrecy::SecretString;
+    use serde_json::{Value, json};
+
+    use crate::gmail::settings::raw_put_request;
+
+    /// A settings update is a `PUT` on its path, the settings set alone in
+    /// its body.
+    #[test]
+    fn a_settings_update_puts_the_settings_set() {
+        let settings = GmailPopSettings {
+            access_window: Some(GmailPopAccessWindow::Disabled),
+            disposition: None,
+        };
+        let auth = SecretString::from("Bearer token");
+        let request = raw_put_request(&auth, "me", "pop", &settings).unwrap();
+
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.url.path(), "/gmail/v1/users/me/settings/pop");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body, json!({"accessWindow": "disabled"}));
+    }
 }

@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::gmail::{
-    client::GmailClient,
+    raw::GmailRaw,
     settings::convert::{expunge_behavior_wire, yes_no},
 };
 
@@ -23,7 +23,7 @@ pub struct GmailSettingsImapGetCommand;
 
 impl GmailSettingsImapGetCommand {
     /// Fetches the IMAP settings and prints them.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let settings = client.raw_get(&["settings", "imap"])?;
         printer.out(GmailSettingsImapGetOutput(Value::Object(settings)))
     }

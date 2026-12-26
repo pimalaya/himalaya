@@ -6,12 +6,13 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, sieve::client::SieveClient, unified::backend::Backend};
+use crate::{account::Account, sieve::cli::SieveRaw};
 
 /// List all server-side Sieve scripts and mark the active script.
 #[derive(Debug, Parser)]
@@ -23,10 +24,11 @@ impl SieveScriptListCommand {
         self,
         printer: &mut impl Printer,
         account: &Account,
-        client: &mut SieveClient,
+        client: &mut SieveRaw,
     ) -> Result<()> {
         let scripts = client
-            .list_scripts()?
+            .app
+            .managesieve_script_list(client.session)?
             .into_iter()
             .map(|script| SieveScript {
                 name: script.name,
@@ -64,7 +66,7 @@ pub struct SieveListOutput {
 
 impl fmt::Display for SieveListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Sieve.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Sieve.name()));
 
         for script in &self.scripts {
             let active = if script.active { "active" } else { "" };

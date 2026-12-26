@@ -8,12 +8,15 @@
 use std::fmt;
 
 use anyhow::Result;
-use pimalaya_cli::printer::Printer;
+use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    error::{ErrorCode, ItemError, partial_when, write_item_errors},
+    error::{
+        code::ErrorCode,
+        item::{ItemError, partial_when, write_item_errors},
+    },
     jmap::error::{JmapSetError, item_error},
 };
 
@@ -59,9 +62,52 @@ impl JmapSetReceipt {
 impl fmt::Display for JmapSetReceipt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.ids.is_empty() {
-            writeln!(f, "{}: {}", self.done, self.ids.join(", "))?;
+            let ids = self.ids.join(", ");
+            writeln!(f, "{}: {}", self.done, sanitize::text(&ids))?;
         }
 
         write_item_errors(f, &self.errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use io_jmap::rfc8621::email::set::JmapEmailSetItemError;
+    use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
+    use serde_json::json;
+
+    use crate::{error::code::ErrorCode, jmap::set::JmapSetReceipt};
+
+    /// A destroy the server applies in part prints what it destroyed
+    /// beside the item error of what it refused, and exits 3.
+    #[test]
+    fn a_destroy_applied_in_part_names_both_halves() {
+        let gone: JmapEmailSetItemError =
+            serde_json::from_value(json!({"type": "notFound"})).unwrap();
+        let receipt = JmapSetReceipt::new(
+            "JMAP emails successfully deleted",
+            vec![String::from("E1"), String::from("E2")],
+            [(String::from("Egone"), gone)],
+            Some(ErrorCode::MessageNotFound),
+        );
+        let mut printer = CapturePrinter::default();
+
+        let err = receipt.print(&mut printer).unwrap_err();
+        assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
+        let output = printer.into_single().unwrap();
+        assert_eq!(output["ids"], json!(["E1", "E2"]));
+        assert_eq!(output["errors"][0]["id"], "Egone");
+        assert_eq!(output["errors"][0]["code"], "message-not-found");
+    }
+
+    /// An id is the server's: it cannot drive the terminal.
+    #[test]
+    fn an_id_prints_defused() {
+        let receipt = JmapSetReceipt {
+            ids: vec!["a\u{1b}[2J".into()],
+            errors: Vec::new(),
+            done: "Done",
+        };
+        assert_eq!(receipt.to_string(), "Done: a\u{fffd}[2J\n");
     }
 }

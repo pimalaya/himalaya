@@ -13,14 +13,14 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     gmail::{
-        client::GmailClient,
         labels::{
             create::GmailLabelCreateCommand, delete::GmailLabelDeleteCommand,
             get::GmailLabelGetCommand, list::GmailLabelsListCommand,
             update::GmailLabelUpdateCommand,
         },
+        raw::GmailRaw,
     },
 };
 
@@ -42,7 +42,7 @@ impl GmailLabelsCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

@@ -7,14 +7,18 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use clap::Parser;
+use io_free::run::Run;
+use io_maildir::{maildir::rename::maildir_rename, path::MaildirPath};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
+    error::pim::report,
     maildir::{
         arg::{MaildirNameArg, RequiredMaildirPathFlag},
-        client::{MaildirClient, validate_maildir_name},
+        raw::{MaildirRaw, validate_maildir_name},
     },
-    receipt::IdReceipt,
+    unified::email::mailbox::validate_name,
+    utils::id::IdReceipt,
 };
 
 /// Rename a Maildir folder.
@@ -37,33 +41,36 @@ impl MaildirMailboxRenameCommand {
     ///
     /// Both names go root-relative: io-maildir resolves them under the
     /// store root, where absolute paths would land under a second copy.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
-        let maildir = client.resolve_maildir(&self.maildir_path.inner)?;
-        if client.is_root(&maildir) {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
+        let maildir = raw.resolve(&self.maildir_path.inner)?;
+        if raw.is_root(&maildir) {
             let path = self.maildir_path.inner.display();
             bail!("Cannot rename Maildir `{path}`: it is the store root");
         }
 
         let to = Path::new(&self.maildir_name.inner);
         validate_maildir_name(to)?;
-        let to = client.logical_name(to)?;
+        let (to, pim) = (raw.logical(to)?, raw.pim);
         for level in to.split('/') {
-            client.validate_level(level)?;
+            validate_name(level)?;
+            pim.level(level).map_err(report)?;
         }
 
-        let target = client.store.resolve(&to.as_str().into());
+        let target = pim.store.resolve(&to.as_str().into());
         if Path::new(target.as_str()).exists() {
             bail!("Cannot rename Maildir to `{to}`: it already exists");
         }
         if let Some((parent, _)) = to.rsplit_once('/')
-            && !client.store.maildirpp
-            && !client.root.join(parent).is_dir()
+            && !pim.store.maildirpp
+            && !Path::new(pim.store.root.as_str()).join(parent).is_dir()
         {
             bail!("Cannot rename Maildir to `{to}`: its parent `{parent}` does not exist");
         }
 
-        let from = client.relative_name(&maildir);
-        client.rename_maildir(from, to)?;
+        let from = MaildirPath::from(pim.store.relative_name(&maildir));
+        let to = MaildirPath::from(to);
+        raw.app
+            .run(|io| maildir_rename(io, &pim.store, &from, &to))?;
 
         printer.out(IdReceipt {
             id: target.as_str().to_owned(),

@@ -26,6 +26,7 @@
     allow(dead_code)
 )]
 
+pub mod account;
 pub mod envelope;
 pub mod gmail;
 pub mod imap;
@@ -35,23 +36,28 @@ pub mod maildir;
 pub mod mbox;
 pub mod message;
 pub mod msgraph;
+#[cfg(network)]
+pub mod net;
+#[cfg(bindings)]
+pub mod pim;
 pub mod pimdir;
-pub mod proxy;
 pub mod sasl;
 pub mod sieve;
 pub mod smtp;
-pub mod tls;
 
 use std::{collections::HashMap, path::PathBuf};
 
-use pimalaya_config::toml::{TomlConfig, opt_shell_expanded_path};
+use io_free::run::Run;
+use io_fs_std::fs_path_from_std;
+use pimalaya_config::toml::{LoadError, TomlConfig, load};
 use serde::{Deserialize, de::IgnoredAny};
 
-use crate::config::{
-    envelope::EnvelopeConfig, gmail::GmailConfig, imap::ImapConfig, jmap::JmapConfig,
-    mailbox::MailboxConfig, maildir::MaildirConfig, mbox::MboxConfig, message::MessageConfig,
-    msgraph::MsgraphConfig, pimdir::PimdirConfig, proxy::ProxyConfig, sieve::SieveConfig,
-    smtp::SmtpConfig, tls::TlsConfig,
+use crate::{
+    app::App,
+    config::{
+        account::AccountConfig, envelope::EnvelopeConfig, mailbox::MailboxConfig,
+        message::MessageConfig,
+    },
 };
 
 /// The whole TOML configuration file, refusing a key it does not know
@@ -67,7 +73,7 @@ pub struct Config {
     /// Fallback for [`AccountConfig::signature_delim`].
     pub signature_delim: Option<String>,
     /// Directory attachments are downloaded to.
-    #[serde(default, deserialize_with = "opt_shell_expanded_path")]
+    #[serde(default, deserialize_with = "pimalaya_config::shell::expanded_opt")]
     pub downloads_dir: Option<PathBuf>,
     /// `envelope list` rendering options.
     #[serde(default)]
@@ -83,6 +89,23 @@ pub struct Config {
     /// himalaya-tui's own keys, which the file shares with it.
     #[serde(default)]
     pub tui: Option<IgnoredAny>,
+}
+
+impl Config {
+    /// Loads the configuration at `paths`, or at every default path that
+    /// exists, through pimalaya-config's loader on a catalogue of its own.
+    ///
+    /// A missing configuration fails with its
+    /// [`ConfigMissingError`](pimalaya_config::toml::ConfigMissingError).
+    pub fn load(paths: &[PathBuf]) -> anyhow::Result<Self> {
+        let paths: Vec<_> = paths.iter().map(|path| fs_path_from_std(path)).collect();
+        let mut app = App::local();
+
+        app.run(|io| load(io, &paths)).map_err(|err| match err {
+            LoadError::Missing(missing) => anyhow::Error::new(missing),
+            err => anyhow::Error::new(err),
+        })
+    }
 }
 
 impl TomlConfig for Config {
@@ -109,133 +132,14 @@ impl TomlConfig for Config {
     }
 }
 
-impl AccountConfig {
-    /// Hands the account TLS to every network backend, each field its
-    /// own `tls` leaves unset taking the account's.
-    fn inherit_tls(&mut self) {
-        let Some(tls) = &self.tls else {
-            return;
-        };
-
-        let slots = [
-            self.imap.as_mut().map(|c| &mut c.tls),
-            self.jmap.as_mut().map(|c| &mut c.tls),
-            self.gmail.as_mut().map(|c| &mut c.tls),
-            self.msgraph.as_mut().map(|c| &mut c.tls),
-            self.smtp.as_mut().map(|c| &mut c.tls),
-            self.sieve.as_mut().map(|c| &mut c.tls),
-        ];
-
-        for slot in slots.into_iter().flatten() {
-            slot.inherit(tls);
-        }
-    }
-
-    /// Hands the account proxy to every network backend naming none of
-    /// its own.
-    fn inherit_proxy(&mut self) {
-        let Some(proxy) = &self.proxy else {
-            return;
-        };
-
-        let slots = [
-            self.imap.as_mut().map(|c| &mut c.proxy),
-            self.jmap.as_mut().map(|c| &mut c.proxy),
-            self.gmail.as_mut().map(|c| &mut c.proxy),
-            self.msgraph.as_mut().map(|c| &mut c.proxy),
-            self.smtp.as_mut().map(|c| &mut c.proxy),
-            self.sieve.as_mut().map(|c| &mut c.proxy),
-        ];
-
-        for slot in slots.into_iter().flatten() {
-            slot.get_or_insert_with(|| proxy.clone());
-        }
-    }
-}
-
-/// One `[accounts.<name>]` block, refusing a key it does not know but
-/// the `tui` table.
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct AccountConfig {
-    /// Whether a command with no `-a/--account` runs against this one.
-    #[serde(default)]
-    pub default: bool,
-    /// Address this account sends as, absent `--from`.
-    ///
-    /// Neither validated nor required, an account that never composes
-    /// having no use for it. Aliased to `from`, the spelling himalaya-tui
-    /// writes, the two binaries sharing one file.
-    #[serde(alias = "from")]
-    pub email: Option<String>,
-    /// Name the `From` address carries, falling back to the global one.
-    ///
-    /// Quoting and encoding are the MIME builder's business, so write the
-    /// name as it should read. Aliased to `from-name`, the spelling
-    /// himalaya-tui writes.
-    #[serde(alias = "from-name")]
-    pub display_name: Option<String>,
-    /// Signature appended to a composed message, falling back to the
-    /// global one.
-    ///
-    /// The value is the signature alone, the separator before it being
-    /// `signature-delim`'s business, so one written for either binary
-    /// reads the same in the other.
-    pub signature: Option<String>,
-    /// Separator written before the signature, defaulting to the RFC 3676
-    /// section 4.3 `"-- \n"`.
-    ///
-    /// Written verbatim, so a value meant to stand on its own line carries
-    /// its own trailing newline.
-    pub signature_delim: Option<String>,
-    /// Directory attachments are downloaded to.
-    #[serde(default, deserialize_with = "opt_shell_expanded_path")]
-    pub downloads_dir: Option<PathBuf>,
-    /// `envelope list` rendering options.
-    #[serde(default)]
-    pub envelope: EnvelopeConfig,
-    /// Mailbox aliases.
-    #[serde(default)]
-    pub mailbox: MailboxConfig,
-    /// Message sending options.
-    #[serde(default)]
-    pub message: MessageConfig,
-    /// Proxy every network backend of this account goes through, unless
-    /// its own block names one.
-    #[serde(default)]
-    pub proxy: Option<ProxyConfig>,
-    /// TLS every network backend of this account uses, a backend's own
-    /// `tls` overriding it field by field.
-    #[serde(default)]
-    pub tls: Option<TlsConfig>,
-    /// The IMAP backend of this account.
-    pub imap: Option<ImapConfig>,
-    /// The JMAP backend of this account.
-    pub jmap: Option<JmapConfig>,
-    /// The Gmail backend of this account.
-    pub gmail: Option<GmailConfig>,
-    /// The Microsoft Graph backend of this account.
-    pub msgraph: Option<MsgraphConfig>,
-    /// The Maildir backend of this account.
-    pub maildir: Option<MaildirConfig>,
-    /// The mbox backend of this account.
-    pub mbox: Option<MboxConfig>,
-    /// The pimdir backend of this account.
-    pub pimdir: Option<PimdirConfig>,
-    /// The SMTP transport of this account.
-    pub smtp: Option<SmtpConfig>,
-    /// The ManageSieve endpoint of this account.
-    pub sieve: Option<SieveConfig>,
-    /// himalaya-tui's own keys of this account.
-    #[serde(default)]
-    pub tui: Option<IgnoredAny>,
-}
-
 #[cfg(test)]
 mod tests {
     use std::{env::var, fs, io::Write};
 
-    use pimalaya_config::toml::AccountError;
+    use pimalaya_config::{
+        net::{ProxyConfig, TlsConfig},
+        toml::AccountError,
+    };
     use tempfile::NamedTempFile;
 
     use crate::config::*;
@@ -281,16 +185,18 @@ mod tests {
     #[cfg(not(feature = "mbox"))]
     #[test]
     fn a_backend_left_out_of_the_build_names_its_feature() {
-        use crate::unified::backend::Backend;
+        use io_pim_backends::BackendKind;
+
+        use crate::unified::backend::COMPILED;
 
         let toml = "[accounts.example]\ndefault = true\nmbox.root = \"~/mbox\"\n";
         let mut config: Config = toml::from_str(toml).unwrap();
         let (name, account) = config.take_account(None).unwrap();
 
-        for backend in [Backend::Auto, Backend::Mbox] {
-            let err = account.no_backend_error(&name, backend, Backend::COMPILED);
+        for backend in [None, Some(BackendKind::Mbox)] {
+            let err = account.no_backend_error(&name, backend, COMPILED);
             let code = pimalaya_cli::error::code_of(&err);
-            assert_eq!(code, Some(crate::error::ErrorCode::BackendNotBuilt));
+            assert_eq!(code, Some(crate::error::code::ErrorCode::BackendNotBuilt));
             assert!(err.to_string().contains("--features mbox"), "{err}");
         }
     }
@@ -434,9 +340,13 @@ mod tests {
         .expect("the tls blocks must deserialize");
 
         let (_, account) = config.take_named_account("example").unwrap();
-        let cert = |tls: &tls::TlsConfig| tls.cert.clone().map(|cert| cert.display().to_string());
-        let native =
-            |tls: &tls::TlsConfig| matches!(tls.provider, Some(tls::TlsProviderConfig::NativeTls));
+        let cert = |tls: &TlsConfig| tls.cert.clone().map(|cert| cert.display().to_string());
+        let native = |tls: &TlsConfig| {
+            matches!(
+                tls.provider,
+                Some(pimalaya_config::net::TlsProviderConfig::NativeTls)
+            )
+        };
 
         let imap = account.imap.unwrap().tls;
         let jmap = account.jmap.unwrap().tls;
@@ -450,20 +360,38 @@ mod tests {
         assert!(!native(&sieve));
     }
 
+    /// The `tls` and `proxy` tables are read by every build, one with no
+    /// network backend included, a malformed one refused alike.
+    #[test]
+    fn a_malformed_tls_or_proxy_table_is_refused_by_every_build() {
+        let tables = [
+            ("tls.client.cert = \"/me.pem\"", "missing field `key`"),
+            ("tls.rustls.cypto = \"ring\"", "unknown field `cypto`"),
+            ("proxy.user = \"alice\"", "unknown field `user`"),
+            ("imap.tls.provider = \"gnutls\"", "unknown variant `gnutls`"),
+        ];
+
+        for (table, expected) in tables {
+            let text = format!("[accounts.example]\n{table}\n");
+            let err = toml::from_str::<Config>(&text).unwrap_err().to_string();
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
     #[test]
     fn local_roots_expand_the_leading_tilde() {
         let home = PathBuf::from(var("HOME").expect("HOME must be set"));
+        let mut file = NamedTempFile::new().unwrap();
+        let toml = "[accounts.a]\nmaildir.root = \"~/Mail\"\npimdir.root = \"~/Mail\"\n\
+                    mbox.root = \"~/Mail\"\nmbox.inbox = \"~/spool\"\n";
+        file.write_all(toml.as_bytes()).unwrap();
 
-        let maildir: MaildirConfig = toml::from_str(r#"root = "~/Mail""#).unwrap();
-        let pimdir: PimdirConfig = toml::from_str(r#"root = "~/Mail""#).unwrap();
-        let mbox: MboxConfig = toml::from_str(
-            r#"root = "~/Mail"
-inbox = "~/spool""#,
-        )
-        .unwrap();
+        let mut config = Config::load(&[file.path().to_path_buf()]).unwrap();
+        let (_, account) = config.take_named_account("a").unwrap();
+        let mbox = account.mbox.unwrap();
 
-        assert_eq!(maildir.root, home.join("Mail"));
-        assert_eq!(pimdir.root, home.join("Mail"));
+        assert_eq!(account.maildir.unwrap().root, home.join("Mail"));
+        assert_eq!(account.pimdir.unwrap().root, home.join("Mail"));
         assert_eq!(mbox.root, home.join("Mail"));
         assert_eq!(mbox.inbox, Some(home.join("spool")));
     }

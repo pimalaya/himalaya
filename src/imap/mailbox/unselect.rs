@@ -4,12 +4,12 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
+use io_imap::client::ImapRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
-    client::ImapClient,
-    outcome::{self, ImapDoneOutput},
+    cli::ImapRaw,
+    output::{self, ImapDoneOutput},
 };
 
 /// Unselect the selected mailbox (UNSELECT, RFC 3691).
@@ -22,14 +22,15 @@ pub struct ImapMailboxUnselectCommand;
 
 impl ImapMailboxUnselectCommand {
     /// Unselects the selected mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let result = client
-            .unselect()
+            .app
+            .imap_mailbox_unselect(client.session)
             .map_err(Into::into)
             .map(|()| ImapDoneOutput {
                 done: "IMAP mailbox successfully unselected",
             });
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }

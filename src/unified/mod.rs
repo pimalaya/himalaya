@@ -1,28 +1,32 @@
 //! # Unified API
 //!
 //! The cross-protocol commands, behaving the same whatever backend serves
-//! the active account, their domain types and the client dispatching them.
+//! the active account, and their domain types. Each command validates its
+//! input, runs its io-pim capability over the account the session
+//! keeps ([`run`]) and converts the output next to itself.
 //!
 //! The command tree is the same in every build carrying a mail transport,
-//! `any(backend, feature = "smtp")`, whichever backends it compiles: a
-//! verb no compiled backend serves still parses, and the resolver of
+//! `unified`, whichever backends it compiles: a
+//! verb no compiled backend serves still parses, and the routing of
 //! [`capability`] refuses it under `capability-missing`.
 
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 pub mod attachment;
 pub mod backend;
 pub mod capability;
-#[cfg(any(backend, feature = "smtp"))]
-pub mod client;
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 pub mod email;
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 pub mod envelope;
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 pub mod flag;
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 pub mod mailbox;
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 pub mod message;
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
+pub mod run;
+#[cfg(unified)]
+pub mod schema;
+#[cfg(unified)]
 pub mod vacation;

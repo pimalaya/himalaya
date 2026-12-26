@@ -1,28 +1,17 @@
 //! # Vacation command
 //!
-//! The `vacation` command, dispatching onto its subcommands over the
-//! client of the backend keeping the auto-reply.
-
-#![cfg_attr(
-    not(any(feature = "jmap", feature = "gmail")),
-    allow(unused_variables, unreachable_code)
-)]
+//! The `vacation` command, reading or changing the auto-reply on the
+//! backend keeping it.
 
 use anyhow::Result;
-#[cfg(not(any(feature = "jmap", feature = "gmail")))]
-use anyhow::bail;
 use clap::Subcommand;
+use io_pim::capability::PimCapability;
 use pimalaya_cli::printer::Printer;
 
-#[cfg(feature = "gmail")]
-use crate::gmail::client::GmailClient;
-#[cfg(feature = "jmap")]
-use crate::jmap::client::JmapClient;
 use crate::{
-    account::context::Account,
+    session::Session,
     unified::{
         capability,
-        email::vacation::{Vacation, VacationPatch},
         vacation::{get::VacationGetCommand, set::VacationSetCommand},
     },
 };
@@ -42,54 +31,65 @@ pub enum VacationCommand {
 }
 
 impl VacationCommand {
-    /// Runs the subcommand over the backend keeping the auto-reply.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: VacationClient<'_>,
-    ) -> Result<()> {
-        match self {
-            Self::Get(cmd) => cmd.execute(printer, account, client),
-            Self::Set(cmd) => cmd.execute(printer, account, client),
-        }
-    }
-}
+    /// Reads the auto-reply, or changes it then reads it, over the first
+    /// configured backend `--backend` allows that keeps one.
+    ///
+    /// Refused before anything opens, then run on the client of the
+    /// unified commands.
+    #[cfg_attr(not(any(feature = "jmap", feature = "gmail")), allow(unused_variables))]
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let backend = session.backend;
+        let loaded = session.account()?;
+        let name = loaded.name.clone();
+        let routing = capability::routing(&loaded.config, backend);
+        let route = [PimCapability::Vacation];
+        capability::require(&name, backend, &routing, &route)?;
 
-/// The client of the backend the auto-reply resolved to.
-pub enum VacationClient<'a> {
-    #[cfg(feature = "jmap")]
-    Jmap(&'a mut JmapClient),
-    #[cfg(feature = "gmail")]
-    Gmail(&'a mut GmailClient),
-    /// Holds the lifetime in a build with neither backend.
-    #[cfg(not(any(feature = "jmap", feature = "gmail")))]
-    None(std::marker::PhantomData<&'a ()>),
-}
-
-impl VacationClient<'_> {
-    /// Reads the auto-reply.
-    pub fn get(self) -> Result<Vacation> {
-        match self {
+        match capability::serving(&routing, PimCapability::Vacation)
+            .0
+            .first()
+        {
             #[cfg(feature = "jmap")]
-            Self::Jmap(client) => client.get_vacation(),
+            Some(io_pim_backends::BackendKind::Jmap) => self.run(printer, session),
             #[cfg(feature = "gmail")]
-            Self::Gmail(client) => client.get_vacation(),
-            #[cfg(not(any(feature = "jmap", feature = "gmail")))]
-            Self::None(_) => bail!("No backend keeping an auto-reply is compiled in"),
+            Some(io_pim_backends::BackendKind::Gmail) => self.run(printer, session),
+            _ => Err(capability::missing(format!(
+                "Account `{name}` cannot `vacation`: this build keeps no client for it"
+            ))),
         }
     }
 
-    /// Changes what `patch` names of the auto-reply, returning it as it
-    /// then stands.
-    pub fn set(self, patch: VacationPatch) -> Result<Vacation> {
-        match self {
-            #[cfg(feature = "jmap")]
-            Self::Jmap(client) => client.set_vacation(patch),
-            #[cfg(feature = "gmail")]
-            Self::Gmail(client) => client.set_vacation(patch),
-            #[cfg(not(any(feature = "jmap", feature = "gmail")))]
-            Self::None(_) => bail!("No backend keeping an auto-reply is compiled in"),
-        }
+    /// Prints the auto-reply read, or changed with the patch of a `set`
+    /// then read.
+    #[cfg(any(feature = "jmap", feature = "gmail"))]
+    fn run(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        use io_pim::{
+            mail::vacation::{PimVacationGetParams, PimVacationSetParams},
+            run::PimRun,
+        };
+
+        use crate::unified::{
+            run::unified,
+            vacation::{get::VacationGetOutput, set::VacationSetOutput},
+        };
+
+        let route = [PimCapability::Vacation];
+        unified(session, &route, false, |opened| match self {
+            Self::Get(_) => {
+                let params = PimVacationGetParams;
+                let vacation =
+                    opened.run(&route, |app, backends| app.vacation_get(backends, &params))?;
+                let vacation = vacation.into();
+                printer.out(VacationGetOutput { vacation })
+            }
+            Self::Set(cmd) => {
+                let patch = cmd.patch();
+                let params = PimVacationSetParams { patch: &patch };
+                let vacation =
+                    opened.run(&route, |app, backends| app.vacation_set(backends, &params))?;
+                let vacation = vacation.into();
+                printer.out(VacationSetOutput { vacation })
+            }
+        })
     }
 }

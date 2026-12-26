@@ -7,11 +7,12 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, pimdir::client::PimdirClient};
+use crate::{account::Account, error::pimdir::pimdir_failure};
 
 /// Queue the creation of a mailbox, printing its queue row.
 ///
@@ -35,13 +36,14 @@ impl PimdirMailboxCreateCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let parent = self
             .parent
             .as_deref()
             .map(|parent| account.resolve_mailbox(parent).to_owned());
-        let created = client.create_mailbox(&self.name, parent.as_deref())?;
+        let created = pim.create_mailbox(&self.name, parent.as_deref());
+        let created = created.map_err(pimdir_failure)?;
 
         printer.out(PimdirMailboxCreateOutput {
             id: created.mailbox,

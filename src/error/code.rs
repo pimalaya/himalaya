@@ -1,0 +1,232 @@
+//! # Error codes
+//!
+//! A stable, machine-readable name for the failures a caller is expected
+//! to act on, printed as `code` beside the message under `--json`, and
+//! the coded errors built from them.
+//!
+//! The message stays for humans and may be reworded at any time; the
+//! code is the contract. A failure with no code prints `code: null`. The
+//! mechanism (`CodedError`, `code_of`, the report) lives in
+//! `pimalaya_cli::error`; only the vocabulary is Himalaya's.
+
+use anyhow::Error;
+use pimalaya_cli::error::CodedError;
+use pimalaya_config::toml::AccountError;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+/// The stable codes, each serialised in kebab-case.
+///
+/// Declared in every build, the pimdir ones included, so the
+/// `himalaya-error` schema a caller reads does not change with the
+/// backends compiled in.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ErrorCode {
+    /// The message is listed but its body is not local yet: a sync will
+    /// bring it, so the caller waits rather than reports a loss.
+    BodyPending,
+    /// The message is nested too deep or holds too many parts or header
+    /// lines to be read whole, so it is refused rather than read in part.
+    MessageTooComplex,
+    /// The command would read its input off stdin inside a session, where
+    /// stdin carries the commands: pass it as an argument or a file path.
+    StdinTaken,
+    /// An attachment exceeds the server's `--max-attachment-size`, refused
+    /// before being decoded or encoded: nothing was done.
+    AttachmentTooLarge,
+    /// An inline attachment is malformed (no file name, both or neither of
+    /// `data` and `text`, bad base64 or MIME type): nothing was composed.
+    AttachmentInvalid,
+    /// The search query does not parse: nothing was searched.
+    SearchInvalid,
+    /// The search query holds a clause the backend cannot search:
+    /// nothing was searched, no clause dropped.
+    SearchUnsupported,
+    /// The backend does not serve the verb or the option asked: nothing was
+    /// done. The message names the capability and what serves it instead.
+    CapabilityMissing,
+    /// The mailbox named does not exist: nothing was done.
+    MailboxNotFound,
+    /// The mailbox exists already (listed, queued for creation, or so the
+    /// server answered): nothing was created nor staged.
+    MailboxDuplicate,
+    /// A message id given is not in the mailbox: an item error beside what
+    /// was done, or the failure of a command reading that one message.
+    MessageNotFound,
+    /// The backend answered for a message the client could not read: an
+    /// item error, or the failure of a command reading that one message.
+    MessageUnreadable,
+    /// A mailbox was listed but could not be read, its counts included.
+    MailboxUnreadable,
+    /// A JMAP thread id given is not one the server holds: an item error
+    /// of `jmap thread get`.
+    ThreadNotFound,
+    /// A JMAP identity id given is not one the server holds: an item
+    /// error of `jmap identity get`.
+    IdentityNotFound,
+    /// A JMAP email submission id given is not one the server holds: an
+    /// item error of `jmap submission get` and `query`.
+    SubmissionNotFound,
+    /// The server refused the item, or the command, to the account.
+    PermissionDenied,
+    /// The write would exceed the account's quota.
+    QuotaExceeded,
+    /// The server still throttled the item after the retries.
+    RateLimited,
+    /// The server refused a recipient, so the message reached nobody.
+    RecipientRefused,
+    /// The pimdir store has another format version: upgrade Himalaya, or
+    /// sync the store out with its engine and set it aside.
+    StoreVersion,
+    /// The pimdir store has no schema yet: its sync engine creates it.
+    StoreUncreated,
+    /// The database at the pimdir root is not a pimdir store: another
+    /// program wrote it.
+    StoreForeign,
+    /// The pimdir store's version records disagree, or its schema is not
+    /// the one its draft declares.
+    StoreCorrupt,
+    /// The pimdir store holds no schema yet, and the verb creates none:
+    /// its sync engine creates it.
+    StoreNotCurrent,
+    /// The pimdir store names its bodies with a hash Himalaya does not
+    /// compute.
+    StoreHashAlgo,
+    /// The pimdir store's sync state was written by another version of
+    /// its sync engine.
+    SyncVersion,
+    /// Another writer holds the pimdir write lock, or an mbox dotlock or
+    /// fcntl lock past `mbox.lock.timeout`. Retry.
+    ///
+    /// Also when another program replaced an mbox under a write, or kept
+    /// rewriting it during a scan.
+    StoreBusy,
+    /// A sync owns the pimdir store: retry once it ends.
+    StoreOwned,
+    /// A producer is staging a body in the pimdir store: retry.
+    StoreStaging,
+    /// A pimdir store verb is between two of its chunks: retry.
+    StoreInFlight,
+    /// The pimdir store is a link, or another user can read or write it:
+    /// restrict it to its user.
+    StoreExposed,
+    /// The pimdir store is not the one that answered the queue row's
+    /// handle, a copy restored since: nothing was done with the row.
+    StoreReset,
+    /// The pimdir store was bound to an empty source id, which no row
+    /// may hold: nothing was done.
+    SourceEmpty,
+    /// The lock file of the pimdir store was removed or replaced under a
+    /// write: nothing was written. Retry.
+    LockReplaced,
+    /// The mailbox already holds the message, or has its creation
+    /// queued: nothing was staged.
+    ItemDuplicate,
+    /// The pimdir store cannot hold the flag: empty, or holding a space, a
+    /// control or a non-ASCII character. Nothing was staged.
+    FlagInvalid,
+    /// The pimdir action's payload is malformed: nothing was staged.
+    ActionMalformed,
+    /// The pimdir conflict holds a body nobody has read: fetch it first.
+    ConflictUnread,
+    /// A source of the pimdir store does not support the write: nothing
+    /// was staged.
+    Unsupported,
+    /// No source of the pimdir store can perform the intent.
+    NoPerformer,
+    /// Several sources of the pimdir store can perform the intent and
+    /// none is chosen.
+    AmbiguousPerformer,
+    /// The pimdir store has no search index yet: its sync engine builds
+    /// it.
+    IndexMissing,
+    /// The pimdir search index was built by another version: its sync
+    /// engine rebuilds it.
+    IndexOutdated,
+    /// The pimdir search index is of another version or shape: its sync
+    /// engine rebuilds one of an earlier version, and leaves any other.
+    IndexVersion,
+    /// The zone the pimdir search index reads floating times in is not
+    /// an IANA zone.
+    IndexZoneUnknown,
+    /// The SQLite Himalaya links lacks what the pimdir search index
+    /// needs (FTS5, 3.43 or later).
+    IndexFts5Missing,
+    /// The pimdir search query is malformed or names an unknown field or
+    /// value: nothing was searched.
+    QueryRefused,
+    /// The pimdir search index could not answer an accepted query, an
+    /// implementation fault.
+    QueryUnanswerable,
+    /// The pimdir tag names no flag, or adds and removes one flag:
+    /// nothing was staged.
+    TagRefused,
+    /// The pimdir store holds several accounts of mail and
+    /// `pimdir.account` names none: nothing was read.
+    StoreAccountAmbiguous,
+    /// The pimdir store holds no collection of the account
+    /// `pimdir.account` names: nothing was read.
+    StoreAccountUnknown,
+    /// No pimdir queue row of the account has the id given: nothing was
+    /// cancelled.
+    RowNotFound,
+    /// The command asks to confirm, and no terminal can answer: pass
+    /// `--yes`. Nothing was done.
+    ConfirmationRequired,
+    /// The page token is not one the command printed: nothing was listed.
+    PageTokenInvalid,
+    /// No account has the name `-a` gives (`default` among them, a name
+    /// like any other).
+    AccountMissing,
+    /// No account is marked default, and `-a` names none.
+    AccountDefaultMissing,
+    /// Several accounts are marked default, and `-a` names none.
+    AccountDefaultSeveral,
+    /// The account's backend is one this build leaves out: rebuild with
+    /// the cargo feature the message names.
+    BackendNotBuilt,
+}
+
+impl ErrorCode {
+    /// The code of an account the configuration could not give.
+    pub fn of_account(err: &AccountError) -> Self {
+        match err {
+            AccountError::Missing { .. } => Self::AccountMissing,
+            AccountError::NoDefault => Self::AccountDefaultMissing,
+            AccountError::SeveralDefaults(_) => Self::AccountDefaultSeveral,
+        }
+    }
+}
+
+/// A refusal under `mailbox-not-found`: the mailbox named does not
+/// exist.
+#[cfg_attr(
+    not(any(
+        feature = "imap",
+        feature = "jmap",
+        feature = "gmail",
+        feature = "msgraph",
+        feature = "maildir",
+        feature = "mbox"
+    )),
+    allow(dead_code)
+)]
+pub fn mailbox_not_found(message: impl Into<String>) -> anyhow::Error {
+    CodedError::new(ErrorCode::MailboxNotFound, message.into()).into()
+}
+
+/// A refusal under `message-not-found`: the message asked for is not in
+/// the mailbox.
+#[cfg_attr(not(backend), allow(dead_code))]
+pub fn message_not_found(message: impl Into<String>) -> anyhow::Error {
+    CodedError::new(ErrorCode::MessageNotFound, message.into()).into()
+}
+
+/// The refusal of a page token the command did not print, under
+/// `page-token-invalid`.
+pub fn page_token_invalid(token: &str) -> Error {
+    let message = format!("Invalid page token `{token}`: pass a `nextPage` value as printed");
+    CodedError::new(ErrorCode::PageTokenInvalid, message).into()
+}

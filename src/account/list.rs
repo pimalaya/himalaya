@@ -7,15 +7,15 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     account::{AccountListOutput, AccountRow},
     printer::Printer,
 };
-use pimalaya_config::toml::TomlConfig;
 
 use crate::{
-    config::{AccountConfig, Config},
-    unified::backend::Backend,
+    config::{Config, account::AccountConfig},
+    unified::backend::COMPILED,
 };
 
 /// List all accounts declared in the configuration.
@@ -46,16 +46,16 @@ impl AccountListCommand {
 /// Reads the row off one account block: the backends it declares a block
 /// for, split between those this build serves and those it leaves out.
 fn account_row(name: &str, account: &AccountConfig) -> AccountRow {
-    let (built, not_built): (Vec<Backend>, Vec<Backend>) = account
+    let (built, not_built): (Vec<BackendKind>, Vec<BackendKind>) = account
         .configured()
         .into_iter()
-        .partition(|backend| Backend::COMPILED.contains(backend));
+        .partition(|backend| COMPILED.contains(backend));
 
     AccountRow {
         name: name.to_owned(),
         default: account.default,
-        backends: built.into_iter().map(Backend::as_str).collect(),
-        not_built: not_built.into_iter().map(Backend::as_str).collect(),
+        backends: built.into_iter().map(BackendKind::name).collect(),
+        not_built: not_built.into_iter().map(BackendKind::name).collect(),
     }
 }
 

@@ -4,12 +4,12 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::sieve::{
     check::{SieveScriptOutput, warning_lines},
-    client::SieveClient,
+    cli::SieveRaw,
     script::SieveScriptArg,
 };
 
@@ -28,12 +28,16 @@ pub struct SieveScriptPutCommand {
 
 impl SieveScriptPutCommand {
     /// Uploads the script under the given name.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveRaw) -> Result<()> {
         let script = self.script.read()?;
 
-        client.have_space(self.name.clone(), script.len() as u32)?;
+        client
+            .app
+            .managesieve_have_space(client.session, &self.name, script.len() as u32)?;
 
-        let warnings = client.put_script(self.name.clone(), script)?;
+        let warnings = client
+            .app
+            .managesieve_script_put(client.session, &self.name, &script)?;
 
         printer.out(SieveScriptOutput {
             name: Some(self.name),

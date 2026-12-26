@@ -6,15 +6,17 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim_backends::BackendKind;
+use io_pimdir::client::pim::PimdirPimSession;
 use log::warn;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    pimdir::client::PimdirClient,
-    unified::{backend::Backend, email::flag::Flag, mailbox::arg::MailboxArg},
+    account::Account,
+    pimdir::store::read_flags,
+    unified::{email::flag::Flag, mailbox::arg::MailboxArg},
 };
 
 /// List the flags a pimdir message carries, one raw spelling per row.
@@ -37,10 +39,10 @@ impl PimdirFlagListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let mailbox = self.mailbox.resolve(account);
-        let flags = client.read_flags(&mailbox, &self.id)?;
+        let flags = read_flags(pim, &mailbox, &self.id)?;
         if flags.is_none() {
             warn!(
                 "the flags of `{}` were never read by the sync engine",
@@ -77,7 +79,7 @@ pub struct PimdirFlagListOutput {
 
 impl fmt::Display for PimdirFlagListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Pimdir.name()));
         listing.head("Mailbox", &self.mailbox);
         listing.head("Message", &self.message);
 

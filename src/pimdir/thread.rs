@@ -7,21 +7,17 @@ use std::{collections::HashMap, fmt};
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim_backends::BackendKind;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ItemError, partial_when},
-    pimdir::{
-        client::PimdirClient,
-        index::{PimdirListStyle, PimdirMailThread},
-    },
-    unified::{
-        backend::Backend,
-        envelope::list::{format_flags, format_names},
-    },
+    account::Account,
+    error::item::{ItemError, partial_when},
+    pimdir::index::{PimdirListStyle, PimdirMailThread, mail_thread},
+    unified::envelope::list::{format_flags, format_names},
 };
 
 /// List the thread of a message, oldest first.
@@ -45,9 +41,9 @@ impl PimdirThreadCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
-        let (thread, errors) = client.mail_thread(&self.id)?;
+        let (thread, errors) = mail_thread(pim, &self.id)?;
         let output = PimdirThreadOutput {
             account: account.name().to_string(),
             style: PimdirListStyle::new(account),
@@ -79,7 +75,7 @@ pub struct PimdirThreadOutput {
 
 impl fmt::Display for PimdirThreadOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Pimdir.name()));
 
         if let Some(thread) = &self.thread.thread {
             listing.head("Thread", thread);

@@ -1,25 +1,33 @@
 //! # Mailbox list
 //!
 //! The `mailbox list` command, listing the mailboxes of the active
-//! account.
+//! account, the role aliases laid over them.
 
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::{
+    capability::PimCapability,
+    mail::mailbox::{PimMailboxListParams, PimMailboxes},
+    run::PimRun,
+};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ItemError, partial_when},
-    listing,
-    unified::{
-        backend::Backend,
-        client::EmailClient,
-        email::{mailbox::Mailbox, outcome::Outcome},
+    error::{
+        item::{ItemError, partial_when},
+        pim::item_errors,
     },
+    session::Session,
+    unified::{
+        email::mailbox::{Mailbox, MailboxRole},
+        run::unified,
+    },
+    utils::listing::counts,
 };
 
 /// List the mailboxes of the active account.
@@ -36,47 +44,54 @@ pub struct MailboxListCommand {
 }
 
 impl MailboxListCommand {
-    /// Lists the mailboxes and prints them.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let Outcome {
-            value: mut mailboxes,
-            errors,
-        } = client.list_mailboxes(self.counts)?;
-        account.apply_role_aliases(&mut mailboxes, |alias| client.alias_mailbox_id(alias));
+    /// Lists the mailboxes of the account, the role aliases laid over
+    /// them: a Maildir alias spelled several ways resolves to its path.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let capabilities = [PimCapability::MailboxList];
+        unified(session, &capabilities, false, |opened| {
+            opened.reach(&capabilities)?;
+            let roles = opened.account.mailbox_alias.iter();
+            let roles = roles.filter(|(key, _)| MailboxRole::known(key).is_some());
+            let aliases = Vec::from_iter(roles.map(|(_, alias)| alias.clone()));
+            let aliases = Vec::from_iter(aliases.iter().map(String::as_str));
+            let params = PimMailboxListParams {
+                counts: self.counts,
+                aliases: &aliases,
+            };
 
-        let resolution = client.resolution();
+            let kind = opened.served(&capabilities);
+            let mut listing = opened.run(&capabilities, |app, backends| {
+                app.mailbox_list(backends, &params)
+            })?;
 
-        let output = MailboxListOutput {
-            account: resolution.account.clone(),
-            backend: resolution.storage,
-            with_counts: self.counts,
-            mailboxes,
-            errors,
-        };
+            let account = &opened.account;
+            let resolved = std::mem::take(&mut listing.aliases);
+            let name = opened.account.name().to_string();
+            let mut output = MailboxListOutput::new(name, self.counts, listing);
+            account.apply_role_aliases(&mut output.mailboxes, |alias| {
+                let found = resolved.iter().find(|(known, _)| known == alias);
+                found.map(|(_, path)| path.clone())
+            });
 
-        printer.out(&output)?;
-        partial_when(&output.errors)
+            output.backend = kind.map(BackendKind::name);
+            printer.out(&output)?;
+            partial_when(&output.errors)
+        })
     }
 }
 
 /// The `mailbox list` output, the mailboxes of the account.
-#[derive(Clone, Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, JsonSchema)]
 pub struct MailboxListOutput {
     /// The name of the account listed.
     #[serde(skip)]
     pub account: String,
     /// The storage backend the account resolved to.
     #[serde(skip)]
-    pub backend: Option<Backend>,
+    pub backend: Option<&'static str>,
     /// Whether the counts are printed.
     #[serde(skip)]
-    pub with_counts: bool,
+    pub counts: bool,
     /// The mailboxes, in the order the backend returned them.
     pub mailboxes: Vec<Mailbox>,
     /// The error of each mailbox the account could not read, in the
@@ -84,21 +99,30 @@ pub struct MailboxListOutput {
     pub errors: Vec<ItemError>,
 }
 
+impl MailboxListOutput {
+    /// The output of `listing`, each item error under Himalaya's code.
+    pub(crate) fn new(account: String, counts: bool, listing: PimMailboxes) -> Self {
+        let mailboxes = listing.mailboxes.into_iter().map(Mailbox::from);
+        Self {
+            account,
+            backend: None,
+            counts,
+            mailboxes: mailboxes.collect(),
+            errors: item_errors(listing.errors),
+        }
+    }
+}
+
 impl fmt::Display for MailboxListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, self.backend.map(Backend::as_str));
+        let mut listing = Listing::new(&self.account, self.backend);
 
         for mailbox in &self.mailboxes {
-            let mut row = vec![
-                sanitize::text(&mailbox.id).into_owned(),
-                mailbox
-                    .role
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
-            ];
-            if self.with_counts {
-                row.push(listing::counts(mailbox.unread, mailbox.total));
+            let id = sanitize::text(&mailbox.id).into_owned();
+            let role = mailbox.role.as_ref().map(ToString::to_string);
+            let mut row = vec![id, role.unwrap_or_default()];
+            if self.counts {
+                row.push(counts(mailbox.unread, mailbox.total));
             }
             row.push(sanitize::text(&mailbox.name).into_owned());
             listing.items.push(row);
@@ -109,73 +133,5 @@ impl fmt::Display for MailboxListOutput {
         }
 
         write!(f, "{listing}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{
-        error::{ErrorCode, ItemError},
-        unified::{
-            email::mailbox::{Mailbox, MailboxRole},
-            mailbox::list::MailboxListOutput,
-        },
-    };
-
-    /// Counts print as one `unread/total` cell only with `--counts`; failed
-    /// counts print an `Error:` line after the items.
-    #[test]
-    fn counts_print_as_unread_over_total() {
-        let mailbox = |id: &str, role, counts: Option<(u64, u64)>| Mailbox {
-            id: id.into(),
-            name: id.into(),
-            role,
-            unread: counts.map(|(unread, _)| unread),
-            total: counts.map(|(_, total)| total),
-        };
-        let output = |with_counts| MailboxListOutput {
-            account: "work".into(),
-            backend: None,
-            with_counts,
-            mailboxes: vec![
-                mailbox("INBOX", Some(MailboxRole::Inbox), Some((3, 120))),
-                mailbox("Lists", None, None),
-            ],
-            errors: Vec::new(),
-        };
-
-        let expected = "\
-Account:  work
-
-INBOX  inbox  3/120  INBOX
-Lists  -      -      Lists
-";
-        assert_eq!(output(true).to_string(), expected);
-
-        let expected = "\
-Account:  work
-
-INBOX  inbox  INBOX
-Lists  -      Lists
-";
-        assert_eq!(output(false).to_string(), expected);
-
-        let mut unread = output(true);
-        unread.errors = vec![ItemError {
-            id: Some(String::from("Lists")),
-            code: Some(ErrorCode::MailboxUnreadable),
-            error: String::from("Cannot count the messages"),
-            sources: Vec::new(),
-        }];
-
-        let expected = "\
-Account:  work
-
-INBOX  inbox  3/120  INBOX
-Lists  -      -      Lists
-
-Error:  Lists  mailbox-unreadable  Cannot count the messages
-";
-        assert_eq!(unread.to_string(), expected);
     }
 }

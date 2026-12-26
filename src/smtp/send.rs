@@ -4,22 +4,24 @@
 //! `DATA` exchange, optionally requesting delivery status notifications
 //! (RFC 3461).
 
-use io_smtp::client::SmtpClient as _;
 use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
 use io_smtp::{
-    client::SmtpClientError,
-    message::{SmtpMessageSend, SmtpMessageSendError, SmtpMessageSendOptions},
+    client::{SmtpRun, error::SmtpClientError},
+    message::{SmtpMessageSendError, SmtpMessageSendOptions},
     rfc3461::{
         capability::DSN,
         parameter::{SmtpDsnNotify, SmtpDsnRet},
     },
     rfc5321::{
-        SmtpForwardPath, SmtpMailbox, SmtpParameter, SmtpReversePath, data::SmtpDataError,
-        mail::SmtpMailError, rcpt::SmtpRcptError,
+        data::SmtpDataError,
+        mailbox::SmtpMailbox,
+        parameter::SmtpParameter,
+        path::{SmtpForwardPath, SmtpReversePath},
     },
+    send::{SmtpCommandError, SmtpCommandFailure},
 };
 use pimalaya_cli::{
     error::{PartialOutcome, usage_error},
@@ -29,7 +31,7 @@ use pimalaya_cli::{
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{smtp::client::SmtpClient, unified::message::arg::MessageArg};
+use crate::{smtp::cli::SmtpRaw, unified::message::arg::MessageArg};
 
 /// Send a raw RFC 5322 message over SMTP.
 ///
@@ -87,7 +89,7 @@ impl SmtpSendCommand {
     }
 
     /// Sends the message over the explicit envelope, byte for byte.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut SmtpClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut SmtpRaw) -> Result<()> {
         let mut mail_parameters = Vec::new();
         let mut rcpt_parameters = Vec::new();
 
@@ -110,7 +112,7 @@ impl SmtpSendCommand {
         }
 
         let wants_dsn = !mail_parameters.is_empty() || !rcpt_parameters.is_empty();
-        let has_dsn = client.capabilities.iter().any(|capability| {
+        let has_dsn = client.session.capabilities.iter().any(|capability| {
             let keyword = capability.split_whitespace().next().unwrap_or_default();
             keyword.eq_ignore_ascii_case(DSN)
         });
@@ -144,9 +146,10 @@ impl SmtpSendCommand {
             rcpt_to: rcpt_to.iter().map(ToString::to_string).collect(),
         };
 
-        let send = SmtpMessageSend::new(mail_from, rcpt_to, message, options);
-
-        match client.run(send) {
+        match client
+            .app
+            .smtp_message_send(client.session, mail_from, rcpt_to, &message, options)
+        {
             Ok(_) => printer.out(output),
             Err(err) => match SmtpSendRefusalOutput::of(&err) {
                 Some(refusal) => {
@@ -217,12 +220,17 @@ impl SmtpSendRefusalOutput {
         };
 
         let refusals = match err {
-            SmtpMessageSendError::MailFrom(SmtpMailError::Rejected { code, message }) => {
-                vec![refusal(None, *code, message)]
-            }
+            SmtpMessageSendError::MailFrom(SmtpCommandError {
+                failure: SmtpCommandFailure::Rejected { code, message },
+                ..
+            }) => vec![refusal(None, *code, message)],
             SmtpMessageSendError::RcptTo {
                 forward_path,
-                error: SmtpRcptError::Rejected { code, message },
+                error:
+                    SmtpCommandError {
+                        failure: SmtpCommandFailure::Rejected { code, message },
+                        ..
+                    },
             } => vec![refusal(Some(forward_path.to_string()), *code, message)],
             SmtpMessageSendError::NoRecipient(refused) => refused
                 .iter()
@@ -361,7 +369,61 @@ fn mailbox_parser(addr: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::smtp::send::{mailbox_parser, reverse_path_parser};
+    use io_smtp::{
+        client::error::SmtpClientError,
+        message::{SmtpMessageSendError, SmtpMessageSendRefusal},
+        rfc5321::{mailbox::SmtpMailbox, path::SmtpForwardPath},
+        send::{SmtpCommandError, SmtpCommandFailure},
+    };
+    use serde_json::json;
+
+    use crate::smtp::send::{SmtpSendRefusalOutput, mailbox_parser, reverse_path_parser};
+
+    fn forward_path(addr: &'static str) -> SmtpForwardPath<'static> {
+        SmtpForwardPath(SmtpMailbox::try_from(addr).unwrap())
+    }
+
+    /// A refused recipient reaching nobody is the result of `smtp send`, its
+    /// reply kept; a failure no reply refused stays the failure.
+    #[test]
+    fn a_refused_smtp_send_is_the_result() {
+        let rejected = SmtpCommandFailure::Rejected {
+            code: 550,
+            message: String::from("5.1.1 No such user\r\n"),
+        };
+        let err = SmtpClientError::MessageSend(SmtpMessageSendError::RcptTo {
+            forward_path: Box::new(forward_path("refused@example.org")),
+            error: SmtpCommandError {
+                command: "RCPT TO",
+                failure: rejected,
+            },
+        });
+
+        let output = SmtpSendRefusalOutput::of(&err).unwrap();
+        assert_eq!(
+            serde_json::to_value(&output).unwrap(),
+            json!({
+                "refusals": [{
+                    "rcptTo": "<refused@example.org>",
+                    "code": 550,
+                    "text": "5.1.1 No such user",
+                }],
+            })
+        );
+
+        let refused = |addr: &'static str| SmtpMessageSendRefusal {
+            forward_path: forward_path(addr),
+            code: 550,
+            message: String::from("unknown"),
+        };
+        let none = SmtpMessageSendError::NoRecipient(vec![refused("a@x.org"), refused("b@x.org")]);
+        let output = SmtpSendRefusalOutput::of(&SmtpClientError::MessageSend(none)).unwrap();
+        let refusals = serde_json::to_value(&output).unwrap()["refusals"].clone();
+        assert_eq!(refusals[0]["rcptTo"], "<a@x.org>");
+        assert_eq!(refusals[1]["rcptTo"], "<b@x.org>");
+
+        assert!(SmtpSendRefusalOutput::of(&SmtpClientError::ConnectionLost).is_none());
+    }
 
     #[test]
     fn an_envelope_address_is_checked_as_the_transaction_takes_it() {

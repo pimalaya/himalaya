@@ -7,19 +7,20 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_pimdir::{client::reader::PimdirRoundState, collection::PimdirCoverage};
+use io_pim_backends::BackendKind;
+use io_pimdir::{
+    client::{pim::PimdirPimSession, reader::PimdirRoundState},
+    collection::PimdirCoverage,
+};
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    listing,
-    pimdir::{backend::PimdirCoveredMailbox, client::PimdirClient},
-    unified::{
-        backend::Backend,
-        email::mailbox::{Mailbox, MailboxRole},
-    },
+    account::Account,
+    error::pimdir::pimdir_failure,
+    unified::email::mailbox::{Mailbox, MailboxRole},
+    utils::listing,
 };
 
 /// List the mailboxes of the store, with their coverage.
@@ -38,12 +39,17 @@ impl PimdirMailboxListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
-        let covered = client.list_covered_mailboxes()?;
+        let covered = pim.list_covered_mailboxes().map_err(pimdir_failure)?;
         let (mut mailboxes, rest): (Vec<_>, Vec<_>) = covered
             .into_iter()
-            .map(|covered| (covered.mailbox, (covered.coverage, covered.round)))
+            .map(|covered| {
+                (
+                    Mailbox::from(covered.mailbox),
+                    (covered.coverage, covered.round),
+                )
+            })
             .unzip();
         account.apply_role_aliases(&mut mailboxes, |_| None);
 
@@ -52,13 +58,7 @@ impl PimdirMailboxListCommand {
             mailboxes: mailboxes
                 .into_iter()
                 .zip(rest)
-                .map(|(mailbox, (coverage, round))| {
-                    PimdirMailbox::from(PimdirCoveredMailbox {
-                        mailbox,
-                        coverage,
-                        round,
-                    })
-                })
+                .map(|(mailbox, (coverage, round))| PimdirMailbox::new(mailbox, coverage, round))
                 .collect(),
         })
     }
@@ -110,29 +110,32 @@ pub struct PimdirMailbox {
     pub round: Option<PimdirMailboxRound>,
 }
 
-impl From<PimdirCoveredMailbox> for PimdirMailbox {
-    fn from(covered: PimdirCoveredMailbox) -> Self {
+impl PimdirMailbox {
+    /// The mailbox as listed, with the coverage and round the store holds.
+    pub fn new(
+        mailbox: Mailbox,
+        coverage: Option<PimdirCoverage>,
+        round: Option<PimdirRoundState>,
+    ) -> Self {
         let Mailbox {
             id,
             name,
             role,
             total,
             unread,
-        } = covered.mailbox;
+        } = mailbox;
         Self {
             id,
             name,
             role,
             total,
             unread,
-            coverage: covered
-                .coverage
-                .map(|PimdirCoverage { scope, at }| PimdirMailboxCoverage {
-                    since: scope.since,
-                    until: scope.until,
-                    closed_at: at,
-                }),
-            round: covered.round.map(
+            coverage: coverage.map(|PimdirCoverage { scope, at }| PimdirMailboxCoverage {
+                since: scope.since,
+                until: scope.until,
+                closed_at: at,
+            }),
+            round: round.map(
                 |PimdirRoundState { scope, started_at }| PimdirMailboxRound {
                     since: scope.since,
                     until: scope.until,
@@ -156,7 +159,7 @@ pub struct PimdirMailboxListOutput {
 
 impl fmt::Display for PimdirMailboxListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Pimdir.name()));
 
         for mailbox in &self.mailboxes {
             let role = mailbox.role.as_ref().map(ToString::to_string);
@@ -194,6 +197,7 @@ pub(crate) fn span(since: Option<&str>, until: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use io_pimdir::collection::PimdirScope;
+    use serde_json::json;
 
     use crate::pimdir::mailbox::list::*;
 
@@ -213,27 +217,27 @@ mod tests {
 
     #[test]
     fn coverage_and_round_render_as_camel_case_json() {
-        let mailbox = PimdirMailbox::from(PimdirCoveredMailbox {
-            mailbox: Mailbox {
+        let mailbox = PimdirMailbox::new(
+            Mailbox {
                 id: "imap/INBOX".into(),
                 name: "INBOX".into(),
                 role: Some(MailboxRole::Inbox),
                 total: Some(12),
                 unread: Some(3),
             },
-            coverage: Some(PimdirCoverage {
+            Some(PimdirCoverage {
                 scope: PimdirScope::since("2026-09-07T00:00:00Z"),
                 at: "2026-10-07T10:00:00Z".into(),
             }),
-            round: Some(PimdirRoundState {
+            Some(PimdirRoundState {
                 scope: PimdirScope::unbounded(),
                 started_at: "2026-10-07T10:05:00Z".into(),
             }),
-        });
+        );
 
         assert_eq!(
             serde_json::to_value(&mailbox).unwrap(),
-            serde_json::json!({
+            json!({
                 "id": "imap/INBOX",
                 "name": "INBOX",
                 "role": "inbox",
@@ -255,17 +259,17 @@ mod tests {
 
     #[test]
     fn a_mailbox_no_round_closed_on_has_null_coverage() {
-        let mailbox = PimdirMailbox::from(PimdirCoveredMailbox {
-            mailbox: Mailbox {
+        let mailbox = PimdirMailbox::new(
+            Mailbox {
                 id: "imap/Work".into(),
                 name: "Work".into(),
                 role: None,
                 total: Some(0),
                 unread: Some(0),
             },
-            coverage: None,
-            round: None,
-        });
+            None,
+            None,
+        );
         let json = serde_json::to_value(&mailbox).unwrap();
         assert_eq!(json["coverage"], serde_json::Value::Null);
         assert_eq!(json["round"], serde_json::Value::Null);

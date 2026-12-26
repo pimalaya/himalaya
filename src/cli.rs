@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     clap::{
         args::{AccountFlag, ConfigFlags, JsonFlag, LogFlags},
@@ -17,52 +18,45 @@ use pimalaya_cli::{
     },
     footer, long_version,
     mcp::exit_on_failure,
-    printer::Printer,
+    printer::{Printer, StdoutPrinter},
     welcome::{Welcome, is_wanted},
 };
 use pimalaya_config::toml::{ConfigMissingError, TomlConfig};
 
 #[cfg(feature = "gmail")]
-use crate::gmail::{cli::GmailCommand, client::build_gmail_client};
+use crate::gmail::cli::GmailCommand;
 #[cfg(feature = "imap")]
-use crate::imap::{cli::ImapCommand, client::build_imap_client};
+use crate::imap::cli::ImapCommand;
 #[cfg(feature = "jmap")]
-use crate::jmap::{cli::JmapCommand, client::build_jmap_client};
+use crate::jmap::cli::JmapCommand;
 #[cfg(feature = "maildir")]
-use crate::maildir::{cli::MaildirCommand, client::build_maildir_client};
+use crate::maildir::cli::MaildirCommand;
 #[cfg(feature = "mbox")]
-use crate::mbox::{cli::MboxCommand, client::build_mbox_client};
+use crate::mbox::cli::MboxCommand;
 #[cfg(feature = "msgraph")]
-use crate::msgraph::{cli::MsgraphCommand, client::build_msgraph_client};
+use crate::msgraph::cli::MsgraphCommand;
 #[cfg(feature = "pimdir")]
-use crate::pimdir::{cli::PimdirCommand, client::build_pimdir_client};
+use crate::pimdir::cli::PimdirCommand;
 #[cfg(feature = "sieve")]
-use crate::sieve::{cli::SieveCommand, client::build_sieve_client};
+use crate::sieve::cli::SieveCommand;
 #[cfg(feature = "smtp")]
-use crate::smtp::{cli::SmtpCommand, client::build_smtp_client};
-#[cfg(any(feature = "jmap", feature = "gmail"))]
-use crate::unified::vacation::cli::VacationClient;
-#[cfg(any(backend, feature = "smtp"))]
+use crate::smtp::cli::SmtpCommand;
+#[cfg(unified)]
+use crate::unified::message::cli::MessageCommand;
+#[cfg(unified)]
 use crate::unified::{
     attachment::cli::AttachmentCommand, envelope::cli::EnvelopeCommand, flag::cli::FlagCommand,
     mailbox::cli::MailboxCommand, vacation::cli::VacationCommand,
 };
-#[cfg(any(backend, feature = "smtp"))]
-use crate::unified::{client::EmailClient, message::cli::MessageCommand};
 use crate::{
     account::cli::AccountCommand,
-    config::{AccountConfig, Config},
-    error::{self, ErrorCode},
-    json_schema,
+    config::{Config, account::AccountConfig},
+    error::{code::ErrorCode, report},
     mcp::McpCommand,
     repl::ReplCommand,
+    schema,
     session::Session,
-    unified::backend::Backend,
-};
-#[cfg(any(backend, feature = "smtp"))]
-use crate::{
-    account::context::Account,
-    unified::capability::{self, Capability, Resolution},
+    unified::backend::backend_parser,
 };
 
 /// The sample configuration as a raw file, for `curl` to fetch.
@@ -87,11 +81,13 @@ pub struct Cli {
     /// Force a specific backend for cross-protocol commands.
     ///
     /// Only the unified commands read it, the protocol-specific ones always
-    /// using their own backend. `auto`, the default, picks the first
-    /// configured backend the command supports; an explicit value bails when
-    /// the account has no such block, or the command no such implementation.
-    #[arg(short, long, global = true, default_value_t)]
-    pub backend: Backend,
+    /// using their own backend. Left out, the command picks the first
+    /// configured backend it supports; a value bails when the account has
+    /// no such block, or the command no such implementation.
+    #[arg(short, long, global = true)]
+    #[arg(value_parser = backend_parser(), default_value = "auto")]
+    #[arg(hide_default_value = true)]
+    pub backend: std::option::Option<BackendKind>,
     #[command(flatten)]
     pub json: JsonFlag,
     #[command(flatten)]
@@ -109,22 +105,22 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 #[command(version, long_version = long_version!())]
 pub enum Command {
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[command(subcommand, alias = "mailboxes")]
     Mailbox(MailboxCommand),
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[command(subcommand, alias = "envelopes")]
     Envelope(EnvelopeCommand),
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[command(subcommand, alias = "flags")]
     Flag(FlagCommand),
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[command(subcommand, visible_alias = "msg", alias = "messages")]
     Message(MessageCommand),
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[command(subcommand, alias = "attachments")]
     Attachment(AttachmentCommand),
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[command(subcommand)]
     Vacation(VacationCommand),
     #[cfg(feature = "imap")]
@@ -200,228 +196,127 @@ pub fn welcome<'a>(
     }
 }
 
-/// Runs a unified command over the session's email client, refusing it
-/// first when the account does not serve what it reaches.
-///
-/// Checked before connecting, so a refusal costs no connection or kept
-/// client; no transport at all is left to the client's error. `no_copy` is
-/// `--no-save`, which a transport filing every sent message refuses.
-#[cfg(any(backend, feature = "smtp"))]
-fn run_shared<P: Printer>(
-    printer: &mut P,
-    session: &mut Session,
-    capabilities: Vec<Capability>,
-    no_copy: bool,
-    command: impl FnOnce(&mut P, &mut Account, &mut EmailClient) -> Result<()>,
-) -> Result<()> {
-    let account = session.account;
-    let backend = account.backend;
-
-    let require = |resolution: &Resolution| {
-        resolution.require(&capabilities)?;
-        match no_copy {
-            true => resolution.require_no_copy(),
-            false => Ok(()),
-        }
-    };
-
-    if let Some((_, client)) = &session.email {
-        require(client.resolution())?;
-    }
-
-    let build = |config, name: String, account_config| {
-        let resolution = Resolution::of(&name, &account_config, backend);
-        if resolution.storage.is_some() || resolution.sender.is_some() {
-            require(&resolution)?;
-        }
-        EmailClient::new(config, &name, account_config, backend)
-    };
-
-    account.run(printer, &mut session.email, build, command)
-}
-
-/// Runs a `vacation` command over the first configured backend `--backend`
-/// allows that serves the auto-reply, whatever backend stores the mail.
-///
-/// Resolved before connecting, so a refusal costs no connection; the
-/// session keeps the client for the commands after it.
-#[cfg(any(backend, feature = "smtp"))]
-#[cfg_attr(not(any(feature = "jmap", feature = "gmail")), allow(unused_variables))]
-fn run_vacation<P: Printer>(
-    printer: &mut P,
-    session: &mut Session,
-    command: VacationCommand,
-) -> Result<()> {
-    let account = session.account;
-    let (_, name, account_config) = resolve_account(account.config_paths, account.name)?;
-    let resolution = Resolution::of(&name, &account_config, account.backend);
-    resolution.require(&[Capability::Vacation])?;
-
-    match resolution.transport(Capability::Vacation) {
-        #[cfg(feature = "jmap")]
-        Some(Backend::Jmap) => account.run(
-            printer,
-            &mut session.jmap,
-            build_jmap_client,
-            |printer, account, client| {
-                command.execute(printer, account, VacationClient::Jmap(client))
-            },
-        ),
-        #[cfg(feature = "gmail")]
-        Some(Backend::Gmail) => account.run(
-            printer,
-            &mut session.gmail,
-            build_gmail_client,
-            |printer, account, client| {
-                command.execute(printer, account, VacationClient::Gmail(client))
-            },
-        ),
-        _ => Err(capability::missing(format!(
-            "Account `{name}` cannot `vacation`: this build keeps no client for it"
-        ))),
-    }
-}
-
 impl Command {
     /// Runs the subcommand over the session's client for it, built on
     /// first use against the account `-a` names, or the default one.
+    ///
+    /// A failure forgets the account and the secrets read by command
+    /// ([`Session::forget`]).
     pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
-        let account = session.account;
+        let result = self.dispatch(printer, session);
 
+        if result.is_err() {
+            session.forget();
+        }
+
+        result
+    }
+
+    /// [`Self::execute`] on the standard output, what the binary calls.
+    ///
+    /// Compiled here, beside the capturing printer of the REPL and the MCP
+    /// server: called from the binary, [`Self::execute`] would compile
+    /// every coroutine a second time in it, a fifth of its size.
+    #[inline(never)]
+    pub fn execute_stdout(self, printer: &mut StdoutPrinter, session: &mut Session) -> Result<()> {
+        self.execute(printer, session)
+    }
+
+    /// Runs the subcommand over the session's client for it: a raw
+    /// namespace on the raw client, over the session of its backend.
+    fn dispatch(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
         match self {
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Mailbox(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(),
-                false,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Envelope(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(printer.is_json())?,
-                false,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Flag(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(),
-                false,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
-            #[cfg(any(backend, feature = "smtp"))]
+            #[cfg(unified)]
+            Self::Mailbox(MailboxCommand::List(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Mailbox(MailboxCommand::Create(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Mailbox(MailboxCommand::Rename(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Mailbox(MailboxCommand::Delete(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Envelope(EnvelopeCommand::List(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Envelope(EnvelopeCommand::Search(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Message(MessageCommand::Send(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Message(MessageCommand::Add(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Message(MessageCommand::Copy(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Message(MessageCommand::Move(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Message(MessageCommand::Delete(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Flag(cmd) => cmd.execute(printer, session),
+            #[cfg(unified)]
             Self::Message(MessageCommand::Parse(cmd)) => cmd.execute(printer),
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Message(cmd) => run_shared(
-                printer,
-                session,
-                cmd.capabilities(),
-                cmd.keeps_no_copy(),
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Attachment(cmd) => cmd.check().and_then(|()| {
-                run_shared(
-                    printer,
-                    session,
-                    vec![Capability::AttachmentList],
-                    false,
-                    |printer, account, client| cmd.execute(printer, account, client),
-                )
-            }),
-            #[cfg(any(backend, feature = "smtp"))]
-            Self::Vacation(cmd) => run_vacation(printer, session, cmd),
+            #[cfg(unified)]
+            Self::Message(MessageCommand::Read(cmd)) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Message(cmd) => cmd.compose(printer, session),
+            #[cfg(unified)]
+            Self::Attachment(cmd) => cmd.execute(printer, session),
+            #[cfg(unified)]
+            Self::Vacation(cmd) => cmd.execute(printer, session),
 
             #[cfg(feature = "imap")]
-            Self::Imap(cmd) => cmd.check().and_then(|()| {
-                account.run(
-                    printer,
-                    &mut session.imap,
-                    build_imap_client,
-                    |printer, account, client| cmd.execute(printer, account, client),
-                )
-            }),
+            Self::Imap(cmd) => {
+                cmd.check()?;
+                session.raw(BackendKind::Imap, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "jmap")]
-            Self::Jmap(cmd) => account.run(
-                printer,
-                &mut session.jmap,
-                build_jmap_client,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
+            Self::Jmap(cmd) => {
+                session.raw(BackendKind::Jmap, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "gmail")]
-            Self::Gmail(cmd) => cmd.check().and_then(|()| {
-                account.run(
-                    printer,
-                    &mut session.gmail,
-                    build_gmail_client,
-                    |printer, account, client| cmd.execute(printer, account, client),
-                )
-            }),
+            Self::Gmail(cmd) => {
+                cmd.check()?;
+                session.raw(BackendKind::Gmail, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "msgraph")]
-            Self::Msgraph(cmd) => cmd.check().and_then(|()| {
-                account.run(
-                    printer,
-                    &mut session.msgraph,
-                    build_msgraph_client,
-                    |printer, account, client| cmd.execute(printer, account, client),
-                )
-            }),
+            Self::Msgraph(cmd) => {
+                cmd.check()?;
+                session.raw(BackendKind::Msgraph, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "maildir")]
-            Self::Maildir(cmd) => account.run(
-                printer,
-                &mut session.maildir,
-                build_maildir_client,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
+            Self::Maildir(cmd) => {
+                session.raw(BackendKind::Maildir, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "mbox")]
-            Self::Mbox(cmd) => account.run(
-                printer,
-                &mut session.mbox,
-                build_mbox_client,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
+            Self::Mbox(cmd) => {
+                session.raw(BackendKind::Mbox, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "pimdir")]
-            Self::Pimdir(cmd) => account.run(
-                printer,
-                &mut session.pimdir,
-                build_pimdir_client,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
+            Self::Pimdir(cmd) => {
+                session.raw(BackendKind::Pimdir, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "smtp")]
-            Self::Smtp(cmd) => cmd.check().and_then(|()| {
-                account.run(
-                    printer,
-                    &mut session.smtp,
-                    build_smtp_client,
-                    |printer, _account, client| cmd.execute(printer, client),
-                )
-            }),
+            Self::Smtp(cmd) => {
+                cmd.check()?;
+                session.raw(BackendKind::Smtp, |client| cmd.execute(printer, client))
+            }
             #[cfg(feature = "sieve")]
-            Self::Sieve(cmd) => account.run(
-                printer,
-                &mut session.sieve,
-                build_sieve_client,
-                |printer, account, client| cmd.execute(printer, account, client),
-            ),
+            Self::Sieve(cmd) => {
+                session.raw(BackendKind::Sieve, |client| cmd.execute(printer, client))
+            }
 
             Self::Repl(cmd) => cmd.execute(&*printer, session),
             Self::Mcp(cmd) => match cmd.execute(session) {
                 Err(err) if err.is::<ConfigMissingError>() && is_wanted(&*printer) => Err(err),
                 result => {
-                    exit_on_failure::<ErrorCode, _>(result.map_err(error::coded));
+                    exit_on_failure::<ErrorCode, _>(result.map_err(report::coded));
                     Ok(())
                 }
             },
             Self::Account(cmd) => {
-                cmd.execute(printer, account.config_paths, account.name, account.backend)
+                let source = &session.source;
+                cmd.execute(printer, source.config_paths, source.name, session.backend)
             }
             Self::Completion(cmd) => cmd.execute(printer, Cli::command()),
             Self::Manual(cmd) => cmd.execute(printer, Cli::command()),
-            Self::JsonSchema(cmd) => cmd.execute(printer, json_schema::registry()),
+            Self::JsonSchema(cmd) => cmd.execute(printer, schema::registry()),
         }
     }
 }
@@ -526,7 +421,7 @@ mod tests {
         assert_eq!(name, "work");
     }
 
-    #[cfg(any(backend, feature = "smtp", feature = "sieve"))]
+    #[cfg(bindings)]
     fn parse(args: &[&str]) -> Cli {
         Cli::try_parse_from([&["himalaya"], args].concat()).expect("parse")
     }
@@ -572,7 +467,7 @@ mod tests {
 
     /// An option after a message, a Sieve script or a JMAP call array is
     /// the option, never one more word of it.
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn an_option_after_a_message_is_the_option() {
         use crate::{cli::Command, unified::message::cli::MessageCommand};

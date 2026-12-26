@@ -8,15 +8,15 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use io_gmail::v1::rest::settings::forwarding_addresses::GmailForwardingAddress;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
-    gmail::{client::GmailClient, settings::convert::verification_status_wire},
-    unified::backend::Backend,
+    account::Account,
+    gmail::{raw::GmailRaw, settings::convert::verification_status_wire},
 };
 
 /// List all Gmail forwarding addresses
@@ -33,7 +33,7 @@ impl GmailSettingsForwardingAddressesListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let path = ["settings", "forwardingAddresses"];
         let page = client.raw_list_at(&path, "forwardingAddresses", Vec::new())?;
@@ -63,7 +63,7 @@ pub struct GmailSettingsForwardingAddressListOutput {
 
 impl fmt::Display for GmailSettingsForwardingAddressListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Gmail.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Gmail.name()));
 
         for address in &self.forwarding_addresses {
             let address: GmailForwardingAddress =

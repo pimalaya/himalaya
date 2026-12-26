@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use pimalaya_cli::session::check_stdin;
 
-use crate::error::ErrorCode;
+use crate::error::code::ErrorCode;
 
 /// Sieve source shared by `put` and `check`.
 #[derive(Debug, Parser)]

@@ -5,9 +5,10 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, utils::id::IdReceipt};
 
 /// Copy a Microsoft Graph message into another folder (`POST
 /// /me/messages/{id}/copy`).
@@ -23,8 +24,11 @@ pub struct MsgraphMessageCopyCommand {
 
 impl MsgraphMessageCopyCommand {
     /// Copies the message into the destination folder.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
-        let message = client.message_copy(&self.id, &self.destination)?.response;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
+        let message = client
+            .app
+            .msgraph_message_copy(client.session, &self.id, &self.destination)?
+            .response;
         printer.out(IdReceipt {
             id: message.id,
             done: "Microsoft Graph message copied to",

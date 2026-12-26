@@ -4,14 +4,17 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::{
-    drafts::{GmailDraft, create::GmailDraftCreate},
-    messages::{GmailMessage, encode_raw},
+use io_gmail::v1::{
+    client::GmailRun,
+    rest::{
+        drafts::GmailDraft,
+        messages::{GmailMessage, encode_raw},
+    },
 };
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    gmail::{client::GmailClient, drafts::GmailDraftWriteOutput},
+    gmail::{drafts::GmailDraftWriteOutput, raw::GmailRaw},
     unified::message::arg::MessageArg,
 };
 
@@ -29,7 +32,7 @@ pub struct GmailDraftCreateCommand {
 
 impl GmailDraftCreateCommand {
     /// Creates the draft and reports its new id.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let raw = self.message.parse()?;
 
         let draft = GmailDraft {
@@ -41,11 +44,7 @@ impl GmailDraftCreateCommand {
             }),
         };
 
-        let draft = {
-            let c = GmailDraftCreate::new(&client.auth, &client.user_id, &draft)?;
-            client.run(c)?
-        }
-        .response;
+        let draft = client.app.gmail_draft_create(client.session, &draft)?;
 
         let (message_id, thread_id) = match draft.message {
             Some(message) => (Some(message.id), message.thread_id),

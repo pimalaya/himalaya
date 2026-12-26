@@ -2,7 +2,9 @@
 //!
 //! The `sasl` block of the IMAP, SMTP and ManageSieve backends.
 
-use pimalaya_config::{secret::Secret, toml::shell_expanded_string};
+#[cfg(any(feature = "imap", feature = "smtp", feature = "sieve"))]
+use io_pim::sasl::PimSasl;
+use pimalaya_config::secret::Secret;
 use serde::Deserialize;
 
 /// SASL configuration, exactly one mechanism per `[*.sasl]` block.
@@ -27,6 +29,31 @@ pub enum SaslConfig {
     ScramSha256(SaslScramSha256Config),
 }
 
+#[cfg(any(feature = "imap", feature = "smtp", feature = "sieve"))]
+impl SaslConfig {
+    /// io-pim's view of the block, and the source of its secret.
+    ///
+    /// A pair, as io-pim's [`PimSasl`] names the mechanism and identity but
+    /// holds no secret: the secret goes to `PimEndpoint::new` apart. `None`
+    /// for ANONYMOUS, which sends none.
+    pub fn to_pim(&self) -> (PimSasl, Option<Secret>) {
+        match self.clone() {
+            Self::Anonymous(c) => (PimSasl::Anonymous(c.message), None),
+            Self::Login(c) => (PimSasl::Login(c.username), Some(c.password)),
+            Self::Plain(c) => {
+                let sasl = PimSasl::Plain {
+                    authzid: c.authzid,
+                    authcid: c.authcid,
+                };
+                (sasl, Some(c.passwd))
+            }
+            Self::Oauthbearer(c) => (PimSasl::Oauthbearer(c.username), Some(c.token)),
+            Self::Xoauth2(c) => (PimSasl::Xoauth2(c.username), Some(c.token)),
+            Self::ScramSha256(c) => (PimSasl::ScramSha256(c.username), Some(c.password)),
+        }
+    }
+}
+
 /// SASL ANONYMOUS configuration <sup>[rfc4505]</sup>.
 ///
 /// [rfc4505]: https://www.iana.org/go/rfc4505
@@ -44,7 +71,7 @@ pub struct SaslAnonymousConfig {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslLoginConfig {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its password.
     pub password: Secret,
@@ -59,7 +86,7 @@ pub struct SaslPlainConfig {
     /// The identity to act as, when it differs from the authenticated one.
     pub authzid: Option<String>,
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     #[serde(alias = "username")]
     pub authcid: String,
     /// Its password.
@@ -77,7 +104,7 @@ pub struct SaslPlainConfig {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslOauthbearerConfig {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its OAuth 2.0 access token.
     pub token: Secret,
@@ -90,7 +117,7 @@ pub struct SaslOauthbearerConfig {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslXoauth2Config {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its OAuth 2.0 access token.
     pub token: Secret,
@@ -103,7 +130,7 @@ pub struct SaslXoauth2Config {
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct SaslScramSha256Config {
     /// The account to authenticate as.
-    #[serde(deserialize_with = "shell_expanded_string")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub username: String,
     /// Its password.
     pub password: Secret,

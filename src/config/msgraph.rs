@@ -2,10 +2,11 @@
 //!
 //! The `msgraph` block of an account.
 
-use pimalaya_config::secret::Secret;
+use pimalaya_config::{
+    net::{ProxyConfig, TlsConfig},
+    secret::Secret,
+};
 use serde::Deserialize;
-
-use crate::config::{proxy::ProxyConfig, tls::TlsConfig};
 
 /// Microsoft Graph API configuration.
 ///

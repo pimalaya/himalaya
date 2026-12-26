@@ -10,10 +10,10 @@ use pimalaya_cli::printer::Printer;
 use crate::{
     mbox::{
         arg::{MboxPathFlag, MessageIdsArg},
-        client::MboxClient,
         flag::arg::FlagArg,
+        raw::MboxRaw,
     },
-    receipt::IdsReceipt,
+    utils::id::IdsReceipt,
 };
 
 /// Remove mbox flag(s) from message(s).
@@ -36,8 +36,8 @@ pub struct MboxFlagRemoveCommand {
 
 impl MboxFlagRemoveCommand {
     /// Removes the flags from the existing set of each message.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MboxClient) -> Result<()> {
-        let path = client.open_mbox(&self.mbox.inner)?;
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MboxRaw) -> Result<()> {
+        let path = raw.open(&self.mbox.inner)?;
         let flags = MboxFlags::from_iter(self.flags.into_iter().map(Into::into));
         let mut ids: Vec<&str> = Vec::with_capacity(self.ids.inner.len());
         for id in &self.ids.inner {
@@ -46,7 +46,7 @@ impl MboxFlagRemoveCommand {
             }
         }
 
-        client.edit_flags(&path, &ids, |current| {
+        raw.edit_flags(&path, &ids, |current| {
             current
                 .iter()
                 .filter(|flag| !flags.contains(flag))

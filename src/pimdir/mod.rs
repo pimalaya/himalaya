@@ -1,8 +1,9 @@
 //! # pimdir
 //!
-//! The `pimdir` command family and the adapter serving the unified
-//! commands over a local pimdir store: an offline cache a sync engine
-//! populates, not a live server.
+//! The `pimdir` command family over a local pimdir store, an offline
+//! cache a sync engine populates, not a live server: the session of
+//! io-pimdir's backend the unified commands run on, and what only these
+//! commands print of it ([`store`]).
 //!
 //! Reads go through [`PimdirReader`], the role that takes no lock and
 //! carries no write, and are availability-aware: an item whose body is
@@ -16,9 +17,7 @@
 //! [`PimdirReader`]: io_pimdir::client::reader::PimdirReader
 
 pub mod attachment;
-pub mod backend;
 pub mod cli;
-pub mod client;
 pub mod count;
 pub mod flag;
 pub mod index;
@@ -26,7 +25,10 @@ pub mod mailbox;
 pub mod message;
 pub mod performer;
 pub mod queue;
+pub mod raw;
+pub mod schema;
 pub mod search;
 pub mod status;
+pub mod store;
 pub mod tag;
 pub mod thread;

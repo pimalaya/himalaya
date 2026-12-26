@@ -6,12 +6,12 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, sieve::client::SieveClient};
+use crate::{account::Account, sieve::cli::SieveRaw};
 
 /// Query and print the server's current ManageSieve capabilities.
 #[derive(Debug, Parser)]
@@ -23,10 +23,11 @@ impl SieveCapabilityListCommand {
         self,
         printer: &mut impl Printer,
         _account: &Account,
-        client: &mut SieveClient,
+        client: &mut SieveRaw,
     ) -> Result<()> {
         let capabilities = client
-            .capability()?
+            .app
+            .managesieve_capability_get(client.session)?
             .capabilities
             .into_iter()
             .map(|capability| SieveCapability {

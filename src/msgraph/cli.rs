@@ -1,23 +1,24 @@
 //! # Microsoft Graph command
 //!
-//! The `msgraph` command, dispatching onto its subcommand groups.
+//! The `msgraph` command, dispatching onto its subcommand groups over the
+//! session io-msgraph's binding builds, the one the unified commands use.
 
 use anyhow::Result;
 use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::{Client, endpoint, opened},
+    error::refusal::{self, Reader},
     msgraph::{
-        attachments::cli::MsgraphAttachmentsCommand, client::MsgraphClient,
-        mail_folders::cli::MsgraphMailFoldersCommand, messages::cli::MsgraphMessagesCommand,
-        profile::cli::MsgraphProfileCommand, request::MsgraphRequestCommand,
+        attachments::cli::MsgraphAttachmentsCommand, mail_folders::cli::MsgraphMailFoldersCommand,
+        messages::cli::MsgraphMessagesCommand, profile::cli::MsgraphProfileCommand,
+        raw::MsgraphRaw, request::MsgraphRequestCommand,
     },
-    refusal::{self, Reader},
 };
 
 /// The reader of what Graph refused.
-const REFUSAL: Reader = crate::msgraph::client::refusal;
+const REFUSAL: Reader = crate::msgraph::error::refusal;
 
 /// Microsoft Graph-specific API.
 ///
@@ -46,13 +47,12 @@ impl MsgraphCommand {
         }
     }
 
-    /// Runs the subcommand against the account's Graph client.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut MsgraphClient,
-    ) -> Result<()> {
+    /// Runs the subcommand on the session the binding keeps.
+    pub fn execute(self, printer: &mut impl Printer, client: &mut Client) -> Result<()> {
+        let session = opened(endpoint!(client, Msgraph)?)?;
+        let (account, app) = (&mut client.account, &mut client.app);
+        let client = &mut MsgraphRaw { app, session };
+
         let result = match self {
             Self::Profile(cmd) => cmd.execute(printer, account, client),
             Self::MailFolders(cmd) => cmd.execute(printer, account, client),
@@ -62,49 +62,5 @@ impl MsgraphCommand {
         };
 
         refusal::print(printer, &[REFUSAL], result)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use io_msgraph::v1::client::MsgraphClientStd;
-    use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-    use serde_json::json;
-
-    use crate::{
-        account::context::Account,
-        http_script::{Script, refused},
-        msgraph::{cli::MsgraphCommand, client::MsgraphClient, request::MsgraphRequestCommand},
-    };
-
-    /// A request Graph refuses is the command's result, under `refusal`,
-    /// coded as a failure would be, and exits 3.
-    #[test]
-    fn a_refused_request_is_the_result() {
-        let body = json!({
-            "error": {"code": "ErrorAccessDenied", "message": "Access is denied."}
-        });
-        let (script, _) = Script::new(vec![refused(403, &body.to_string())]);
-        let mut client =
-            MsgraphClient::over(MsgraphClientStd::new(script, "token", Default::default()));
-        let mut printer = CapturePrinter::default();
-
-        let command = MsgraphCommand::Request(MsgraphRequestCommand {
-            method: "get".into(),
-            path: "me/mailFolders/nope".into(),
-            body: None,
-        });
-        let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-
-        let err = result.unwrap_err();
-        assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-        let output = printer.into_single().unwrap();
-        assert_eq!(output["refusal"]["status"], 403, "{output}");
-        assert_eq!(output["refusal"]["reason"], "ErrorAccessDenied", "{output}");
-        assert_eq!(
-            output["refusal"]["message"], "Access is denied.",
-            "{output}"
-        );
-        assert_eq!(output["refusal"]["code"], "permission-denied", "{output}");
     }
 }

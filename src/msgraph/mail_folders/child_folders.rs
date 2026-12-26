@@ -5,18 +5,19 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_http::rfc3986::query::http_query_serialize;
 use io_msgraph::v1::{
-    query::to_query_pairs, rest::users::mail_folders::list::MsgraphMailFoldersListParams,
-    send::path_segment,
+    rest::users::mail_folders::list::MsgraphMailFolderListParams,
+    send::{MsgraphSendError, path_segment},
 };
 use pimalaya_cli::{clap::args::PageTokenArg, printer::Printer};
 
 use crate::{
-    account::context::Account,
+    account::Account,
     msgraph::{
-        client::MsgraphClient,
         mail_folders::list::MsgraphMailFolderListOutput,
         messages::list::{next_page, raw_page, resume, skip_of},
+        raw::MsgraphRaw,
     },
 };
 
@@ -58,9 +59,9 @@ impl MsgraphChildFoldersListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
-        let params = MsgraphMailFoldersListParams {
+        let params = MsgraphMailFolderListParams {
             top: self.top,
             skip: self.skip,
             select: self.select.as_deref(),
@@ -73,7 +74,8 @@ impl MsgraphChildFoldersListCommand {
             None => {
                 let id = self.id.as_deref().unwrap_or_default();
                 let path = format!("mailFolders/{}/childFolders", path_segment(id)?);
-                raw_page(client, &path, &to_query_pairs(&params))?
+                let pairs = http_query_serialize(&params).map_err(MsgraphSendError::from)?;
+                raw_page(client, &path, &pairs)?
             }
         };
         let next = next_page(response.next_link, token.map_or(self.skip, skip_of));

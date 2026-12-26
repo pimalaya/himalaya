@@ -12,8 +12,14 @@ use std::{
     path::Path,
     process::{Command, Output, Stdio},
 };
+#[cfg(feature = "jmap")]
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::{SocketAddr, TcpListener},
+    thread,
+};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// Runs the binary under `--json` with `args` over the configuration
@@ -33,12 +39,14 @@ fn run(home: &Path, toml: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// What `output` printed, once it exited with `status`.
+/// The result `output` printed last, after its events, once it exited
+/// with `status`.
 fn printed(output: &Output, status: i32) -> Value {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(status), "{stdout}{stderr}");
-    serde_json::from_str(&stdout).unwrap()
+    let result = stdout.lines().last().unwrap_or_default();
+    serde_json::from_str(result).unwrap()
 }
 
 #[test]
@@ -149,8 +157,8 @@ fn account_list_splits_the_declared_backends_by_build() {
     let json = printed(&output, 0);
     let account = &json["accounts"][0];
     assert_eq!(account["name"], "a", "{json}");
-    assert_eq!(account["backends"], serde_json::json!(built), "{json}");
-    assert_eq!(account["notBuilt"], serde_json::json!(not_built), "{json}");
+    assert_eq!(account["backends"], json!(built), "{json}");
+    assert_eq!(account["notBuilt"], json!(not_built), "{json}");
 
     let config = home.path().join("config.toml");
     let output = Command::new(env!("CARGO_BIN_EXE_himalaya"))
@@ -237,11 +245,70 @@ fn an_account_check_names_no_tls_over_a_cleartext_connection() {
     let row = |backend: &str| backends.iter().find(|row| row["backend"] == backend);
 
     assert_eq!(row("imap").unwrap()["tls"], Value::Null, "{json}");
-    let defaults = serde_json::json!({
+    let defaults = json!({
         "provider": null,
         "crypto": null,
         "cert": null,
         "clientCert": null,
     });
     assert_eq!(row("smtp").unwrap()["tls"], defaults, "{json}");
+}
+
+/// Serves a JMAP session naming an API nothing listens on, whatever the
+/// request, and returns its address.
+#[cfg(feature = "jmap")]
+fn jmap_session_without_api() -> SocketAddr {
+    let api = "http://127.0.0.1:1/";
+    let session = json!({
+        "username": "alice",
+        "accounts": {},
+        "primaryAccounts": {},
+        "capabilities": { "urn:ietf:params:jmap:core": {} },
+        "apiUrl": api,
+        "downloadUrl": api,
+        "uploadUrl": api,
+        "eventSourceUrl": api,
+        "state": "0",
+    });
+    let session = session.to_string();
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{session}",
+        session.len()
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let head = BufReader::new(&stream).lines().map_while(Result::ok);
+            head.take_while(|line| !line.is_empty()).for_each(drop);
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+
+    addr
+}
+
+/// A JMAP session naming an API out of reach fails the check, as it fails
+/// every command.
+#[cfg(feature = "jmap")]
+#[test]
+fn an_account_check_fails_on_a_jmap_api_out_of_reach() {
+    let home = TempDir::new().unwrap();
+    let toml = format!(
+        "[accounts.a]\ndefault = true\n\
+         jmap.server = \"http://{}/session\"\n\
+         jmap.auth.bearer.token.raw = \"x\"\n",
+        jmap_session_without_api()
+    );
+
+    let output = run(home.path(), &toml, &["account", "check"]);
+    let json = printed(&output, 3);
+    let row = &json["accounts"][0]["backends"][0];
+
+    assert_eq!(row["ok"], false, "{json}");
+    assert!(
+        row["error"].as_str().unwrap().contains("127.0.0.1:1"),
+        "{json}"
+    );
 }

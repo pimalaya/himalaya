@@ -6,21 +6,16 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::{capability::PimCapability, mail::flag::PimFlagIana};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::Client,
     config::message::PostingStyle,
-    error::{self, ItemError},
+    error::{item::ItemError, report},
     unified::{
-        capability::Capability,
-        client::EmailClient,
-        email::flag::{Flag, FlagOp, IanaFlag},
         mailbox::arg::MailboxArg,
-        message::{
-            builder::{self, BuilderArgs, InlineAttachment, SourceArgs, SourceMode},
-            handler,
-        },
+        message::builder::{self, BuilderArgs, InlineAttachment, SourceArgs, SourceMode},
     },
 };
 
@@ -134,15 +129,11 @@ impl MessageReplyCommand {
     ///
     /// The flag follows the send alone (RFC 3501 §2.3.2), only where the
     /// backend keeps it, and never fails a reply already sent.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let mailbox = self.mailbox.resolve(account);
-        let source = client.get_message(&mailbox, &self.id, false)?.0;
+    pub fn execute(self, printer: &mut impl Printer, opened: &mut Client) -> Result<()> {
+        let mailbox = self.mailbox.resolve(&opened.account);
+        let source = opened.message_get(&mailbox, &self.id)?;
 
+        let account = &opened.account;
         let (from, from_name) = account.resolve_from(self.from.as_deref());
         let own: Vec<&str> = account
             .email
@@ -184,17 +175,16 @@ impl MessageReplyCommand {
             }),
         )?;
 
-        let save = account.resolve_save(self.save.as_deref(), self.no_save, self.send);
-        let routed = handler::route_unprinted(printer, account, client, raw, save, self.send)?;
+        let routed = opened.route(printer, raw, self.save.as_deref(), self.no_save, self.send)?;
         let Some(mut output) = routed else {
             return Ok(());
         };
 
-        let answered = client.resolution().support(Capability::FlagsAnswered);
+        let answered = opened.support(PimCapability::FlagsAnswered);
         if self.send && answered.is_served() {
             output
                 .errors
-                .extend(flag_answered(client, &mailbox, &self.id));
+                .extend(flag_answered(opened, &mailbox, &self.id));
         }
 
         output.print(printer)
@@ -203,18 +193,11 @@ impl MessageReplyCommand {
 
 /// Flags the source `id` as answered once the reply went out, a failure
 /// being an item error of the receipt rather than of the command.
-fn flag_answered(client: &mut EmailClient, mailbox: &str, id: &str) -> Vec<ItemError> {
-    let flagged = client.store_flags(
-        mailbox,
-        &[id],
-        &[Flag::from_iana(IanaFlag::Answered)],
-        FlagOp::Add,
-    );
-
-    match flagged {
-        Ok(outcome) => outcome.errors,
+fn flag_answered(opened: &mut Client, mailbox: &str, id: &str) -> Vec<ItemError> {
+    match opened.flag_add(mailbox, id, PimFlagIana::Answered) {
+        Ok(errors) => errors,
         Err(err) => {
-            let err = error::coded(err)
+            let err = report::coded(err)
                 .context("Message sent, but flagging the source as answered failed");
             vec![ItemError::new(Some(id), &err)]
         }

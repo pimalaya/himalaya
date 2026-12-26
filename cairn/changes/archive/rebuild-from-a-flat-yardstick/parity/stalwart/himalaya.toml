@@ -1,0 +1,23 @@
+# Himalaya accounts on the local Stalwart started by start.sh. The password
+# is a local test fixture, not a secret.
+
+[accounts.st-imap]
+default = true
+email = "test@pimalaya.org"
+display-name = "Test User"
+
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-jmap]
+email = "test@pimalaya.org"
+display-name = "Test User"
+
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "P!malaya-test-2026"

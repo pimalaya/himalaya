@@ -10,8 +10,8 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    gmail::{attachments::get::GmailAttachmentGetCommand, client::GmailClient},
+    account::Account,
+    gmail::{attachments::get::GmailAttachmentGetCommand, raw::GmailRaw},
 };
 
 /// Manage Gmail message attachments (messages.attachments).
@@ -27,7 +27,7 @@ impl GmailAttachmentsCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::Get(cmd) => cmd.execute(printer, client),

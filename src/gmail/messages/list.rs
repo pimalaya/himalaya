@@ -6,7 +6,8 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::messages::list::GmailMessagesListParams;
+use io_gmail::v1::rest::messages::list::GmailMessageListParams;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     listing::{Listing, ListingPage},
     printer::Printer,
@@ -17,9 +18,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
-    gmail::{client::GmailClient, format::str_of},
-    unified::backend::Backend,
+    account::Account,
+    gmail::{format::str_of, raw::GmailRaw},
 };
 
 /// List Gmail message ids matching the given query and labels
@@ -56,9 +56,9 @@ impl GmailMessagesListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
-        let params = GmailMessagesListParams {
+        let params = GmailMessageListParams {
             q: self.query.as_deref(),
             label_ids: &self.labels,
             max_results: self.max_results,
@@ -105,7 +105,7 @@ pub struct GmailMessageListOutput {
 
 impl fmt::Display for GmailMessageListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Gmail.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Gmail.name()));
 
         if !self.labels.is_empty() {
             listing.head("Labels", &self.labels.join(", "));
@@ -132,44 +132,34 @@ impl fmt::Display for GmailMessageListOutput {
 
 #[cfg(test)]
 mod tests {
-    use io_gmail::v1::client::GmailClientStd;
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use crate::{
-        account::context::Account,
-        gmail::{client::GmailClient, messages::list::GmailMessagesListCommand},
-        http_script::{Script, ok},
-    };
+    use crate::gmail::{messages::list::GmailMessageListOutput, raw::raw_page};
+
+    /// The output of the page Gmail sent as `page`.
+    fn output(page: Value) -> Value {
+        let page = raw_page(page.as_object().unwrap().clone(), "messages");
+        let output = GmailMessageListOutput {
+            account: String::from("t"),
+            query: None,
+            labels: Vec::new(),
+            messages: page.items,
+            rest: page.rest,
+            next_page: page.next_page,
+        };
+        serde_json::to_value(output).unwrap()
+    }
 
     /// The page prints as sent, `nextPageToken` lifted into `nextPage`; an
     /// empty page, sent without `messages`, prints `[]`.
     #[test]
     fn a_page_prints_as_gmail_sent_it() {
-        let list = |page: serde_json::Value| {
-            let (script, _) = Script::new(vec![ok("application/json", &page.to_string())]);
-            let inner = GmailClientStd::new(script, "token", Default::default());
-            let command = GmailMessagesListCommand {
-                query: None,
-                labels: Vec::new(),
-                max_results: Some(1),
-                page_token: None,
-                include_spam_trash: false,
-            };
-            let mut printer = CapturePrinter::default();
-            let mut client = GmailClient::over(inner);
-            command
-                .execute(&mut printer, &mut Account::default(), &mut client)
-                .unwrap();
-            printer.into_single().unwrap()
-        };
-
         let message = json!({"id": "m1", "threadId": "t1"});
         let page = json!({"messages": [message], "nextPageToken": "p2", "resultSizeEstimate": 3});
         let expected = json!({"messages": [message], "resultSizeEstimate": 3, "nextPage": "p2"});
-        assert_eq!(list(page), expected);
+        assert_eq!(output(page), expected);
 
         let empty = json!({"messages": [], "resultSizeEstimate": 0, "nextPage": null});
-        assert_eq!(list(json!({"resultSizeEstimate": 0})), empty);
+        assert_eq!(output(json!({"resultSizeEstimate": 0})), empty);
     }
 }

@@ -6,14 +6,12 @@ use std::{fmt, num::NonZeroU32};
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::{
-    client::ImapClient as _, rfc3501::select::ImapMailboxSelectOptions, types::flag::FlagPerm,
-};
+use io_imap::{client::ImapRun, types::flag::FlagPerm};
 use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::imap::{client::ImapClient, mailbox::arg::MailboxNameArg, outcome, utils::output_data};
+use crate::imap::{cli::ImapRaw, mailbox::arg::MailboxNameArg, output, utils::output_data};
 
 /// Select the given mailbox (SELECT, RFC 3501).
 ///
@@ -28,12 +26,13 @@ pub struct ImapMailboxSelectCommand {
 
 impl ImapMailboxSelectCommand {
     /// Selects the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let name = self.mailbox_name.inner;
         let mailbox = name.clone().try_into()?;
 
         let result = client
-            .select(mailbox, ImapMailboxSelectOptions::default())
+            .app
+            .imap_mailbox_select(client.session, mailbox, Default::default())
             .map_err(Into::into)
             .map(|output| output_data("SELECT", output))
             .map(|data| ImapMailboxSelectOutput {
@@ -61,7 +60,7 @@ impl ImapMailboxSelectCommand {
                 highest_mod_seq: data.highest_mod_seq,
             });
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 

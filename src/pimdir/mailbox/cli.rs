@@ -4,16 +4,14 @@
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    pimdir::{
-        client::PimdirClient,
-        mailbox::{
-            create::PimdirMailboxCreateCommand, delete::PimdirMailboxDeleteCommand,
-            list::PimdirMailboxListCommand, rename::PimdirMailboxRenameCommand,
-        },
+    account::Account,
+    pimdir::mailbox::{
+        create::PimdirMailboxCreateCommand, delete::PimdirMailboxDeleteCommand,
+        list::PimdirMailboxListCommand, rename::PimdirMailboxRenameCommand,
     },
 };
 
@@ -38,13 +36,13 @@ impl PimdirMailboxCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Create(cmd) => cmd.execute(printer, account, client),
-            Self::Rename(cmd) => cmd.execute(printer, account, client),
-            Self::Delete(cmd) => cmd.execute(printer, account, client),
+            Self::List(cmd) => cmd.execute(printer, account, pim),
+            Self::Create(cmd) => cmd.execute(printer, account, pim),
+            Self::Rename(cmd) => cmd.execute(printer, account, pim),
+            Self::Delete(cmd) => cmd.execute(printer, account, pim),
         }
     }
 }

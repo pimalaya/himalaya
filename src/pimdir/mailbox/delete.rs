@@ -7,11 +7,12 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, pimdir::client::PimdirClient};
+use crate::{account::Account, error::pimdir::pimdir_failure};
 
 /// Queue the deletion of a mailbox and its messages, printing its queue
 /// row.
@@ -34,10 +35,10 @@ impl PimdirMailboxDeleteCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let mailbox = account.resolve_mailbox(&self.mailbox).to_owned();
-        let deleted = client.delete_mailbox(&mailbox)?;
+        let deleted = pim.delete_mailbox(&mailbox).map_err(pimdir_failure)?;
 
         printer.out(PimdirMailboxDeleteOutput {
             id: deleted.mailbox.unwrap_or_else(|| mailbox.clone()),

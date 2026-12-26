@@ -4,9 +4,10 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, utils::id::IdReceipt};
 
 /// Modify the labels of a Gmail message (users.messages.modify).
 #[derive(Debug, Parser)]
@@ -24,10 +25,11 @@ pub struct GmailMessageModifyCommand {
 
 impl GmailMessageModifyCommand {
     /// Applies the label changes to the message.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let message = client
-            .message_modify(&self.id, &self.add, &self.remove)?
-            .response;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        let message =
+            client
+                .app
+                .gmail_message_modify(client.session, &self.id, &self.add, &self.remove)?;
         printer.out(IdReceipt {
             id: message.id,
             done: "Gmail message successfully modified",

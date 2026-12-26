@@ -2,37 +2,38 @@
 //!
 //! The `imap thread` command, RFC 5256 `THREAD`.
 
-use io_imap::client::ImapClient as _;
 use std::{borrow::Cow, collections::HashMap, fmt, num::NonZeroU32};
 
 use anyhow::Result;
 use chrono::{DateTime, FixedOffset};
 use clap::{Parser, ValueEnum};
 use io_imap::{
+    client::ImapRun,
+    pim::imap_pim_envelope,
     rfc3501::{fetch::ImapMessageFetchOptions, select::ImapMailboxSelectOptions},
     rfc5256::thread::ImapMessageThreadOptions,
     types::{
         extensions::thread::{Thread, ThreadingAlgorithm},
         fetch::{MacroOrMessageDataItemNames, MessageDataItemName},
+        response::Capability,
         sequence::SequenceSet,
     },
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{
-    account::context::Account,
+    account::Account,
     imap::{
-        backend::envelope_from,
-        client::ImapClient,
+        cli::ImapRaw,
         envelope::search::SearchCriteriaArgs,
         mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
-        outcome,
+        output,
         utils::output_data,
     },
     unified::{
-        backend::Backend,
         capability::missing,
         email::{address::Address, envelope::Envelope},
         envelope::list::{format_date, format_flags, format_names},
@@ -75,13 +76,13 @@ impl ImapEnvelopeThreadCommand {
         self,
         printer: &mut impl Printer,
         account: &Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let selected = (!self.mailbox_no_select.inner).then(|| self.mailbox_name.inner.clone());
         let mailbox = self.mailbox_name.inner.try_into()?;
         let algorithm: ThreadingAlgorithm = self.algorithm.into();
 
-        if !client.supports_thread(&algorithm) {
+        if !advertises_thread(&client.session.capability, &algorithm) {
             let algorithm = algorithm.to_string().to_ascii_uppercase();
             return Err(missing(format!(
                 "The IMAP server does not advertise `THREAD={algorithm}` (RFC 5256)"
@@ -90,12 +91,17 @@ impl ImapEnvelopeThreadCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let search_criteria = self.criteria.into_criteria()?;
 
-            let threads = client.thread(
+            let threads = client.app.imap_message_thread(
+                client.session,
                 algorithm,
                 search_criteria,
                 ImapMessageThreadOptions { uid: !self.seq },
@@ -115,7 +121,7 @@ impl ImapEnvelopeThreadCommand {
             })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 
@@ -137,6 +143,13 @@ impl From<ThreadAlgorithmArg> for ThreadingAlgorithm<'static> {
             ThreadAlgorithmArg::OrderedSubject => ThreadingAlgorithm::OrderedSubject,
         }
     }
+}
+
+/// Whether `capabilities` advertise RFC 5256 THREAD with `algorithm`.
+fn advertises_thread(capabilities: &[Capability<'_>], algorithm: &ThreadingAlgorithm<'_>) -> bool {
+    capabilities.iter().any(|capability| {
+        matches!(capability, Capability::Thread(advertised) if advertised == algorithm)
+    })
 }
 
 /// Flattens every thread into the message ids it holds.
@@ -174,26 +187,20 @@ const FETCH_CHUNK: usize = 255;
 /// Fetches every threaded envelope, keyed by its thread id, [`FETCH_CHUNK`]
 /// ids a command; without `uid` the id is the message number.
 fn fetch_envelopes(
-    client: &mut ImapClient,
+    client: &mut ImapRaw<'_>,
     ids: &[NonZeroU32],
     uid: bool,
 ) -> Result<HashMap<u32, Envelope>> {
     let mut envelopes = HashMap::with_capacity(ids.len());
 
-    for chunk in ids.chunks(FETCH_CHUNK) {
-        let sequence_set: SequenceSet = chunk
-            .iter()
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join(",")
-            .parse()?;
-
+    for sequence_set in fetch_sets(ids)? {
         let mut names = vec![MessageDataItemName::Flags, MessageDataItemName::Envelope];
         if uid {
             names.push(MessageDataItemName::Uid);
         }
 
-        let data = client.fetch(
+        let data = client.app.imap_message_fetch(
+            client.session,
             sequence_set,
             MacroOrMessageDataItemNames::MessageDataItemNames(names),
             ImapMessageFetchOptions {
@@ -204,12 +211,29 @@ fn fetch_envelopes(
 
         let fetched = output_data("FETCH", data)
             .into_iter()
-            .map(|(seq, items)| envelope_from(seq.get(), items.into_inner()))
+            .map(|(seq, items)| imap_pim_envelope(seq.get(), items.into_inner()))
+            .map(Envelope::from)
             .filter_map(|envelope| Some((envelope.id.parse().ok()?, envelope)));
         envelopes.extend(fetched);
     }
 
     Ok(envelopes)
+}
+
+/// The sets the `FETCH` commands of `ids` name, [`FETCH_CHUNK`] ids each,
+/// every id listed whatever the gaps between them.
+fn fetch_sets(ids: &[NonZeroU32]) -> Result<Vec<SequenceSet>> {
+    ids.chunks(FETCH_CHUNK)
+        .map(|chunk| {
+            let set = chunk
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+                .parse()?;
+            Ok(set)
+        })
+        .collect()
 }
 
 /// One flattened thread node.
@@ -303,7 +327,7 @@ impl ImapThreadOutput {
 
 impl fmt::Display for ImapThreadOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Imap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Imap.name()));
 
         if let Some(mailbox) = &self.mailbox {
             listing.head("Mailbox", mailbox);
@@ -366,17 +390,44 @@ mod tests {
     use chrono::DateTime;
     use io_imap::types::{
         core::{Vec1, Vec2},
-        extensions::thread::Thread,
+        extensions::thread::{Thread, ThreadingAlgorithm},
+        response::Capability,
+        sequence::{SeqOrUid, Sequence},
     };
+    use serde_json::json;
 
     use crate::{
-        imap::envelope::thread::ImapThreadOutput,
+        imap::envelope::thread::{ImapThreadOutput, advertises_thread, fetch_sets},
         unified::email::{
             address::Address,
             envelope::Envelope,
             flag::{Flag, IanaFlag},
         },
     };
+
+    fn capabilities(line: &str) -> Vec<Capability<'static>> {
+        line.split(' ')
+            .map(|atom| Capability::try_from(atom.to_owned()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn thread_support_follows_the_advertised_algorithms() {
+        let advertised = capabilities("IMAP4rev1 THREAD=REFERENCES");
+
+        assert!(advertises_thread(
+            &advertised,
+            &ThreadingAlgorithm::References
+        ));
+        assert!(!advertises_thread(
+            &advertised,
+            &ThreadingAlgorithm::OrderedSubject
+        ));
+        assert!(!advertises_thread(
+            &capabilities("IMAP4rev1"),
+            &ThreadingAlgorithm::References
+        ));
+    }
 
     fn members(ids: &[u32], answers: Vec<Thread>) -> Thread {
         let prefix: Vec<_> = ids.iter().filter_map(|id| NonZeroU32::new(*id)).collect();
@@ -453,59 +504,23 @@ Mailbox:  INBOX
         assert_eq!(output.to_string(), expected);
 
         let json = serde_json::to_value(&output).unwrap();
-        assert_eq!(json["threads"][0]["flags"], serde_json::json!(["\\Seen"]));
-        assert_eq!(json["threads"][1]["flags"], serde_json::json!([]));
+        assert_eq!(json["threads"][0]["flags"], json!(["\\Seen"]));
+        assert_eq!(json["threads"][1]["flags"], json!([]));
     }
 
     /// A long thread listing fetches in chunks, so no command line outgrows
     /// what a server takes, whatever the gaps between the ids.
     #[test]
     fn a_long_thread_listing_fetches_in_chunks() {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-            thread,
-        };
-
-        use crate::{config::imap::ImapConfig, imap::client::ImapClient};
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            let mut commands = Vec::new();
-            write!(out, "* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n").unwrap();
-
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap() > 0 {
-                let (tag, command) = line.trim_end().split_once(' ').unwrap();
-                let tag = tag.to_string();
-                commands.push(command.to_string());
-                line.clear();
-                write!(out, "{tag} OK done\r\n").unwrap();
-            }
-            commands
-        });
-
-        let config: ImapConfig = toml::from_str(&format!("server = \"imap://{addr}\"")).unwrap();
-        let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = ImapClient::new(config, &mut secrets).unwrap();
         let ids: Vec<NonZeroU32> = (1..=600).filter_map(|n| NonZeroU32::new(n * 2)).collect();
-        super::fetch_envelopes(&mut client, &ids, true).unwrap();
-        drop(client);
 
-        let fetches: Vec<String> = server
-            .join()
-            .unwrap()
-            .into_iter()
-            .filter(|command| command.starts_with("UID FETCH"))
-            .collect();
-        let sizes: Vec<usize> = fetches
-            .iter()
-            .map(|fetch| fetch.split(' ').nth(2).unwrap().split(',').count())
-            .collect();
-        assert_eq!(sizes, [255, 255, 90], "{fetches:?}");
+        let sets = fetch_sets(&ids).unwrap();
+
+        let sizes: Vec<usize> = sets.iter().map(|set| set.0.as_ref().len()).collect();
+        assert_eq!(sizes, [255, 255, 90]);
+        assert_eq!(
+            sets[1].0.as_ref()[0],
+            Sequence::Single(SeqOrUid::Value(ids[255]))
+        );
     }
 }

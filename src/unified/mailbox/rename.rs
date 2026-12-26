@@ -7,11 +7,16 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::{capability::PimCapability, mail::mailbox::PimMailboxRenameParams, run::PimRun};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, unified::client::EmailClient};
+use crate::{
+    session::Session,
+    unified::{email::mailbox::validate_name, run::unified},
+};
 
 /// Rename a mailbox, keeping its parent.
 ///
@@ -30,21 +35,30 @@ pub struct MailboxRenameCommand {
 }
 
 impl MailboxRenameCommand {
-    /// Renames the mailbox and reports the id it has afterwards.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let mailbox = account.resolve_mailbox(&self.mailbox).to_string();
-        let (id, name) = client.rename_mailbox(&mailbox, &self.name)?;
+    /// Renames the last level of the mailbox, its alias resolved, once
+    /// the new name is valid.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let capabilities = [PimCapability::MailboxRename];
+        unified(session, &capabilities, false, |opened| {
+            validate_name(&self.name)?;
+            opened.reach(&capabilities)?;
 
-        printer.out(MailboxRenameOutput {
-            id,
-            name,
-            mailbox,
-            queued: client.queues_writes(),
+            let mailbox = opened.account.resolve_mailbox(&self.mailbox).to_string();
+            let params = PimMailboxRenameParams {
+                mailbox: &mailbox,
+                name: &self.name,
+            };
+            let kind = opened.served(&[PimCapability::MailboxRename]);
+            let renamed = opened.run(&[PimCapability::MailboxRename], |app, backends| {
+                app.mailbox_rename(backends, &params)
+            })?;
+
+            printer.out(MailboxRenameOutput {
+                id: renamed.id,
+                name: renamed.name,
+                mailbox,
+                queued: kind == Some(BackendKind::Pimdir),
+            })
         })
     }
 }

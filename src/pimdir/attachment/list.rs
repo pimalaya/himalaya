@@ -8,9 +8,10 @@ use std::fmt;
 
 use anyhow::Result;
 use chrono::{DateTime, Local};
-use clap::Parser;
+use clap::{Parser, value_parser};
 use humansize::{BINARY, format_size};
-use io_pimdir::client::reader::PimdirAccountAttachment;
+use io_pim_backends::BackendKind;
+use io_pimdir::client::{pim::PimdirPimSession, reader::PimdirAccountAttachment};
 use pimalaya_cli::{
     listing::{Listing, ListingPage},
     printer::Printer,
@@ -20,12 +21,12 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    pimdir::{
-        attachment::{AttachmentQuery, PimdirAttachmentPage, page_token, parse_page_token},
-        client::PimdirClient,
+    account::Account,
+    pimdir::attachment::{
+        AttachmentQuery, PimdirAttachmentPage, list_attachments, page_token, parse_page_token,
+        part_ids,
     },
-    unified::{backend::Backend, email::address::Address},
+    unified::email::address::Address,
 };
 
 /// List the files the account's messages attach, newest message first.
@@ -56,7 +57,7 @@ pub struct PageArgs {
     /// Omitted, the configured `envelope.list.page-size` answers, and 25
     /// is the hard fallback.
     #[arg(long = "page-size", short = 's')]
-    #[arg(value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(value_name = "N", value_parser = value_parser!(u32).range(1..))]
     pub page_size: Option<u32>,
     /// Start after the page that printed this token as its `nextPage`.
     #[arg(long = "page-token")]
@@ -71,7 +72,7 @@ impl PageArgs {
         self,
         printer: &mut impl Printer,
         account: &Account,
-        client: &PimdirClient,
+        pim: &PimdirPimSession,
         query: Option<&AttachmentQuery>,
     ) -> Result<()> {
         let after = self
@@ -83,8 +84,8 @@ impl PageArgs {
             .page_size
             .unwrap_or_else(|| account.envelopes_list_page_size())
             .max(1) as usize;
-        let page = client.list_attachments(after.as_ref(), limit, query)?;
-        let parts = client.part_ids(&page.attachments)?;
+        let page = list_attachments(pim, after.as_ref(), limit, query)?;
+        let parts = part_ids(pim, &page.attachments)?;
 
         let mut output = PimdirAttachmentListOutput::from(page);
         for (file, part) in output.attachments.iter_mut().zip(parts) {
@@ -104,9 +105,9 @@ impl PimdirAttachmentListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
-        self.page.print(printer, account, client, None)
+        self.page.print(printer, account, pim, None)
     }
 }
 
@@ -216,7 +217,7 @@ impl PimdirAttachmentListOutput {
 
 impl fmt::Display for PimdirAttachmentListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Pimdir.name()));
 
         if let Some(query) = &self.query {
             listing.head("Query", query);

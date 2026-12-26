@@ -1,15 +1,17 @@
 //! # IMAP command
 //!
-//! The `imap` command, dispatching onto its subcommands.
+//! The `imap` command, dispatching onto its subcommands over the session
+//! io-imap's binding opens, apart from the unified commands' one.
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_imap::{client::ImapSession, pim::imap_pim_sort_fallback};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    app::App,
+    client::{Client, endpoint, opened},
     imap::{
-        client::ImapClient,
         envelope::{
             search::ImapEnvelopeSearchCommand, sort::ImapEnvelopeSortCommand,
             thread::ImapEnvelopeThreadCommand,
@@ -65,6 +67,17 @@ pub enum ImapCommand {
     Raw(ImapRawCommand),
 }
 
+/// The IMAP session a subcommand speaks on: the binding's, and the App
+/// it runs on.
+pub struct ImapRaw<'a> {
+    /// The catalogue the session runs on.
+    pub app: &'a mut App<'static>,
+    /// The session the binding opened.
+    pub session: &'a mut ImapSession,
+    /// Whether to sort client-side rather than issue a server `SORT`.
+    pub sort_fallback: bool,
+}
+
 impl ImapCommand {
     /// Refuses, as clap would, a command line the grammar lets through but
     /// the command cannot run, before the session opens.
@@ -75,13 +88,19 @@ impl ImapCommand {
         }
     }
 
-    /// Runs the subcommand against the account's IMAP session.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut ImapClient,
-    ) -> Result<()> {
+    /// Runs the subcommand on the session the binding keeps.
+    pub fn execute(self, printer: &mut impl Printer, client: &mut Client) -> Result<()> {
+        let endpoint = endpoint!(client, Imap)?;
+        let configured = endpoint.config.sort_fallback;
+        let session = opened(endpoint)?;
+        let (account, app) = (&mut client.account, &mut client.app);
+        let sort_fallback = imap_pim_sort_fallback(configured, &session.capability);
+        let client = &mut ImapRaw {
+            app,
+            session,
+            sort_fallback,
+        };
+
         match self {
             Self::Id(cmd) => cmd.execute(printer, account, client),
 

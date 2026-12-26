@@ -5,13 +5,14 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     pimdir::{
-        client::PimdirClient,
         flag::{PimdirFlagStageOutput, RawFlagsArg, message_ids},
+        store::stage_flags,
     },
     unified::{email::flag::FlagOp, flag::arg::MessageIdsArg, mailbox::arg::MailboxArg},
 };
@@ -38,12 +39,12 @@ impl PimdirFlagSetCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let flags = self.flags.parse()?;
         let mailbox = self.mailbox.resolve(account);
         let ids = message_ids(&self.message_ids)?;
-        let staged = client.stage_flags(&mailbox, &ids, &flags, FlagOp::Set)?;
+        let staged = stage_flags(pim, &mailbox, &ids, &flags, FlagOp::Set)?;
         printer.out(PimdirFlagStageOutput::found(staged)?)
     }
 }

@@ -7,6 +7,7 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use io_pimdir::{
+    client::pim::PimdirPimSession,
     client::producer::{PimdirActionStatus, PimdirReceiptRefusal},
     codec::PimdirActionHandle,
 };
@@ -15,8 +16,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::pimdir::{
-    client::{PimdirClient, row_not_found, store_reset},
     queue::list::PimdirQueueRow,
+    raw::{named, row_not_found, store_reset},
+    store::{listed_row, queue_row},
 };
 
 /// Show where one queue row stands, by the id `pimdir message add`,
@@ -57,10 +59,10 @@ pub struct PimdirQueueShowCommand {
 
 impl PimdirQueueShowCommand {
     /// Looks the row up in the account's queue and receipts.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
-        let status = client.queue_row(&self.id)?;
-        let handle = client.named(&self.id)?;
-        let listed = client.listed_row(&handle, &status)?;
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimSession) -> Result<()> {
+        let status = queue_row(pim, &self.id)?;
+        let handle = named(pim, &self.id)?;
+        let listed = listed_row(pim, &handle, &status)?;
         printer.out(PimdirQueueShowOutput::new(&handle, status, listed)?)
     }
 }
@@ -308,8 +310,9 @@ impl fmt::Display for PimdirQueueShowOutput {
 mod tests {
     use io_pimdir::codec::PimdirStoreIdentity;
     use pimalaya_cli::error::code_of;
+    use serde_json::json;
 
-    use crate::{error::ErrorCode, pimdir::queue::show::*};
+    use crate::{error::code::ErrorCode, pimdir::queue::show::*};
 
     const STORE: &str = "e2646df031cd876334410c4df14ebd86";
 
@@ -340,7 +343,7 @@ mod tests {
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({
+            json!({
                 "row": 12,
                 "handle": format!("{STORE}.1.12"),
                 "kind": null,
@@ -419,7 +422,7 @@ mod tests {
         assert_eq!(json["state"], "applied");
         assert_eq!(
             json["refusals"],
-            serde_json::json!([{
+            json!([{
                 "collection": "msgraph/Inbox",
                 "source": "msgraph",
                 "reason": "ErrorInvalidOperation",

@@ -3,20 +3,13 @@
 //! The `message move` command, moving messages between two mailboxes of
 //! one account.
 
-use std::fmt;
-
 use anyhow::Result;
 use clap::Parser;
 use pimalaya_cli::printer::Printer;
-use schemars::JsonSchema;
-use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ItemError, partial_when, write_item_errors},
-    unified::{
-        client::EmailClient, flag::arg::MessageIdsArg, mailbox::arg::resolve_mailbox_or_default,
-    },
+    session::Session,
+    unified::{flag::arg::MessageIdsArg, message::copy},
 };
 
 /// Move messages from one mailbox to another within the active account.
@@ -40,51 +33,8 @@ pub struct MessageMoveCommand {
 }
 
 impl MessageMoveCommand {
-    /// Moves the messages and reports how many landed.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let from = resolve_mailbox_or_default(account, self.from.as_deref());
-        let to = account.resolve_mailbox(&self.to).to_owned();
-        let ids = self.ids.ids();
-        let outcome = client.move_messages(&from, &to, &ids)?;
-
-        let output = MessageMoveOutput {
-            count: outcome.value,
-            queued: client.queues_writes(),
-            errors: outcome.errors,
-        };
-
-        printer.out(&output)?;
-        partial_when(&output.errors)
-    }
-}
-
-/// The `message move` output: how many messages were moved.
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MessageMoveOutput {
-    /// How many of the given messages were moved.
-    count: usize,
-    /// Whether a sync engine applies the write later rather than now.
-    queued: bool,
-    /// The error of each message not acted on, in the order given.
-    errors: Vec<ItemError>,
-}
-
-impl fmt::Display for MessageMoveOutput {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let count = self.count;
-
-        if self.queued {
-            writeln!(f, "{count} message(s) queued for moving")?;
-        } else {
-            writeln!(f, "{count} message(s) successfully moved")?;
-        }
-
-        write_item_errors(f, &self.errors)
+    /// Moves the messages to the destination.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        copy::copy(printer, session, (self.ids, self.from, self.to), true)
     }
 }

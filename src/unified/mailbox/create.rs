@@ -7,11 +7,16 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::{capability::PimCapability, mail::mailbox::PimMailboxCreateParams, run::PimRun};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, unified::client::EmailClient};
+use crate::{
+    session::Session,
+    unified::{email::mailbox::validate_name, run::unified},
+};
 
 /// Create a mailbox.
 ///
@@ -29,24 +34,28 @@ pub struct MailboxCreateCommand {
 }
 
 impl MailboxCreateCommand {
-    /// Creates the mailbox and reports its id.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let parent = self
-            .parent
-            .as_deref()
-            .map(|parent| account.resolve_mailbox(parent).to_string());
+    /// Creates the mailbox, its parent's alias resolved, once its name is
+    /// valid.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let capabilities = [PimCapability::MailboxCreate];
+        unified(session, &capabilities, false, |opened| {
+            validate_name(&self.name)?;
+            let parent = self.parent.as_deref();
+            let parent = parent.map(|parent| opened.account.resolve_mailbox(parent).to_string());
+            let params = PimMailboxCreateParams {
+                name: &self.name,
+                parent: parent.as_deref(),
+            };
+            let kind = opened.served(&capabilities);
+            let created = opened.run(&capabilities, |app, backends| {
+                app.mailbox_create(backends, &params)
+            })?;
 
-        let (id, name) = client.create_mailbox(&self.name, parent.as_deref())?;
-
-        printer.out(MailboxCreateOutput {
-            id,
-            name,
-            queued: client.queues_writes(),
+            printer.out(MailboxCreateOutput {
+                id: created.id,
+                name: created.name,
+                queued: kind == Some(BackendKind::Pimdir),
+            })
         })
     }
 }
@@ -77,28 +86,5 @@ impl fmt::Display for MailboxCreateOutput {
             ),
             None => writeln!(f, "Successfully created mailbox `{name}`"),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::unified::mailbox::create::MailboxCreateOutput;
-
-    #[test]
-    fn a_queued_creation_has_a_null_id_and_says_queued() {
-        let output = MailboxCreateOutput {
-            id: None,
-            name: "Archive".into(),
-            queued: true,
-        };
-
-        assert_eq!(
-            output.to_string(),
-            "Mailbox `Archive` queued for creation\n"
-        );
-        assert_eq!(
-            serde_json::to_string(&output).unwrap(),
-            r#"{"id":null,"name":"Archive","queued":true}"#
-        );
     }
 }

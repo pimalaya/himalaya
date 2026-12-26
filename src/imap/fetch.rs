@@ -2,13 +2,14 @@
 //!
 //! The `imap fetch` command, RFC 3501 `FETCH`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
+use base64_codec::codec::Base64Codec;
 use chrono::SecondsFormat;
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{fetch::ImapMessageFetchOptions, select::ImapMailboxSelectOptions},
     types::{
         body::{BasicFields, BodyStructure, SpecificFields},
@@ -23,11 +24,10 @@ use schemars::JsonSchema;
 use serde::{Serialize, Serializer};
 
 use crate::{
-    base64,
     imap::{
-        client::ImapClient,
+        cli::ImapRaw,
         mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
-        outcome,
+        output,
         utils::{output_data, parse_sequence_set, sequence_set_parser, to_addresses},
     },
     unified::{email::address::Address, envelope::list::format_addresses, message::header},
@@ -74,17 +74,22 @@ pub struct ImapFetchCommand {
 
 impl ImapFetchCommand {
     /// Selects the mailbox unless told not to, then fetches the items.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let names = self.item_names();
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let sequence_set = parse_sequence_set(&self.sequence_set)?;
-            let data = client.fetch(
+            let data = client.app.imap_message_fetch(
+                client.session,
                 sequence_set,
                 MacroOrMessageDataItemNames::MessageDataItemNames(names),
                 ImapMessageFetchOptions {
@@ -101,7 +106,7 @@ impl ImapFetchCommand {
             Ok(ImapFetchOutput { messages })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 
     /// The data items to request: the UID always, the envelope when
@@ -223,7 +228,11 @@ impl FetchedMessage {
 /// no binary type.
 fn serialize_base64<S: Serializer>(body: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
     match body {
-        Some(bytes) => s.serialize_some(&base64::encode(bytes)),
+        Some(bytes) => {
+            let mut encoded = Vec::new();
+            Base64Codec::default().encode_vec(bytes, &mut encoded);
+            s.serialize_some(&String::from_utf8(encoded).unwrap_or_default())
+        }
         None => s.serialize_none(),
     }
 }

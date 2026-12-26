@@ -7,8 +7,8 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    jmap::{client::JmapClient, thread::get::JmapThreadGetCommand},
+    account::Account,
+    jmap::{cli::JmapRaw, thread::get::JmapThreadGetCommand},
 };
 
 /// Manage JMAP threads.
@@ -24,7 +24,7 @@ impl JmapThreadCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::Get(cmd) => cmd.execute(printer, account, client),

@@ -5,14 +5,15 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::{
+    capability::PimCapability,
+    mail::flag::{PimFlag, PimFlagIana},
+};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    unified::{
-        client::EmailClient,
-        message::{arg::MessageArg, handler},
-    },
+    session::Session,
+    unified::{message::arg::MessageArg, run::unified},
 };
 
 /// Send a raw RFC 5322 message as it is.
@@ -42,15 +43,26 @@ pub struct MessageSendCommand {
 }
 
 impl MessageSendCommand {
-    /// Sends the message, saving a copy when asked.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let raw = self.message.parse()?;
-        let save = account.resolve_save(self.save.as_deref(), self.no_save, true);
-        handler::route(printer, account, client, raw, save, true)
+    /// Sends the message through the storage when it submits, else
+    /// through the `smtp` block, then files its copy where asked.
+    ///
+    /// Graph files every message it sends in Sent Items itself, so its
+    /// copy is always asked, whatever the mailbox.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let mut capabilities = vec![PimCapability::Submit];
+        if self.save.is_some() {
+            capabilities.insert(0, PimCapability::SubmitCopy);
+        }
+        unified(session, &capabilities, self.no_save, |opened| {
+            opened.connect()?;
+            let message = self.message.parse()?;
+            let save = opened
+                .account
+                .resolve_save(self.save.as_deref(), self.no_save, true);
+            let save = save.map(String::from);
+            let flags = [PimFlag::from_iana(PimFlagIana::Seen)];
+            let routed = opened.save_or_send(&message, &flags, save.as_deref(), true)?;
+            routed.map_or(Ok(()), |output| output.print(printer))
+        })
     }
 }

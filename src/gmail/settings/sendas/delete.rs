@@ -5,10 +5,10 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::send_as::delete::GmailSendAsDelete;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, utils::id::IdReceipt};
 
 /// Delete a Gmail send-as alias (settings.sendAs.delete).
 #[derive(Debug, Parser)]
@@ -20,11 +20,10 @@ pub struct GmailSettingsSendAsDeleteCommand {
 
 impl GmailSettingsSendAsDeleteCommand {
     /// Removes the send-as alias.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        {
-            let c = GmailSendAsDelete::new(&client.auth, &client.user_id, &self.email)?;
-            client.run(c)?;
-        }
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        client
+            .app
+            .gmail_send_as_delete(client.session, &self.email)?;
 
         printer.out(IdReceipt {
             id: self.email,

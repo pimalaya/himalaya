@@ -3,23 +3,23 @@
 //! The `imap flag` command, reading the flags a `SELECT` response
 //! reports.
 
-use io_imap::client::ImapClient as _;
 use std::{collections::BTreeMap, fmt};
 
 use anyhow::Result;
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc3501::select::ImapMailboxSelectOptions,
     types::flag::{Flag, FlagPerm},
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::{Serialize, Serializer};
 
 use crate::{
-    account::context::Account,
-    imap::{client::ImapClient, mailbox::arg::MailboxNameArg, outcome, utils::output_data},
-    unified::backend::Backend,
+    account::Account,
+    imap::{cli::ImapRaw, mailbox::arg::MailboxNameArg, output, utils::output_data},
 };
 
 /// List the flags a mailbox allows (SELECT response, RFC 3501).
@@ -37,13 +37,17 @@ impl ImapFlagListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let name = self.mailbox_name.inner.clone();
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
-            let data = client.select(mailbox, ImapMailboxSelectOptions::default())?;
+            let data = client.app.imap_mailbox_select(
+                client.session,
+                mailbox,
+                ImapMailboxSelectOptions::default(),
+            )?;
             let data = output_data("SELECT", data);
             let flags = data.flags.unwrap_or_default();
             let permanent_flags = data.permanent_flags.unwrap_or_default();
@@ -56,7 +60,7 @@ impl ImapFlagListCommand {
             })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 
@@ -102,7 +106,7 @@ impl ImapFlagListOutput<'_> {
 
 impl fmt::Display for ImapFlagListOutput<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Imap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Imap.name()));
         listing.head("Mailbox", &self.mailbox);
 
         for (flag, perm) in self.build_entries() {

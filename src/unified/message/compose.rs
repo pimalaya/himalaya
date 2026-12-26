@@ -9,14 +9,8 @@ use clap::Parser;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    unified::{
-        client::EmailClient,
-        message::{
-            builder::{self, BuilderArgs, InlineAttachment},
-            handler,
-        },
-    },
+    client::Client,
+    unified::message::builder::{self, BuilderArgs, InlineAttachment},
 };
 
 /// Build a new message from flags, then print, save or send it.
@@ -102,13 +96,9 @@ pub struct MessageComposeCommand {
 }
 
 impl MessageComposeCommand {
-    /// Builds the message and hands it to the handler.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
+    /// Builds the message, then prints, saves or sends it.
+    pub fn execute(self, printer: &mut impl Printer, opened: &mut Client) -> Result<()> {
+        let account = &opened.account;
         let (from, from_name) = account.resolve_from(self.from.as_deref());
         let template = printer.is_json() && !self.send && self.save.is_none();
         let signature_file = self.signature_file.as_deref().filter(|_| !template);
@@ -136,13 +126,7 @@ impl MessageComposeCommand {
             None,
         )?;
 
-        handler::route(
-            printer,
-            account,
-            client,
-            raw,
-            account.resolve_save(self.save.as_deref(), self.no_save, self.send),
-            self.send,
-        )
+        let routed = opened.route(printer, raw, self.save.as_deref(), self.no_save, self.send)?;
+        routed.map_or(Ok(()), |output| output.print(printer))
     }
 }

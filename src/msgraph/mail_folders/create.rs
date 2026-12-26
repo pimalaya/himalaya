@@ -5,10 +5,10 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_msgraph::v1::rest::users::mail_folders::MsgraphMailFolder;
+use io_msgraph::v1::{client::MsgraphRun, rest::users::mail_folders::MsgraphMailFolder};
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, utils::id::IdReceipt};
 
 /// Create a Microsoft Graph mail folder under the mailbox root (`POST
 /// /me/mailFolders`).
@@ -21,12 +21,15 @@ pub struct MsgraphMailFolderCreateCommand {
 
 impl MsgraphMailFolderCreateCommand {
     /// Creates the folder and reports its new id.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let folder = MsgraphMailFolder {
             display_name: self.name.clone(),
             ..Default::default()
         };
-        let folder = client.mail_folder_create(&folder)?.response;
+        let folder = client
+            .app
+            .msgraph_mail_folder_create(client.session, &folder)?
+            .response;
 
         printer.out(IdReceipt {
             id: folder.id,

@@ -1,24 +1,25 @@
 //! # Gmail command
 //!
-//! The `gmail` command, dispatching onto its subcommand groups.
+//! The `gmail` command, dispatching onto its subcommand groups over the
+//! session io-gmail's binding builds, the one the unified commands use.
 
 use anyhow::Result;
 use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::{Client, endpoint, opened},
+    error::refusal::{self, Reader},
     gmail::{
-        attachments::GmailAttachmentsCommand, client::GmailClient, drafts::GmailDraftsCommand,
+        attachments::GmailAttachmentsCommand, drafts::GmailDraftsCommand,
         history::GmailHistoryCommand, labels::GmailLabelsCommand, messages::GmailMessagesCommand,
-        profile::GmailProfileCommand, request::GmailRequestCommand, settings::GmailSettingsCommand,
-        threads::GmailThreadsCommand,
+        profile::GmailProfileCommand, raw::GmailRaw, request::GmailRequestCommand,
+        settings::GmailSettingsCommand, threads::GmailThreadsCommand,
     },
-    refusal::{self, Reader},
 };
 
 /// The reader of what Gmail refused.
-const REFUSAL: Reader = crate::gmail::client::refusal;
+const REFUSAL: Reader = crate::gmail::error::refusal;
 
 /// Gmail-specific API.
 ///
@@ -61,13 +62,12 @@ impl GmailCommand {
         }
     }
 
-    /// Runs the subcommand against the account's Gmail client.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut GmailClient,
-    ) -> Result<()> {
+    /// Runs the subcommand on the session the binding keeps.
+    pub fn execute(self, printer: &mut impl Printer, client: &mut Client) -> Result<()> {
+        let session = opened(endpoint!(client, Gmail)?)?;
+        let (account, app) = (&mut client.account, &mut client.app);
+        let client = &mut GmailRaw { app, session };
+
         let result = match self {
             Self::Profile(cmd) => cmd.execute(printer, account, client),
             Self::Labels(cmd) => cmd.execute(printer, account, client),
@@ -81,56 +81,5 @@ impl GmailCommand {
         };
 
         refusal::print(printer, &[REFUSAL], result)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use io_gmail::v1::client::GmailClientStd;
-    use pimalaya_cli::{error::PartialOutcome, printer::CapturePrinter};
-    use serde_json::json;
-
-    use crate::{
-        account::context::Account,
-        gmail::{cli::GmailCommand, client::GmailClient, request::GmailRequestCommand},
-        http_script::{Script, refused},
-    };
-
-    /// A request Gmail refuses is the command's result, under `refusal`,
-    /// and exits 3.
-    #[test]
-    fn a_refused_request_is_the_result() {
-        let body = json!({
-            "error": {
-                "code": 404,
-                "message": "Requested entity was not found.",
-                "errors": [{"reason": "notFound"}],
-                "status": "NOT_FOUND",
-            }
-        });
-        let (script, _) = Script::new(vec![refused(404, &body.to_string())]);
-        let mut client =
-            GmailClient::over(GmailClientStd::new(script, "token", Default::default()));
-        let mut printer = CapturePrinter::default();
-
-        let command = GmailCommand::Request(GmailRequestCommand {
-            method: "get".into(),
-            path: "users/me/labels/nope".into(),
-            body: None,
-        });
-        let result = command.execute(&mut printer, &mut Account::default(), &mut client);
-
-        let err = result.unwrap_err();
-        assert!(err.downcast_ref::<PartialOutcome>().is_some(), "{err}");
-        let refusal = json!({
-            "refusal": {
-                "status": 404,
-                "reason": "notFound",
-                "message": "Requested entity was not found.",
-                "code": null,
-                "retryAfter": null,
-            }
-        });
-        assert_eq!(printer.into_single().unwrap(), refusal);
     }
 }

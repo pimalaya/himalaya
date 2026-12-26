@@ -5,14 +5,12 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    pimdir::{
-        attachment::{AttachmentQuery, list::PageArgs},
-        client::PimdirClient,
-    },
+    account::Account,
+    pimdir::attachment::{AttachmentQuery, list::PageArgs},
 };
 
 /// Search the files the account's messages attach by name and sender.
@@ -39,9 +37,9 @@ impl PimdirAttachmentSearchCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let query = AttachmentQuery::new(&self.query.join(" "))?;
-        self.page.print(printer, account, client, Some(&query))
+        self.page.print(printer, account, pim, Some(&query))
     }
 }

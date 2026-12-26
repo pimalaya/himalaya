@@ -1,11 +1,13 @@
 //! # Envelope
 //!
-//! An envelope shared across all protocols, plus the normalisation that
-//! makes a `Message-ID:` comparable whichever backend surfaced it.
+//! An envelope shared across all protocols, the one each backend's io-pim
+//! envelope converts into, plus the normalisation that makes a
+//! `Message-ID:` comparable whichever backend surfaced it.
 
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, FixedOffset};
+use io_pim::mail::envelope::{PimAddress, PimEnvelope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -56,76 +58,28 @@ pub struct Envelope {
     pub has_attachment: Option<bool>,
 }
 
-/// One page of a mailbox's envelopes, and whether a page follows it.
-#[derive(Clone, Debug, Default)]
-pub struct EnvelopePage {
-    /// The envelopes of the page, in the listing's order.
-    pub envelopes: Vec<Envelope>,
-    /// Whether a page follows this one, never for an unpaged listing.
-    pub more: bool,
-}
+impl From<PimEnvelope> for Envelope {
+    /// The envelope a backend's io-pim envelope prints as, the unified
+    /// listings and the raw commands alike.
+    fn from(envelope: PimEnvelope) -> Self {
+        let address = |address: PimAddress| Address {
+            name: address.name,
+            email: address.email,
+        };
+        let flags = envelope.flags.into_iter();
 
-/// Whether a page follows page `page` of `page_size` items in a listing
-/// holding `count`, never for an unpaged listing.
-#[cfg(any(
-    feature = "imap",
-    feature = "jmap",
-    feature = "maildir",
-    feature = "mbox",
-    feature = "pimdir"
-))]
-pub fn page_follows(count: u64, page: Option<u32>, page_size: Option<u32>) -> bool {
-    let Some(size) = page_size.filter(|size| *size > 0) else {
-        return false;
-    };
-
-    let page = page.unwrap_or(1).max(1);
-    u64::from(page) * u64::from(size) < count
-}
-
-/// Splits a raw `In-Reply-To:` value into its bare message ids.
-///
-/// A backend hands the whole `1*msg-id` value over as one string, so the
-/// ids are read off the angle brackets. A value carrying none is split on
-/// whitespace, a bare id being commoner than nothing at all.
-#[cfg(any(feature = "imap", feature = "gmail"))]
-pub fn parse_message_ids(raw: &str) -> Vec<String> {
-    if raw.contains('<') {
-        return raw
-            .split('<')
-            .filter_map(|rest| rest.split_once('>'))
-            .filter_map(|(id, _)| normalize_message_id(id))
-            .collect();
-    }
-
-    raw.split_whitespace()
-        .filter_map(normalize_message_id)
-        .collect()
-}
-
-/// Parses an RFC 2822 date, retrying without its day-of-week token.
-///
-/// chrono rejects a date whose day of week disagrees with it, which many
-/// senders get wrong, and the token is redundant.
-#[cfg(any(feature = "imap", feature = "gmail"))]
-pub fn parse_rfc2822_date(raw: &str) -> Option<DateTime<FixedOffset>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    DateTime::parse_from_rfc2822(trimmed)
-        .or_else(|_| DateTime::parse_from_rfc2822(strip_weekday(trimmed)))
-        .ok()
-}
-
-/// Drops the leading day-of-week token of an RFC 2822 date, leaving the
-/// unambiguous remainder chrono parses without the weekday check.
-#[cfg(any(feature = "imap", feature = "gmail"))]
-fn strip_weekday(date: &str) -> &str {
-    match date.split_once(", ") {
-        Some((dow, rest)) if dow.len() == 3 && dow.bytes().all(|b| b.is_ascii_alphabetic()) => rest,
-        _ => date,
+        Self {
+            id: envelope.id,
+            message_id: envelope.message_id,
+            in_reply_to: envelope.in_reply_to,
+            flags: BTreeSet::from_iter(flags.map(|flag| Flag::from_raw(flag.raw))),
+            subject: envelope.subject,
+            from: envelope.from.into_iter().map(address).collect(),
+            to: envelope.to.into_iter().map(address).collect(),
+            date: envelope.date,
+            size: envelope.size,
+            has_attachment: envelope.has_attachment,
+        }
     }
 }
 
@@ -215,76 +169,6 @@ pub fn from_raw(raw: &[u8], with_attachment: bool) -> Option<Envelope> {
         size: Some(raw.len() as u64),
         has_attachment: with_attachment.then(|| part::has_attachment(&message)),
     })
-}
-
-#[cfg(all(test, any(feature = "imap", feature = "gmail")))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_reply_to_several_parents_keeps_every_id() {
-        assert_eq!(parse_message_ids("<a@x.org>"), ["a@x.org"]);
-        assert_eq!(
-            parse_message_ids("<a@x.org> <b@x.org>"),
-            ["a@x.org", "b@x.org"]
-        );
-
-        assert_eq!(
-            parse_message_ids("<a@x.org>\r\n\t<b@x.org>"),
-            ["a@x.org", "b@x.org"]
-        );
-        assert_eq!(
-            parse_message_ids("<a@x.org><b@x.org>"),
-            ["a@x.org", "b@x.org"]
-        );
-    }
-
-    #[test]
-    fn a_bracketless_value_still_yields_its_ids() {
-        assert_eq!(parse_message_ids("a@x.org"), ["a@x.org"]);
-        assert_eq!(parse_message_ids("a@x.org b@x.org"), ["a@x.org", "b@x.org"]);
-    }
-
-    #[test]
-    fn an_empty_or_unterminated_value_yields_nothing() {
-        assert!(parse_message_ids("").is_empty());
-        assert!(parse_message_ids("   ").is_empty());
-        assert!(parse_message_ids("<>").is_empty());
-
-        assert!(parse_message_ids("<a@x.org").is_empty());
-    }
-
-    #[test]
-    fn parses_a_well_formed_date() {
-        let date = parse_rfc2822_date("Fri, 17 Jul 2026 10:00:00 +0000").unwrap();
-        assert_eq!(date.to_rfc3339(), "2026-07-17T10:00:00+00:00");
-    }
-
-    #[test]
-    fn parses_despite_a_wrong_weekday() {
-        let date = parse_rfc2822_date("Thu, 17 Jul 2026 10:00:00 +0000").unwrap();
-        assert_eq!(date.to_rfc3339(), "2026-07-17T10:00:00+00:00");
-    }
-
-    #[test]
-    fn parses_without_a_weekday() {
-        let date = parse_rfc2822_date("17 Jul 2026 10:00:00 +0000").unwrap();
-        assert_eq!(date.to_rfc3339(), "2026-07-17T10:00:00+00:00");
-    }
-
-    #[test]
-    fn rejects_empty_and_garbage() {
-        assert!(parse_rfc2822_date("   ").is_none());
-        assert!(parse_rfc2822_date("not a date").is_none());
-    }
-
-    #[test]
-    fn an_id_normalises_the_same_way_wherever_it_came_from() {
-        assert_eq!(
-            parse_message_ids(" <a@x.org> "),
-            [normalize_message_id("<a@x.org>").unwrap()]
-        );
-    }
 }
 
 #[cfg(test)]

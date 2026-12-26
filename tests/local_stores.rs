@@ -12,7 +12,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// Runs `<args>` against the configuration `lines` written in `dir`.
@@ -152,7 +152,7 @@ fn a_raw_maildir_move_within_one_folder_changes_nothing() {
     ];
     let (ok, out) = himalaya(dir.path(), &lines, &args);
     assert!(ok, "{out}");
-    assert_eq!(out["ids"], serde_json::json!(["1.host"]));
+    assert_eq!(out["ids"], json!(["1.host"]));
     assert!(root.join("INBOX/cur/1.host:2,S").is_file());
 }
 
@@ -175,9 +175,17 @@ fn an_unsearchable_maildir_names_the_permission_error() {
         return;
     }
     assert!(!ok);
-    let err = out["error"].as_str().unwrap();
-    assert!(err.contains("Permission denied"), "{err}");
-    assert!(!err.contains("missing"), "{err}");
+    let sources = out["sources"].as_array().unwrap().iter();
+    let chain: Vec<&str> = [&out["error"]]
+        .into_iter()
+        .chain(sources)
+        .map(|message| message.as_str().unwrap())
+        .collect();
+    assert!(
+        chain.iter().any(|m| m.contains("Permission denied")),
+        "{out}"
+    );
+    assert!(!chain.iter().any(|m| m.contains("missing")), "{out}");
 }
 
 #[test]
@@ -281,7 +289,7 @@ fn raw_mbox_writes_refuse_a_set_holding_an_unknown_id() {
     let args = ["mbox", "flag", "add", "-m", "A", "-f", "flagged", &id, &id];
     let (ok, out) = himalaya(dir.path(), &lines, &args);
     assert!(ok, "{out}");
-    assert_eq!(out["ids"], serde_json::json!([id]));
+    assert_eq!(out["ids"], json!([id]));
 }
 
 #[test]
@@ -506,7 +514,7 @@ fn an_mbox_move_onto_its_own_file_changes_nothing() {
     let args = ["mbox", "message", "move", "-m", "A", "-t", absolute, &id];
     let (ok, out) = himalaya(dir.path(), &lines, &args);
     assert!(ok, "{out}");
-    assert_eq!(out["ids"], serde_json::json!([id]));
+    assert_eq!(out["ids"], json!([id]));
     assert_eq!(fs::read_to_string(root.join("A")).unwrap(), two);
 }
 

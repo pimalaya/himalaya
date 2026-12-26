@@ -7,13 +7,15 @@ use std::fmt;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use io_pim::mail::flag::PimFlag;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    pimdir::client::PimdirClient,
+    account::Account,
+    error::pimdir::pimdir_failure,
     unified::{
         email::{
             flag::{Flag, IanaFlag},
@@ -48,7 +50,7 @@ impl PimdirMessageSendCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let raw = self.message.parse()?;
         let save = account
@@ -61,12 +63,14 @@ impl PimdirMessageSendCommand {
                 .map(String::as_str)
         });
 
-        let sent = client.send_message(anchor, raw.clone(), save.is_some())?;
+        let sent = pim.send_message(anchor, &raw, save.is_some());
+        let sent = sent.map_err(pimdir_failure)?;
 
         let copy_handle = match save {
             Some(mailbox) if !sent.carried => {
-                let seen = Flag::from_iana(IanaFlag::Seen);
-                let copy = client.add_message(mailbox, &[seen], raw).with_context(|| {
+                let seen = PimFlag::from_raw(Flag::from_iana(IanaFlag::Seen).raw());
+                let copy = pim.add_message(mailbox, &[seen], &raw);
+                let copy = copy.map_err(pimdir_failure).with_context(|| {
                     format!("Message queued for sending, but queueing its copy to {mailbox} failed")
                 })?;
                 Some(copy.queue_id)

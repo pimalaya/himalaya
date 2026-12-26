@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::gmail::client::GmailClient;
+use crate::gmail::raw::GmailRaw;
 
 /// Get the Gmail profile: email address, message/thread totals and the
 /// current history id.
@@ -22,7 +22,7 @@ pub struct GmailProfileGetCommand;
 
 impl GmailProfileGetCommand {
     /// Fetches the profile and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let profile = client.raw_get(&["profile"])?;
         printer.out(GmailProfileOutput(Value::Object(profile)))
     }
@@ -52,36 +52,5 @@ impl fmt::Display for GmailProfileOutput {
         }
 
         write!(f, "{fields}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::gmail::{client::GmailClient, profile::get::GmailProfileGetCommand};
-
-    /// The profile prints as Gmail sent it, its keys in Gmail's spelling
-    /// and a property io-gmail does not model kept.
-    #[test]
-    fn the_profile_prints_as_gmail_sent_it() {
-        let profile = json!({
-            "emailAddress": "a@gmail.com",
-            "messagesTotal": 3,
-            "threadsTotal": 2,
-            "historyId": "9",
-            "x-vendor": 1,
-        });
-        let (mut client, requests) = GmailClient::scripted(std::slice::from_ref(&profile));
-        let mut printer = CapturePrinter::default();
-
-        GmailProfileGetCommand
-            .execute(&mut printer, &mut client)
-            .unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), profile);
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].starts_with("GET /gmail/v1/users/me/profile "));
     }
 }

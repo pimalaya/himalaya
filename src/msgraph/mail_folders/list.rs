@@ -7,10 +7,12 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_http::rfc3986::query::http_query_serialize;
 use io_msgraph::v1::{
-    query::to_query_pairs,
-    rest::users::mail_folders::{MsgraphMailFolder, list::MsgraphMailFoldersListParams},
+    rest::users::mail_folders::{MsgraphMailFolder, list::MsgraphMailFolderListParams},
+    send::MsgraphSendError,
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     clap::args::PageTokenArg,
     listing::{Listing, ListingPage},
@@ -22,13 +24,12 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
-    listing,
+    account::Account,
     msgraph::{
-        client::MsgraphClient,
         messages::list::{next_page, raw_page, resume, skip_of},
+        raw::MsgraphRaw,
     },
-    unified::backend::Backend,
+    utils::listing,
 };
 
 /// List Microsoft Graph mail folders (`GET /me/mailFolders`).
@@ -63,9 +64,9 @@ impl MsgraphMailFolderListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
-        let params = MsgraphMailFoldersListParams {
+        let params = MsgraphMailFolderListParams {
             top: self.top,
             skip: self.skip,
             select: self.select.as_deref(),
@@ -75,7 +76,10 @@ impl MsgraphMailFolderListCommand {
         let token = self.page_token.token.as_deref();
         let response = match token {
             Some(link) => resume(client, link)?,
-            None => raw_page(client, "mailFolders", &to_query_pairs(&params))?,
+            None => {
+                let pairs = http_query_serialize(&params).map_err(MsgraphSendError::from)?;
+                raw_page(client, "mailFolders", &pairs)?
+            }
         };
         let next = next_page(response.next_link, token.map_or(self.skip, skip_of));
 
@@ -117,7 +121,7 @@ impl MsgraphMailFolderListOutput {
 
 impl fmt::Display for MsgraphMailFolderListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Msgraph.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Msgraph.name()));
 
         for folder in &self.folders {
             let folder: MsgraphMailFolder =

@@ -3,12 +3,12 @@
 //! The `imap id` command, RFC 2971 `ID`, and the parameter resolution the
 //! auth coroutines take.
 
-use io_imap::client::ImapClient as _;
 use std::{collections::HashMap, fmt};
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc2971::id::ImapServerIdOptions,
     types::{
         IntoStatic,
@@ -20,10 +20,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     config::imap::ImapIdConfig,
-    imap::{client::ImapClient, outcome},
+    imap::{cli::ImapRaw, output},
 };
+use log::warn;
 
 /// Exchange identification parameters with the server (ID, RFC 2971).
 ///
@@ -43,7 +44,7 @@ impl ImapIdCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let mut params: HashMap<IString<'static>, NString<'static>> = HashMap::new();
         for key in CANNED_KEYS {
@@ -56,9 +57,12 @@ impl ImapIdCommand {
         }
 
         let result = (|| -> Result<_> {
-            let params = client.id(ImapServerIdOptions {
-                parameters: Some(params.into_iter().collect()),
-            })?;
+            let params = client.app.imap_server_id(
+                client.session,
+                ImapServerIdOptions {
+                    parameters: Some(params.into_iter().collect()),
+                },
+            )?;
 
             let table = ImapIdOutput {
                 server_id: params
@@ -79,7 +83,7 @@ impl ImapIdCommand {
             Ok(table)
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 
@@ -142,7 +146,7 @@ pub fn resolve_auto_id_params(
                     })?
                     .into_static(),
                 None => {
-                    log::warn!("imap.id.fields.{key} = true: no canned value defined, sending NIL");
+                    warn!("imap.id.fields.{key} = true: no canned value defined, sending NIL");
                     NString::NIL
                 }
             }

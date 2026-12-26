@@ -7,13 +7,13 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     msgraph::{
         attachments::{
             create::MsgraphAttachmentCreateCommand, delete::MsgraphAttachmentDeleteCommand,
             get::MsgraphAttachmentGetCommand, list::MsgraphAttachmentListCommand,
         },
-        client::MsgraphClient,
+        raw::MsgraphRaw,
     },
 };
 
@@ -35,7 +35,7 @@ impl MsgraphAttachmentsCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MsgraphClient,
+        client: &mut MsgraphRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

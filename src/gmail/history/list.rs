@@ -10,6 +10,7 @@ use io_gmail::v1::rest::history::{
     GmailHistory, GmailHistoryLabel, GmailHistoryMessage, GmailHistoryType,
     list::GmailHistoryListParams,
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     listing::{Listing, ListingPage},
     printer::Printer,
@@ -19,7 +20,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::{account::context::Account, gmail::client::GmailClient, unified::backend::Backend};
+use crate::{account::Account, gmail::raw::GmailRaw};
 
 /// List the changes applied to the mailbox since a given history id.
 ///
@@ -52,7 +53,7 @@ impl GmailHistoryListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let types: Vec<GmailHistoryType> =
             self.history_types.iter().copied().map(Into::into).collect();
@@ -126,7 +127,7 @@ pub(crate) struct GmailHistoryListOutput {
 
 impl fmt::Display for GmailHistoryListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Gmail.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Gmail.name()));
         listing.head("Since", &self.since);
 
         if let Some(label) = &self.label {

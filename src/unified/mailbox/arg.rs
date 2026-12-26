@@ -5,7 +5,7 @@
 
 use clap::Parser;
 
-use crate::{account::context::Account, unified::email::mailbox::MailboxRole};
+use crate::{account::Account, unified::email::mailbox::MailboxRole};
 
 /// The `-m/--mailbox` flag of a command targeting one mailbox.
 #[derive(Clone, Debug, Default, Parser)]

@@ -7,13 +7,13 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     mbox::{
-        client::MboxClient,
         flag::{
             add::MboxFlagAddCommand, list::MboxFlagListCommand, remove::MboxFlagRemoveCommand,
             set::MboxFlagSetCommand,
         },
+        raw::MboxRaw,
     },
 };
 
@@ -36,13 +36,13 @@ impl MboxFlagCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MboxClient,
+        raw: &mut MboxRaw,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account),
-            Self::Add(cmd) => cmd.execute(printer, client),
-            Self::Set(cmd) => cmd.execute(printer, client),
-            Self::Remove(cmd) => cmd.execute(printer, client),
+            Self::Add(cmd) => cmd.execute(printer, raw),
+            Self::Set(cmd) => cmd.execute(printer, raw),
+            Self::Remove(cmd) => cmd.execute(printer, raw),
         }
     }
 }

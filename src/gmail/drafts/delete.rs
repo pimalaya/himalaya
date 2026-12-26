@@ -4,10 +4,10 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::drafts::delete::GmailDraftDelete;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, utils::id::IdReceipt};
 
 /// Permanently delete a Gmail draft (users.drafts.delete).
 #[derive(Debug, Parser)]
@@ -19,11 +19,8 @@ pub struct GmailDraftDeleteCommand {
 
 impl GmailDraftDeleteCommand {
     /// Deletes the draft for good.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        {
-            let c = GmailDraftDelete::new(&client.auth, &client.user_id, &self.id)?;
-            client.run(c)?
-        };
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        client.app.gmail_draft_delete(client.session, &self.id)?;
 
         printer.out(IdReceipt {
             id: self.id,

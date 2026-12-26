@@ -68,6 +68,18 @@ jobs:
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
           extraPullNames: nix-community
       - uses: Swatinem/rust-cache@v2
+      # A build of the local backends alone compiles no network host, the
+      # TLS provider it names included.
+      - name: Check the local builds carry no network crate
+        run: |
+          set -e
+          for set in rustls-ring,maildir rustls-ring,mbox rustls-ring,pimdir rustls-ring,maildir,mbox,pimdir; do
+            tree=$(nix develop -c cargo tree --locked -e normal --no-default-features --features "$set" --prefix none)
+            if grep -E '^(io-net-std|io-http|io-socks|rustls|native-tls) ' <<< "$tree"; then
+              echo "the $set build carries a network crate"
+              exit 1
+            fi
+          done
       - name: Run clippy over every feature set
         run: |
           set -e
@@ -77,9 +89,14 @@ jobs:
             "--no-default-features --features rustls-ring"
             "--no-default-features --features native-tls,jmap"
             "--no-default-features --features rustls-ring,maildir,mbox,pimdir"
+            "--no-default-features --features maildir,mbox,pimdir"
           )
           for backend in imap smtp jmap gmail msgraph maildir mbox sieve pimdir; do
             sets+=("--no-default-features --features rustls-ring,$backend")
+          done
+          # Local backends with no TLS provider: no network host.
+          for backend in maildir mbox pimdir; do
+            sets+=("--no-default-features --features $backend")
           done
           for set in "${sets[@]}"; do
             echo "::group::clippy $set"

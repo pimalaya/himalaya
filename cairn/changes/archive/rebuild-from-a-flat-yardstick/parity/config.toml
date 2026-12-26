@@ -1,0 +1,47 @@
+mailbox.alias.drafts = "Drafts"
+
+[accounts.plain]
+default = true
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step4/mail/plain"
+
+[accounts.dotted]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step4/mail/dotted"
+
+[accounts.aliased]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step4/mail/plain"
+mailbox.alias.sent = "Sent Items"
+mailbox.alias.Trash = "./Trash/"
+mailbox.alias.archive = "Missing"
+mailbox.alias.work = "Sent"
+
+[accounts.locked]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step4/mail/locked"
+
+[accounts.missing]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step4/mail/missing"
+
+[accounts.pp]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step4/mail/pp"
+maildir.layout = "maildir++"
+
+[accounts.odd]
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/step4/mail/odd"
+
+[accounts.unix]
+imap.server = "unix:///tmp/claude-1000/s/000664943403/scratchpad/step4/nonexistent.sock"
+imap.sasl.plain.username = "alice"
+imap.sasl.plain.password.command = ["false"]
+
+[accounts.scheme]
+imap.server = "ftp://imap.example.org"
+
+[accounts.refused]
+imap.server = "imap://127.0.0.1:1"
+
+[accounts.secret]
+imap.server = "imap://127.0.0.1:1"
+imap.sasl.login.username = "alice"
+imap.sasl.login.password.command = "echo oops >&2; exit 4"
+
+[accounts.empty]
+email = "a@example.org"

@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Changed `--backend` to list `imap`, `jmap`, `gmail`, `msgraph`, `maildir`, `mbox`, `pimdir`, `smtp` and `sieve` only: left out, it lets the command pick, as `auto` did, which is still accepted.
+- Changed the ManageSieve commands to read their password through the account's memo, so a password command shared with the IMAP or SMTP block runs once per session.
+- Changed the raw `smtp` and `sieve` commands to end their session with `QUIT` or `LOGOUT`, where they dropped the connection; a silent server is waited for 5 seconds at most.
+- Changed the minimum Rust version to 1.92.
+- Changed the unified commands to run a capability the storage backend does not serve on the next configured backend serving it (a send on a Maildir account with a JMAP block goes through JMAP), where they refused it with `capability-missing`; a capability no backend serves is still refused before connecting, and `account capability` names the backend serving each capability.
+- Changed JMAP, Gmail and Microsoft Graph to send a `GET` again once, on a new connection, when the reused connection it went out on closed before any answer. A write (`POST`, `PUT`, `PATCH`, `DELETE`) is never sent twice, its first attempt possibly landed: it fails with the lost connection, as every request did.
+- Changed every network backend (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) to wait one minute at most for a read, the connect, the TLS handshake and each write, each socket operation its own budget, as the specification asks.
+
+  Gmail and Microsoft Graph reads waited 30 s, and a connect as long as the system let it (over two minutes on Linux). A connect slower than a minute now fails; a silent SMTP server fails `message send`, `smtp send`, `smtp raw` and `account check` after a minute, as a silent IMAP server does.
+
+- Changed JMAP to send each request to the origin the session names for it (`apiUrl`, `uploadUrl`, `downloadUrl`, RFC 8620 section 2), keeping one connection per origin, where it sent every request but a blob download to the configured server's host. A server naming a host Himalaya cannot reach (a container's own name) now fails with a network error.
+- Changed Gmail and Microsoft Graph to connect at their first request rather than when their client is built, so in a REPL or MCP session an offline account fails its first command instead of the session's start.
+- Changed the batched Gmail calls (envelope listings, copies, moves, flags, deletions) to go to `https://www.googleapis.com/batch/gmail/v1`, on a connection of their own, where they went to `gmail.googleapis.com`: a firewall or proxy allowing hosts by name must allow both.
+- Changed the errors of the backend libraries to read as their chain, one level per message, the causes in `sources`: a JMAP connect failure reads `JMAP session-get failed`, then `HTTP send failed: cannot connect`, `Network request failed`, `connect <address>` and the system error, which `account check` joins on its row.
+- Changed `message send --save` on an IMAP account to file the copy on the storage's own IMAP session through io-pim, opening no second IMAP connection.
+- Changed the `rustls-ring`, `rustls-aws` and `native-tls` features to enable io-net-std's alone, the io-* crates declaring no TLS feature any more.
+- Changed a build without a network backend (`--no-default-features --features rustls-ring,maildir`, `mbox` or `pimdir`, with or without a TLS provider) to no longer build the network host (io-net-std, io-http, io-socks), its `tls` and `proxy` tables still read and refused as in any build.
+- Changed `account check` to open its SMTP session as `smtp send` does, so over a `unix://` socket it negotiates no SASL.
+- Changed the URL a JMAP or Gmail "unexpected redirect" error names to show its query keys, their values redacted, and a userinfo as `[REDACTED]@`, where it dropped both.
+- Changed the title of the JSON schemas of the raw `imap` and `sieve` commands to `ImapOutput` and `SieveOutput`, from `ImapOutcome` and `SieveOutcome`, as the other schemas are named.
+- Changed the wording of a Maildir or mbox filesystem failure to `Maildir filesystem request on <path> failed` (or `Mbox`), its cause in `sources` in io-fs's words (`Permission denied on path` for `Permission denied (os error 13)`).
+- Changed the unified commands on an mbox account to read the file whole at each run, where they kept its index and its envelopes under `~/.cache/himalaya/mbox`: about ten times slower on a file of several hundred megabytes (4.4 s for `envelope list` over 600 MB, 0.4 s before), with less memory.
+
+  The caches an earlier version left there hold subjects and senders, and only the raw `mbox` commands still read them: the directory can be deleted.
+
+- Changed an mbox index sync to fail under `store-busy` when another program kept rewriting the file during three scans in a row, rather than keep scanning it.
+- Changed a password or token command to run once per session whatever names it: the account's backends and the proxy passwords share one memo, which a failed command clears, so a `message send` over SMTP saving its copy over IMAP runs a shared `pass` or `gpg` command once, as v3 did. A proxy password command that fails now fails with the same error as an account secret.
+- Changed a `repl` or `mcp` session to read the configuration once, then again after a command fails, where each client it built read it: a file edited while the session runs is seen after a failure or in a new session, for every backend at once.
+- **BREAKING**: Changed `account check` to print a `backend-checked` event as soon as each backend is checked (`{"event": "backend-checked", account, backend, ok, code, error, tls}`, one JSON line each under `--json`, `Checking <backend>… OK` on a terminal), then the result, whose text is now a count, `<answered>/<total> backends of <account> answered`, followed by each failed backend and why. The JSON result is unchanged.
+- **BREAKING**: Changed `account capability` to name `backends`, the list of backends a capability runs on in order, in place of `backend`: `submit.copy` over SMTP names the sender then the backend filing the copy (`smtp+imap` in text), and an unserved capability an empty list.
+- Changed the capability notes (`account capability`'s detail and the refusals quoting them) to short reasons naming no application and no RFC, such as `copy filed by the storage backend`.
+- Changed the MCP server's instructions to the few rules its tool descriptions do not already give.
+- Changed `imap thread` and `jmap email query` to build their envelopes with io-imap's and io-jmap's conversions, the ones the unified commands use; `imap thread` now decodes its subjects and names as `envelope list` does.
+- Changed a run to close the sessions it keeps when it ends, a one-shot command, `repl` and `mcp` alike, sending `LOGOUT` to IMAP and `QUIT` to SMTP rather than dropping the connections, a silent server waited for 5 seconds at most; a failure to close is logged at debug and leaves the outcome as it was.
+- Changed the unified commands to run on io-pim's endpoints over the backends of the new io-pim-backends crate, the account's blocks mapped in v3's order (internal, no other visible change).
+- Changed `account check` to send a JMAP account one `Core/echo` after opening its session: the commands follow the API host the session names, so one out of reach failed every command while the check answered OK.
+
+### Fixed
+
+- Fixed a JMAP request the server refuses with a 507 having no error code: it is `quota-exceeded`.
+- Fixed an mbox write whose file another program replaced while it was locked writing into the new file: the write fails under `store-busy`, the new file left whole.
+- Fixed `message send --save` reporting a copy unsaved (`saved: false`, exit 3) when the IMAP server filed it without `APPENDUID` and the search for its `Message-ID` then failed: the copy is saved under no id, so a retry no longer files it twice.
+- Fixed a proxy URL's username and password being sent percent-encoded, so `al%40ice` now authenticates as `al@ice`, and `http://proxy:80` reaching port 8080 where it names port 80.
+- Fixed Microsoft Graph sending a `$batch` copy, move, flag change or delete again after a 5xx, which could file a copy twice and report a landed move or delete as failed: after a 5xx only a read is sent again, a throttled call whatever its method.
+- Fixed Gmail sending a batched `messages.delete` or `messages.modify` again after a 5xx, which reported a landed delete as failed: after a 5xx only a read is sent again, a rate-limited call whatever its method.
+- Fixed an IMAP session of `repl` or `mcp` running commands after one lost its connection, a timeout included, where a late answer could land in the next command's result: the host refuses them, and the session builds the client again.
+- Fixed JMAP filling the session's `downloadUrl` and `uploadUrl` with the server's ids unencoded, a `/`, `?` or `#` in a blob id changing the resource fetched.
+- Fixed two runs saving the same mbox cache at once possibly installing a torn cache or removing each other's temporary file.
+
+### Security
+
+- Fixed a proxy named `https://`, in `proxy.url` or in a proxy environment variable, being reached as a plain HTTP proxy, its `Proxy-Authorization` sent in clear: Himalaya speaks no TLS to a proxy, so such a URL is now refused. A proxy speaking plain HTTP is named `http://`.
+- Fixed a connection taking its proxy from the environment skipping a first proxy variable (`all_proxy` before `https_proxy`, lowercase before uppercase) that is not a proxy URL, going on to the next variable and finally connecting directly: the connection now fails, naming the variable and never its credentials.
+- Fixed proxy credentials that could never authenticate being sent anyway, a SOCKS5 username without a password sending an empty password: SOCKS5 credentials outside 1 to 255 octets and an HTTP username holding a colon, from the URL or from `proxy.username` and `proxy.password` alike, are now refused when the backend is built.
+- Fixed Gmail and Microsoft Graph logging request bodies at trace level (a message sent, inserted, imported or updated, a draft, each batch call's body, a label, filter or settings write): the trace names the request and the body's length.
+- Fixed two JMAP errors printing the resolved download or upload URL, which may carry an access token, and a refused `msgraph` page token being printed whole: the first print no URL, the second goes through io-http's redaction, its query values hidden.
+- Fixed `jmap email parse` printing the body of a message, and the receipts of the writes (`message add|send`, `jmap email import`, the `jmap` sets and every raw command naming what it wrote) the ids a server gave, with their control characters: a sender or a server could drive the terminal. They are replaced as in every other field.
+
 ## [3.0.0] - 2026-11-26
 
 Himalaya 3 is a low-level CLI over a unified mail API: the same commands on every backend, the protocol-specific ones beside them, plain text for a glance and `--json` for scripts, frontends and AI agents. Daily-mail comfort (tables, colours, relative dates, rich composition) moves to frontends such as himalaya-tui and to mml, and the offline side to the pimdir store Neverest syncs, which Himalaya reads and queues its writes into.

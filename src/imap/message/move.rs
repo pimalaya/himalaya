@@ -4,18 +4,17 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
 use io_imap::{
-    rfc3501::select::ImapMailboxSelectOptions, rfc6851::r#move::ImapMessageMoveOptions,
-    types::mailbox::Mailbox,
+    client::ImapRun, rfc3501::select::ImapMailboxSelectOptions,
+    rfc6851::r#move::ImapMessageMoveOptions, types::mailbox::Mailbox,
 };
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag, TargetMailboxNameArg},
     message::copy::ImapMessageCopyOutput,
-    outcome,
+    output,
     utils::{parse_sequence_set, sequence_set_parser},
 };
 
@@ -40,7 +39,7 @@ pub struct ImapMessageMoveCommand {
 
 impl ImapMessageMoveCommand {
     /// Selects the source mailbox unless told not to, then moves.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let sequence_set = parse_sequence_set(&self.sequence_set)?;
@@ -48,10 +47,15 @@ impl ImapMessageMoveCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let copy_uid = client.r#move(
+            let copy_uid = client.app.imap_message_move(
+                client.session,
                 sequence_set,
                 destination,
                 ImapMessageMoveOptions { uid: !self.seq },
@@ -60,6 +64,6 @@ impl ImapMessageMoveCommand {
             Ok(ImapMessageCopyOutput::new(copy_uid, "Move completed"))
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }

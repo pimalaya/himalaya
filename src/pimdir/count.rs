@@ -7,14 +7,12 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::pimdir::{
-    client::PimdirClient,
-    index::{PimdirMailCoverage, local_clock, parse_query},
-};
+use crate::pimdir::index::{PimdirMailCoverage, count_mail, local_clock, parse_query};
 
 /// Count the account's messages a query matches.
 ///
@@ -33,9 +31,9 @@ pub struct PimdirCountCommand {
 
 impl PimdirCountCommand {
     /// Counts and prints the count.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimSession) -> Result<()> {
         let query = parse_query(&self.query, printer.is_json())?;
-        let (count, coverage) = client.count_mail(query, &local_clock())?;
+        let (count, coverage) = count_mail(pim, query, &local_clock())?;
         printer.out(PimdirCountOutput { count, coverage })
     }
 }

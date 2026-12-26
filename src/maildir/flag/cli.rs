@@ -7,13 +7,13 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     maildir::{
-        client::MaildirClient,
         flag::{
             add::MaildirFlagAddCommand, list::MaildirFlagListCommand,
             remove::MaildirFlagRemoveCommand, set::MaildirFlagSetCommand,
         },
+        raw::MaildirRaw,
     },
 };
 
@@ -35,13 +35,13 @@ impl MaildirFlagCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MaildirClient,
+        raw: &mut MaildirRaw,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account),
-            Self::Add(cmd) => cmd.execute(printer, client),
-            Self::Set(cmd) => cmd.execute(printer, client),
-            Self::Remove(cmd) => cmd.execute(printer, client),
+            Self::Add(cmd) => cmd.execute(printer, raw),
+            Self::Set(cmd) => cmd.execute(printer, raw),
+            Self::Remove(cmd) => cmd.execute(printer, raw),
         }
     }
 }

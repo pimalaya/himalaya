@@ -6,13 +6,11 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::printer::Printer;
 
-use crate::{
-    account::{
-        capability::AccountCapabilityCommand, check::AccountCheckCommand, list::AccountListCommand,
-    },
-    unified::backend::Backend,
+use crate::account::{
+    capability::AccountCapabilityCommand, check::AccountCheckCommand, list::AccountListCommand,
 };
 
 /// Manage accounts defined in the TOML configuration file.
@@ -36,7 +34,7 @@ impl AccountCommand {
         printer: &mut impl Printer,
         config_paths: &[PathBuf],
         account_name: Option<&str>,
-        backend: Backend,
+        backend: Option<BackendKind>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, config_paths),

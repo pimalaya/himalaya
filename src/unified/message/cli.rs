@@ -4,14 +4,14 @@
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_pim::capability::PimCapability;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::Client,
+    session::Session,
     unified::{
-        capability::{self, Capability},
-        client::EmailClient,
-        email::flag::Flag,
+        capability,
         message::{
             add::MessageAddCommand, compose::MessageComposeCommand, copy::MessageCopyCommand,
             delete::MessageDeleteCommand, forward::MessageForwardCommand, mv::MessageMoveCommand,
@@ -63,13 +63,13 @@ impl MessageCommand {
     ///
     /// A copy `message.send.save-copy` configures is checked once the
     /// account is read, still before the send.
-    pub fn capabilities(&self) -> Vec<Capability> {
+    pub fn capabilities(&self) -> Vec<PimCapability> {
         let composed = |read: bool, save: bool, send: bool| {
             [
-                (read, Capability::MessageRead),
-                (save && !send, Capability::MessageAdd),
-                (save && send, Capability::SubmitCopy),
-                (send, Capability::Submit),
+                (read, PimCapability::MessageRead),
+                (save && !send, PimCapability::MessageAdd),
+                (save && send, PimCapability::SubmitCopy),
+                (send, PimCapability::Submit),
             ]
             .into_iter()
             .filter_map(|(reached, capability)| reached.then_some(capability))
@@ -77,27 +77,21 @@ impl MessageCommand {
         };
 
         match self {
-            Self::Add(cmd) => {
-                let mut capabilities: Vec<Capability> = composed(false, true, cmd.send);
-                let flags = cmd.flag.iter().map(Flag::from);
-                capabilities.extend(flags.filter_map(|flag| flag.capability()));
-                capabilities
-            }
+            Self::Add(cmd) => cmd.capabilities(),
             Self::Compose(cmd) => composed(false, cmd.save.is_some(), cmd.send),
-            Self::Copy(_) => vec![Capability::MessageCopy],
-            Self::Delete(_) => vec![Capability::MessageTrash],
+            Self::Copy(_) => vec![PimCapability::MessageCopy],
+            Self::Delete(_) => vec![PimCapability::MessageTrash],
             Self::Forward(cmd) => composed(true, cmd.save.is_some(), cmd.send),
-            Self::Move(_) => vec![Capability::MessageMove],
+            Self::Move(_) => vec![PimCapability::MessageMove],
             Self::Parse(_) => Vec::new(),
-            Self::Read(cmd) if cmd.seen => vec![Capability::MessageRead, Capability::FlagsSeen],
-            Self::Read(_) => vec![Capability::MessageRead],
+            Self::Read(cmd) => cmd.capabilities(),
             Self::Reply(cmd) => composed(true, cmd.save.is_some(), cmd.send),
             Self::Send(cmd) => composed(false, cmd.save.is_some(), true),
         }
     }
 
     /// Whether the subcommand sends keeping no copy (`--no-save`), which
-    /// the resolver checks beside its capabilities.
+    /// the routing checks beside its capabilities.
     pub fn keeps_no_copy(&self) -> bool {
         match self {
             Self::Compose(cmd) => cmd.no_save,
@@ -108,24 +102,36 @@ impl MessageCommand {
         }
     }
 
-    /// Runs the subcommand against the active account's client.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
+    /// Builds a message from the flags of `message compose`, `reply` or
+    /// `forward`, then prints, saves or sends it.
+    ///
+    /// The storage opens first, as v3 did. A sent reply flags its source
+    /// answered, a sent forward its source forwarded.
+    pub fn compose(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let (capabilities, no_copy) = (self.capabilities(), self.keeps_no_copy());
+        crate::unified::run::unified(session, &capabilities, no_copy, |opened| {
+            opened.connect()?;
+            self.execute(printer, opened)
+        })
+    }
+
+    /// Runs the subcommand over the account opened for it.
+    pub fn execute(self, printer: &mut impl Printer, opened: &mut Client) -> Result<()> {
         match self {
-            Self::Add(cmd) => cmd.execute(printer, account, client),
-            Self::Compose(cmd) => cmd.execute(printer, account, client),
-            Self::Copy(cmd) => cmd.execute(printer, account, client),
-            Self::Delete(cmd) => cmd.execute(printer, account, client),
-            Self::Forward(cmd) => cmd.execute(printer, account, client),
-            Self::Move(cmd) => cmd.execute(printer, account, client),
+            Self::Compose(cmd) => cmd.execute(printer, opened),
+            Self::Forward(cmd) => cmd.execute(printer, opened),
             Self::Parse(cmd) => cmd.execute(printer),
-            Self::Read(cmd) => cmd.execute(printer, account, client),
-            Self::Reply(cmd) => cmd.execute(printer, account, client),
-            Self::Send(cmd) => cmd.execute(printer, account, client),
+            Self::Reply(cmd) => cmd.execute(printer, opened),
+            Self::Add(_)
+            | Self::Copy(_)
+            | Self::Delete(_)
+            | Self::Move(_)
+            | Self::Read(_)
+            | Self::Send(_) => {
+                unreachable!(
+                    "message add, copy, move, delete, read and send run over the PIM contract"
+                )
+            }
         }
     }
 }

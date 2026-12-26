@@ -7,13 +7,15 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::mail::flag::PimFlag;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    pimdir::client::PimdirClient,
+    account::Account,
+    error::pimdir::pimdir_failure,
     unified::{email::flag::Flag, flag::arg::FlagArg, message::arg::MessageArg},
 };
 
@@ -40,12 +42,14 @@ impl PimdirMessageAddCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let raw = self.message.parse()?;
         let flags: Vec<Flag> = self.flag.iter().map(Into::into).collect();
+        let flags = Vec::from_iter(flags.iter().map(|flag| PimFlag::from_raw(flag.raw())));
         let mailbox = account.resolve_mailbox(&self.mailbox);
-        let staged = client.add_message(mailbox, &flags, raw)?;
+        let staged = pim.add_message(mailbox, &flags, &raw);
+        let staged = staged.map_err(pimdir_failure)?;
 
         printer.out(PimdirMessageAddOutput {
             id: staged.link_id,

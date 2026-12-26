@@ -4,10 +4,13 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::messages::{GmailMessage, encode_raw, import::GmailMessageImport};
+use io_gmail::v1::{
+    client::GmailRun,
+    rest::messages::{GmailMessage, encode_raw, import::GmailMessageImportParams},
+};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt, unified::message::arg::MessageArg};
+use crate::{gmail::raw::GmailRaw, unified::message::arg::MessageArg, utils::id::IdReceipt};
 
 /// Import a Gmail message into the mailbox (users.messages.import).
 #[derive(Debug, Parser)]
@@ -21,7 +24,7 @@ pub struct GmailMessageImportCommand {
 
 impl GmailMessageImportCommand {
     /// Imports the message, delivery rules and all.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let raw = self.message.parse()?;
 
         let message = GmailMessage {
@@ -30,19 +33,10 @@ impl GmailMessageImportCommand {
             ..Default::default()
         };
 
-        let out = {
-            let c = GmailMessageImport::new(
-                &client.auth,
-                &client.user_id,
-                &message,
-                None,
-                false,
-                false,
-                false,
-            )?;
-            client.run(c)?
-        };
-        let message = out.response;
+        let params = GmailMessageImportParams::default();
+        let message = client
+            .app
+            .gmail_message_import(client.session, &message, params)?;
 
         printer.out(IdReceipt {
             id: message.id,

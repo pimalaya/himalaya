@@ -19,7 +19,7 @@ use pimalaya_cli::error::CodedError;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{error::ErrorCode, unified::message::header};
+use crate::{error::code::ErrorCode, unified::message::header};
 
 /// The deepest a part may sit, the top-level part being at depth 1.
 pub const MAX_DEPTH: usize = 8;
@@ -270,19 +270,6 @@ pub fn marks_attachment(
 pub fn is_protocol_part(subtype: &[u8], position: usize) -> bool {
     subtype.eq_ignore_ascii_case(b"encrypted")
         || (subtype.eq_ignore_ascii_case(b"signed") && position > 1)
-}
-
-/// A media type read off the wire, lowercased, `text/plain` when either
-/// half is no RFC 2045 token, as [`mime()`] reads a parsed part.
-#[cfg(feature = "imap")]
-pub fn media_type(kind: &[u8], subtype: &[u8]) -> String {
-    if !is_token(kind) || !is_token(subtype) {
-        return "text/plain".to_string();
-    }
-
-    let kind = String::from_utf8_lossy(kind);
-    let subtype = String::from_utf8_lossy(subtype);
-    format!("{kind}/{subtype}").to_ascii_lowercase()
 }
 
 /// Whether a parsed message has an attachment, see [`marks_attachment`].
@@ -579,9 +566,16 @@ pub fn bare_id(id: &str) -> &str {
 mod tests {
     use pimalaya_cli::error::code_of;
 
-    use crate::base64;
+    use base64_codec::codec::Base64Codec;
 
     use super::*;
+
+    /// The standard alphabet of `bytes`, padded.
+    fn base64_of(bytes: &[u8]) -> String {
+        let mut encoded = Vec::new();
+        Base64Codec::default().encode_vec(bytes, &mut encoded);
+        String::from_utf8(encoded).unwrap()
+    }
 
     /// A message whose top-level part sits `levels` containers deep, a
     /// text part at the bottom.
@@ -750,7 +744,7 @@ mod tests {
         raw.extend_from_slice(
             b"\r\n--b\r\nContent-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n\r\n",
         );
-        raw.extend_from_slice(base64::encode(inner).as_bytes());
+        raw.extend_from_slice(base64_of(inner).as_bytes());
         raw.extend_from_slice(b"\r\n--b--\r\n");
         let message = parse(&raw).unwrap();
 

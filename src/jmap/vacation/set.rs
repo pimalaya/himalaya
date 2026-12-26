@@ -5,12 +5,15 @@
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_jmap::rfc8621::vacation_response::{
-    JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate,
+use io_jmap::{
+    client::JmapRun,
+    rfc8621::vacation_response::{
+        JMAP_VACATION_RESPONSE_CAPABILITY, set::JmapVacationResponseUpdate,
+    },
 };
 use pimalaya_cli::printer::Printer;
 
-use crate::{jmap::client::JmapClient, receipt::IdReceipt};
+use crate::{jmap::cli::JmapRaw, utils::id::IdReceipt};
 
 /// Update the JMAP vacation response (VacationResponse/set).
 #[derive(Debug, Parser)]
@@ -40,9 +43,11 @@ pub struct JmapVacationSetCommand {
 
 impl JmapVacationSetCommand {
     /// Applies the patches to the vacation response.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let has_vacation = client
-            .session()
+            .state
+            .session
+            .as_ref()
             .map(|s| {
                 s.capabilities
                     .contains_key(JMAP_VACATION_RESPONSE_CAPABILITY)
@@ -70,7 +75,7 @@ impl JmapVacationSetCommand {
             html_body: self.html_body.map(Some),
         };
 
-        client.vacation_response_set(patch)?;
+        client.app.jmap_vacation_response_set(client.state, patch)?;
 
         printer.out(IdReceipt {
             id: "singleton".into(),

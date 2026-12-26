@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::gmail::{client::GmailClient, settings::convert::verification_status_wire};
+use crate::gmail::{raw::GmailRaw, settings::convert::verification_status_wire};
 
 /// Get a Gmail delegate by email address (users.settings.delegates.get).
 #[derive(Debug, Parser)]
@@ -25,7 +25,7 @@ pub struct GmailSettingsDelegateGetCommand {
 
 impl GmailSettingsDelegateGetCommand {
     /// Fetches the delegate and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let delegate = client.raw_get(&["settings", "delegates", &self.email])?;
         printer.out(GmailSettingsDelegateGetOutput(Value::Object(delegate)))
     }

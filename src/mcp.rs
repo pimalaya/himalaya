@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Result, anyhow};
 use clap::{CommandFactory, Parser};
+use io_pim::capability::{PimCapability, PimSupport};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use pimalaya_cli::{
     mcp::{ServerInfo, ToolCall, ToolResult, grammar::Grammar, serve, text, tool_output_schema},
@@ -28,11 +29,11 @@ use pimalaya_cli::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    cli::{Cli, Command, resolve_account},
-    error::{self, ErrorCode},
-    json_schema,
+    cli::{Cli, Command},
+    error::{code::ErrorCode, report},
+    schema,
     session::Session,
-    unified::capability::{self, Capability, Resolution, Support},
+    unified::capability::{self, Routing},
 };
 
 /// What the server tells the agent at initialization.
@@ -44,22 +45,10 @@ const INFO: ServerInfo = ServerInfo {
 
 /// How to use the tools, for the client to hand its model.
 const INSTRUCTIONS: &str = "Reads, and when the server allows it changes \
-and sends, the mail of one account. Find a mailbox with mailbox_list and \
-pass its name, alias or role as `mailbox`, the inbox when left out. List \
-its envelopes with envelope_list, or search them with envelope_search, \
-whose `query` takes Himalaya's query language (`from alice and subject \
-report order by date desc`) and whose description says which clauses this \
-account's backend answers. An envelope's `id` names its message, in that \
-mailbox, passed as `message-id` to message_read, attachment_list and the \
-other message tools. \
-attachment_download reads one part, its bytes coming as an embedded \
-resource rather than as a file. message_compose, message_reply and \
-message_forward print the message they compose, or save or send it when \
-given `save` or `send`, and attach files given inline as `attach-data`, \
-never by path. The tools and arguments that change the store are listed \
-only when the server runs with --allow-write, those that send mail only \
-with --allow-send. A failed call answers isError with a himalaya-error \
-object, its `code` naming the failure when it has one. \
+and sends, the mail of one account. An envelope's `id`, from envelope_list \
+or envelope_search, is the `message-id` the message and attachment tools \
+take, in the same `mailbox`. The tools changing the store are listed only \
+under --allow-write, those sending mail only under --allow-send. \
 account_capability says which backend serves each capability of the \
 account, and how well.";
 
@@ -187,15 +176,15 @@ impl McpCommand {
     /// Serves JSON-RPC requests off stdin until EOF, answering each on
     /// stdout.
     pub fn execute(self, session: &mut Session) -> Result<()> {
-        let account = session.account;
-
-        let (_, name, account_config) = resolve_account(account.config_paths, account.name)?;
-        let resolution = Resolution::of(&name, &account_config, account.backend);
+        let backend = session.backend;
+        let loaded = session.account()?;
+        let name = loaded.name.clone();
+        let routing = capability::routing(&loaded.config, backend);
 
         PATHS_CLOSED.store(true, Ordering::Relaxed);
         ATTACHMENT_CAP.store(self.max_attachment_size, Ordering::Relaxed);
 
-        let tools = McpToolSpec::all(self.allow_write, self.allow_send, Some(&resolution));
+        let tools = McpToolSpec::all(self.allow_write, self.allow_send, Some(&routing));
         let definitions: Vec<Value> = tools.iter().map(|tool| tool.definition.clone()).collect();
 
         let mut server = McpServer {
@@ -213,7 +202,7 @@ impl McpCommand {
 
 /// Whether a local file path given as command input must be taken as the
 /// input itself, as it is inside an MCP server.
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 pub fn paths_closed() -> bool {
     PATHS_CLOSED.load(Ordering::Relaxed)
 }
@@ -256,7 +245,7 @@ struct ServerArg {
 }
 
 /// The bounds the server puts on what a call carries.
-#[cfg_attr(not(any(backend, feature = "smtp")), allow(dead_code))]
+#[cfg_attr(not(unified), allow(dead_code))]
 struct McpLimits {
     /// The largest attachment a call may carry, in bytes.
     max_attachment_size: u64,
@@ -354,14 +343,14 @@ struct McpToolSpec {
 impl McpToolSpec {
     /// The tools the gates allow, from the commands this build carries.
     ///
-    /// With a resolution, a tool the static tier knows the backends cannot
+    /// With a routing, a tool the static tier knows the backends cannot
     /// serve is left out; one only the server decides stays listed and
     /// fails with `capability-missing` when called.
-    fn all(allow_write: bool, allow_send: bool, resolution: Option<&Resolution>) -> Vec<Self> {
+    fn all(allow_write: bool, allow_send: bool, routing: Option<&Routing>) -> Vec<Self> {
         let mut cli = Cli::command();
         cli.build();
 
-        let schemas = json_schema::registry().schemas;
+        let schemas = schema::registry().schemas;
         let mut tools = Vec::new();
 
         let gated = |name: &str| {
@@ -371,7 +360,7 @@ impl McpToolSpec {
 
         let no_copy = allow_send
             && !allow_write
-            && resolution.is_none_or(|resolution| resolution.require_no_copy().is_ok());
+            && routing.is_none_or(|routing| capability::files_sent_copy(routing).is_none());
 
         for tool in TOOLS {
             let listed = match tool.kind {
@@ -384,15 +373,15 @@ impl McpToolSpec {
                 continue;
             }
 
-            let leaf = capability::leaf(tool.group, tool.leaf).zip(resolution);
-            let served = leaf.is_none_or(|(leaf, resolution)| leaf.is_served(resolution));
+            let leaf = capability::leaf(tool.group, tool.leaf).zip(routing);
+            let served = leaf.is_none_or(|(leaf, routing)| leaf.is_served(routing));
 
             if !served {
                 continue;
             }
 
             let unserved = leaf
-                .map(|(leaf, resolution)| leaf.unserved_args(resolution))
+                .map(|(leaf, routing)| leaf.unserved_args(routing))
                 .unwrap_or_default();
 
             let Some(cmd) = cli
@@ -439,9 +428,9 @@ impl McpToolSpec {
                 .unwrap_or_default();
 
             if (tool.group, tool.leaf) == ("envelope", "search")
-                && let Some(resolution) = resolution
+                && let Some(routing) = routing
             {
-                description.push_str(&search_options(resolution));
+                description.push_str(&search_options(routing));
             }
 
             if !fixed.is_empty() {
@@ -567,7 +556,7 @@ fn tool_result(
     printer: CapturePrinter,
     result: Result<()>,
 ) -> ToolResult {
-    let mut result = ToolResult::printed::<ErrorCode>(printer, result.map_err(error::coded));
+    let mut result = ToolResult::printed::<ErrorCode>(printer, result.map_err(report::coded));
 
     if !tool.part || result.is_error {
         return result;
@@ -612,8 +601,9 @@ struct McpLine {
 
 /// The clauses and sort keys the backend answers fully, in part (and why)
 /// or not at all, for `envelope_search` so an agent writes runnable queries.
-fn search_options(resolution: &Resolution) -> String {
-    let Some(backend) = resolution.storage else {
+fn search_options(routing: &Routing) -> String {
+    let backends = capability::serving(routing, PimCapability::EnvelopeSearch).0;
+    let Some(backend) = backends.first() else {
         return String::new();
     };
 
@@ -626,17 +616,17 @@ fn search_options(resolution: &Resolution) -> String {
         .unwrap_or_default();
 
     for capability in options {
-        let Capability::Search(option) = capability else {
+        let PimCapability::Search(option) = capability else {
             continue;
         };
 
         let word = option.word();
-        match resolution.support(*capability) {
-            Support::Full => full.push(word.to_string()),
-            Support::Partial(detail) | Support::Server(detail) => {
+        match capability::serving(routing, *capability).1 {
+            PimSupport::Full => full.push(word.to_string()),
+            PimSupport::Partial(detail) | PimSupport::Server(detail) => {
                 partial.push(format!("{word} ({detail})"))
             }
-            Support::None(_) => refused.push(word.to_string()),
+            PimSupport::None(_) => refused.push(word.to_string()),
         }
     }
 
@@ -692,7 +682,7 @@ fn attach_data_schema() -> Value {
 
 /// Sets `attach-data` on the composer it was given to, once every item is
 /// valid.
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 fn hand_attach_data(value: &Value, limits: &McpLimits, cmd: &mut Command) -> Result<()> {
     use crate::unified::message::cli::MessageCommand;
 
@@ -710,20 +700,21 @@ fn hand_attach_data(value: &Value, limits: &McpLimits, cmd: &mut Command) -> Res
 
 /// No composer is compiled in, so no tool declaring `attach-data` is
 /// listed.
-#[cfg(not(any(backend, feature = "smtp")))]
+#[cfg(not(unified))]
 fn hand_attach_data(_: &Value, _: &McpLimits, _: &mut Command) -> Result<()> {
     Err(anyhow!("`attach-data` is not taken by this build"))
 }
 
 /// The attachments `attach-data` carries, validated, each refused before
 /// it is decoded when over the cap.
-#[cfg(any(backend, feature = "smtp"))]
+#[cfg(unified)]
 mod inline {
     use anyhow::Result;
+    use base64_codec::codec::Base64Codec;
     use pimalaya_cli::error::CodedError;
     use serde_json::{Map, Value};
 
-    use crate::{base64, error::ErrorCode, unified::message::builder::InlineAttachment};
+    use crate::{error::code::ErrorCode, unified::message::builder::InlineAttachment};
 
     /// The keys an item takes.
     const KEYS: &[&str] = &["filename", "mimeType", "data", "text"];
@@ -833,11 +824,17 @@ mod inline {
         }
 
         match (data, text) {
-            (Some(data), _) => base64::decode_strict(data).ok_or_else(|| {
-                invalid(format!(
+            (Some(data), _) => {
+                let mut bytes = Vec::new();
+
+                if Base64Codec::default().decode_strict_vec(data.as_bytes(), &mut bytes) {
+                    return Ok(bytes);
+                }
+
+                Err(invalid(format!(
                     "{label}: `data` is not base64 (standard alphabet, padding optional, no whitespace)"
-                ))
-            }),
+                )))
+            }
             (_, Some(text)) => Ok(text.as_bytes().to_vec()),
             (None, None) => unreachable!("one of them is given"),
         }
@@ -922,11 +919,11 @@ fn embedded_part(mut part: Value, uri: String) -> Option<(Value, Value)> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     use std::slice;
 
     use clap::CommandFactory;
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     use pimalaya_cli::{
         error::PartialOutcome,
         mcp::{Incoming, read},
@@ -973,7 +970,7 @@ mod tests {
     }
 
     /// The listed tool `name`, every gate open.
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     fn spec(name: &str) -> McpToolSpec {
         McpToolSpec::all(true, true, None)
             .into_iter()
@@ -981,7 +978,7 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn a_server_only_argument_is_declared_on_its_tool_and_not_in_clap() {
         for name in ["message_compose", "message_reply", "message_forward"] {
@@ -1002,7 +999,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn a_server_only_argument_is_taken_off_before_the_argv_and_handed_to_the_command() {
         use crate::unified::message::{builder::InlineAttachment, cli::MessageCommand};
@@ -1047,7 +1044,7 @@ mod tests {
         assert!(refused.is_err());
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn a_fixed_argument_goes_before_the_positionals_and_is_no_property() {
         let tool = spec("attachment_download");
@@ -1081,7 +1078,34 @@ mod tests {
         assert!(refused.unwrap_err().to_string().contains("`stdout`"));
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    /// A server that may send but not write sends with `--no-save` (a copy is
+    /// a write); one that may write keeps the configured copy.
+    #[cfg(unified)]
+    #[test]
+    fn an_mcp_send_files_no_copy_unless_writes_are_allowed() {
+        let argv = |allow_write| {
+            let tool = McpToolSpec::all(allow_write, true, None)
+                .into_iter()
+                .find(|tool| tool.definition["name"] == "message_send")
+                .unwrap();
+            let arguments = json!({ "message": "hi" });
+            tool.grammar.argv(arguments.as_object().unwrap()).unwrap()
+        };
+
+        let send_only = argv(false);
+        assert!(
+            send_only.iter().any(|arg| arg == "--no-save"),
+            "{send_only:?}"
+        );
+
+        let send_and_write = argv(true);
+        assert!(
+            !send_and_write.iter().any(|arg| arg == "--no-save"),
+            "{send_and_write:?}"
+        );
+    }
+
+    #[cfg(unified)]
     #[test]
     fn an_argument_taking_one_value_is_a_required_string_described_for_the_tool() {
         let tool = spec("attachment_download");
@@ -1101,7 +1125,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn the_download_output_schema_is_the_part_without_data() {
         let schema = &spec("attachment_download").definition["outputSchema"];
@@ -1121,7 +1145,7 @@ mod tests {
 
     /// The result of tool `name` having printed `values`, as the client
     /// reads it.
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     fn printed(name: &str, values: &[Value]) -> Value {
         let tool = spec(name);
         let mut printer = CapturePrinter::default();
@@ -1136,7 +1160,7 @@ mod tests {
 
     /// A result whose `errors` is not empty ends with a partial outcome:
     /// it stays the structured content, flagged as an error.
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn a_result_with_errors_is_structured_and_flagged() {
         let tool = spec("flag_add");
@@ -1155,7 +1179,7 @@ mod tests {
         assert_eq!(result["structuredContent"], value, "{result}");
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn a_wrong_count_of_values_is_the_typed_failure_object() {
         let one = json!({ "envelopes": [] });
@@ -1232,7 +1256,7 @@ mod tests {
         assert!(embedded_part(json!({ "id": "3" }), String::new()).is_none());
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     #[test]
     fn an_unknown_key_names_the_server_only_arguments_too() {
         let tools: Vec<Value> = McpToolSpec::all(true, true, None)
@@ -1271,12 +1295,12 @@ mod tests {
         }
     }
 
-    #[cfg(any(backend, feature = "smtp"))]
+    #[cfg(unified)]
     mod inline_attachments {
         use pimalaya_cli::error::code_of;
         use serde_json::json;
 
-        use crate::{error::ErrorCode, mcp::inline};
+        use crate::{error::code::ErrorCode, mcp::inline};
 
         fn code(item: serde_json::Value, max: u64) -> Option<ErrorCode> {
             let err = inline::attachments(&json!([item]), max).unwrap_err();

@@ -1,17 +1,18 @@
 //! # mbox command
 //!
-//! The `mbox` command, dispatching onto its subcommands.
+//! The `mbox` command, dispatching onto its subcommands over the store
+//! io-mbox's binding holds, the one the unified commands open.
 
 use anyhow::Result;
 use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::{Client, endpoint},
     mbox::{
-        client::MboxClient, create::MboxMailboxCreateCommand, delete::MboxMailboxDeleteCommand,
+        create::MboxMailboxCreateCommand, delete::MboxMailboxDeleteCommand,
         flag::cli::MboxFlagCommand, list::MboxMailboxListCommand, message::cli::MboxMessageCommand,
-        rename::MboxMailboxRenameCommand,
+        raw::MboxRaw, rename::MboxMailboxRenameCommand,
     },
 };
 
@@ -36,20 +37,25 @@ pub enum MboxCommand {
 }
 
 impl MboxCommand {
-    /// Runs the subcommand against the account's mbox files.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut MboxClient,
-    ) -> Result<()> {
+    /// Runs the subcommand against the store the binding holds, the index
+    /// caches under the user's cache directory.
+    pub fn execute(self, printer: &mut impl Printer, client: &mut Client) -> Result<()> {
+        let pim = &mut endpoint!(client, Mbox)?.config;
+        let (account, app) = (&mut client.account, &mut client.app);
+        let cache_dir = dirs::cache_dir().map(|dir| dir.join("himalaya").join("mbox"));
+        let raw = &mut MboxRaw {
+            app,
+            pim,
+            cache_dir,
+        };
+
         match self {
-            Self::Create(cmd) => cmd.execute(printer, client),
-            Self::Rename(cmd) => cmd.execute(printer, client),
-            Self::Delete(cmd) => cmd.execute(printer, client),
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Message(cmd) => cmd.execute(printer, client),
-            Self::Flag(cmd) => cmd.execute(printer, account, client),
+            Self::Create(cmd) => cmd.execute(printer, raw),
+            Self::Rename(cmd) => cmd.execute(printer, raw),
+            Self::Delete(cmd) => cmd.execute(printer, raw),
+            Self::List(cmd) => cmd.execute(printer, account, raw),
+            Self::Message(cmd) => cmd.execute(printer, raw),
+            Self::Flag(cmd) => cmd.execute(printer, account, raw),
         }
     }
 }

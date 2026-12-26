@@ -7,9 +7,9 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         email::{
             copy::JmapEmailCopyCommand, delete::JmapEmailDestroyCommand,
             export::JmapEmailExportCommand, get::JmapEmailGetCommand,
@@ -52,7 +52,7 @@ impl JmapEmailCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::Get(cmd) => cmd.execute(printer, account, client),

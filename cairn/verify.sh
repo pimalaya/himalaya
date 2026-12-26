@@ -163,7 +163,7 @@ while IFS= read -r c; do
 
   # C7: landed change has a matching log entry
   if [ "$status" = "landed" ]; then
-    ls "$LOG"/*-"$id".md >/dev/null 2>&1 \
+    ls "$LOG"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-"$id".md >/dev/null 2>&1 \
       || report C7 "${c#$root/}" "landed change has no log entry (log/YYYY-MM-DD-$id.md)"
   fi
 

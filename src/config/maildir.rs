@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 
-use pimalaya_config::toml::shell_expanded_path;
 use serde::Deserialize;
 
 /// Maildir configuration.
@@ -12,7 +11,7 @@ use serde::Deserialize;
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct MaildirConfig {
     /// The Maildir root, one directory per mailbox below it.
-    #[serde(deserialize_with = "shell_expanded_path")]
+    #[serde(deserialize_with = "pimalaya_config::shell::expanded")]
     pub root: PathBuf,
     /// How custom, non-IANA keywords are read, if at all.
     #[serde(default)]

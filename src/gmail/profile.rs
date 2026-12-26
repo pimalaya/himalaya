@@ -9,8 +9,8 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    gmail::{client::GmailClient, profile::get::GmailProfileGetCommand},
+    account::Account,
+    gmail::{profile::get::GmailProfileGetCommand, raw::GmailRaw},
 };
 
 /// Manage the Gmail user profile (users.getProfile).
@@ -25,7 +25,7 @@ impl GmailProfileCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::Get(cmd) => cmd.execute(printer, client),

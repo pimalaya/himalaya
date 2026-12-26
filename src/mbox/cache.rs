@@ -1,11 +1,10 @@
 //! # mbox cache
 //!
-//! What Himalaya keeps between runs about an mbox file, so a listing does
-//! not read the whole file again: the io-mbox scan index, and the
-//! envelope of every message already read.
+//! What the raw `mbox` commands keep between runs about an mbox file, so a
+//! command does not scan the whole file again: the io-mbox scan index, and
+//! the envelopes v3's listings kept, carried over as v3 does.
 //!
-//! The index tells an unchanged file from one a delivery appended to, and
-//! the envelopes, keyed by content id, stay valid whatever the flags. It
+//! The index tells an unchanged file from one a delivery appended to. It
 //! is an optimisation only: a missing, stale or unreadable cache is
 //! rebuilt, and failing to write one is not an error.
 
@@ -19,6 +18,7 @@ use std::{
 use io_mbox::{index::MboxIndex, path::MboxFsPath};
 use log::debug;
 use pimalaya_cli::file::private_options;
+use rand::{RngExt, distr::Alphanumeric, rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -36,8 +36,8 @@ pub struct MboxCache {
     pub version: u32,
     /// The scan index, `None` until the file was scanned once.
     pub index: Option<MboxIndex>,
-    /// Envelopes by content id, flags empty as the index carries them;
-    /// `None` for a message holding no header field.
+    /// Envelopes by content id, `None` for a message holding no header
+    /// field, as v3's listings saved them; no command adds one now.
     pub envelopes: BTreeMap<String, Option<Envelope>>,
 }
 
@@ -85,12 +85,18 @@ impl MboxCache {
         self.version = VERSION;
 
         let file = cache_file(dir, path);
-        let tmp = file.with_extension("json.tmp");
+        let suffix: String = rng()
+            .sample_iter(Alphanumeric)
+            .take(12)
+            .map(char::from)
+            .collect();
+        let tmp = file.with_extension(format!("json.{suffix}.tmp"));
         let result = create_private_dir(dir)
             .and_then(|()| write_private(&tmp, &serde_json::to_vec(self).unwrap_or_default()))
             .and_then(|()| fs::rename(&tmp, &file));
 
         if let Err(err) = result {
+            let _ = fs::remove_file(&tmp);
             debug!("cannot save mbox cache {}: {err}", file.display());
         }
     }
@@ -115,9 +121,8 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Writes `bytes` to a new file at `path`, readable by the owner alone,
-/// replacing whatever file was there.
+/// failing when a file is there.
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let _ = fs::remove_file(path);
     private_options()
         .write(true)
         .create_new(true)
@@ -150,18 +155,17 @@ mod tests {
         dir
     }
 
-    fn envelope(id: &str) -> Envelope {
-        Envelope {
-            id: id.into(),
-            message_id: None,
-            in_reply_to: Vec::new(),
-            flags: Default::default(),
-            subject: Some(format!("subject {id}")),
-            from: Vec::new(),
-            to: Vec::new(),
-            date: None,
-            size: Some(1),
-            has_attachment: Some(false),
+    /// A cache whose index holds the one message `id`.
+    fn indexed(id: &str) -> MboxCache {
+        MboxCache {
+            index: Some(MboxIndex {
+                entries: vec![MboxEntry {
+                    id: id.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
         }
     }
 
@@ -170,10 +174,7 @@ mod tests {
         let dir = tempdir("older");
         let path = MboxFsPath::new("/nowhere/mbox");
 
-        let mut cache = MboxCache {
-            envelopes: BTreeMap::from([("kept".to_string(), Some(envelope("kept")))]),
-            ..Default::default()
-        };
+        let mut cache = indexed("kept");
         cache.save(Some(&dir), &path);
 
         let file = cache_file(&dir, &path);
@@ -182,7 +183,7 @@ mod tests {
         older.as_object_mut().unwrap().remove("version");
         fs::write(&file, serde_json::to_vec(&older).unwrap()).unwrap();
 
-        assert!(MboxCache::load(Some(&dir), &path).envelopes.is_empty());
+        assert!(MboxCache::load(Some(&dir), &path).index.is_none());
     }
 
     #[test]
@@ -190,20 +191,10 @@ mod tests {
         let dir = tempdir("round-trip");
         let path = MboxFsPath::new("/nowhere/mbox");
 
-        let mut cache = MboxCache {
-            index: Some(MboxIndex {
-                entries: vec![MboxEntry {
-                    id: "kept".into(),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
-            envelopes: BTreeMap::from([
-                ("kept".into(), Some(envelope("kept"))),
-                ("gone".into(), Some(envelope("gone"))),
-            ]),
-            ..Default::default()
-        };
+        let mut cache = indexed("kept");
+        for id in ["kept", "gone"] {
+            cache.envelopes.insert(id.into(), None);
+        }
         cache.save(Some(dir.as_path()), &path);
 
         let loaded = MboxCache::load(Some(dir.as_path()), &path);
@@ -234,15 +225,31 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         let path = MboxFsPath::new("/nowhere/mbox");
 
-        let mut cache = MboxCache {
-            envelopes: BTreeMap::from([("kept".to_string(), Some(envelope("kept")))]),
-            ..Default::default()
-        };
+        let mut cache = indexed("kept");
         cache.save(Some(&dir), &path);
         cache.save(Some(&dir), &path);
 
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&cache_file(&dir, &path)), 0o600);
+    }
+
+    /// A save writes a temporary file of its own, another run's left alone,
+    /// and leaves none behind.
+    #[test]
+    fn a_save_leaves_another_run_temporary_file_alone() {
+        let dir = tempdir("concurrent");
+        let path = MboxFsPath::new("/nowhere/mbox");
+        let file = cache_file(&dir, &path);
+        let other = file.with_extension("json.tmp");
+        fs::write(&other, b"half written").unwrap();
+
+        let mut cache = indexed("kept");
+        cache.save(Some(&dir), &path);
+
+        assert_eq!(fs::read(&other).unwrap(), b"half written");
+        let loaded = MboxCache::load(Some(&dir), &path);
+        assert_eq!(loaded.index, cache.index);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
     }
 }

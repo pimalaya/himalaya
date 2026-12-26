@@ -6,12 +6,13 @@ use std::{fmt, path::PathBuf};
 
 use anyhow::Result;
 use clap::Parser;
-use io_mbox::mbox::Mbox;
+use io_mbox::{client::MboxRun, mbox::Mbox};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, mbox::client::MboxClient, unified::backend::Backend};
+use crate::{account::Account, mbox::raw::MboxRaw};
 
 /// List mbox files.
 ///
@@ -26,10 +27,10 @@ impl MboxMailboxListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut MboxClient,
+        raw: &mut MboxRaw,
     ) -> Result<()> {
-        client.check_root()?;
-        let mboxes = client.list_mboxes()?;
+        raw.check_root()?;
+        let mboxes = raw.app.mbox_list_readable(&raw.pim.session)?;
 
         printer.out(MboxListOutput {
             account: account.name().to_string(),
@@ -52,7 +53,7 @@ pub struct MboxListOutput {
 
 impl fmt::Display for MboxListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Mbox.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Mbox.name()));
 
         for mbox in &self.rows {
             let path = mbox.path.display().to_string();

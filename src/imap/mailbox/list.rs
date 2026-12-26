@@ -2,20 +2,23 @@
 //!
 //! The `imap list` command, RFC 3501 `LIST` and `LSUB`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::types::{core::QuotedChar, flag::FlagNameAttribute, mailbox::Mailbox};
+use io_imap::{
+    client::ImapRun,
+    types::{core::QuotedChar, flag::FlagNameAttribute, mailbox::Mailbox},
+};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    imap::{client::ImapClient, outcome, utils::output_data},
-    unified::{backend::Backend, email::mailbox::MailboxRole},
+    account::Account,
+    imap::{cli::ImapRaw, output, utils::output_data},
+    unified::email::mailbox::MailboxRole,
 };
 
 /// List mailboxes (LIST and LSUB, RFC 3501).
@@ -41,16 +44,26 @@ impl ImapMailboxListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let reference = self.reference.try_into()?;
         let pattern = self.pattern.try_into()?;
 
         let result = (|| -> Result<_> {
             let mailboxes = if self.all {
-                output_data("LIST", client.list(reference, pattern)?)
+                output_data(
+                    "LIST",
+                    client
+                        .app
+                        .imap_mailbox_list(client.session, reference, pattern)?,
+                )
             } else {
-                output_data("LSUB", client.lsub(reference, pattern)?)
+                output_data(
+                    "LSUB",
+                    client
+                        .app
+                        .imap_mailbox_lsub(client.session, reference, pattern)?,
+                )
             };
 
             Ok(ImapMailboxListOutput {
@@ -59,7 +72,7 @@ impl ImapMailboxListCommand {
             })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 
@@ -76,7 +89,7 @@ pub struct ImapMailboxListOutput {
 
 impl fmt::Display for ImapMailboxListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Imap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Imap.name()));
 
         for mbox in &self.mailboxes {
             let role = mbox

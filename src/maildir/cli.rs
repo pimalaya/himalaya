@@ -1,18 +1,18 @@
 //! # Maildir command
 //!
-//! The `maildir` command, dispatching onto its subcommands.
+//! The `maildir` command, dispatching onto its subcommands over the store
+//! io-maildir's binding holds, the one the unified commands open.
 
 use anyhow::Result;
 use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::{Client, endpoint},
     maildir::{
-        client::MaildirClient, create::MaildirMailboxCreateCommand,
-        delete::MaildirMailboxDeleteCommand, flag::cli::MaildirFlagCommand,
-        list::MaildirMailboxListCommand, message::cli::MaildirMessageCommand,
-        rename::MaildirMailboxRenameCommand,
+        create::MaildirMailboxCreateCommand, delete::MaildirMailboxDeleteCommand,
+        flag::cli::MaildirFlagCommand, list::MaildirMailboxListCommand,
+        message::cli::MaildirMessageCommand, raw::MaildirRaw, rename::MaildirMailboxRenameCommand,
     },
 };
 
@@ -35,21 +35,20 @@ pub enum MaildirCommand {
 }
 
 impl MaildirCommand {
-    /// Runs the subcommand against the account's Maildir store.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut MaildirClient,
-    ) -> Result<()> {
-        match self {
-            Self::Create(cmd) => cmd.execute(printer, client),
-            Self::Rename(cmd) => cmd.execute(printer, client),
-            Self::Delete(cmd) => cmd.execute(printer, client),
-            Self::List(cmd) => cmd.execute(printer, account, client),
+    /// Runs the subcommand against the store the binding holds.
+    pub fn execute(self, printer: &mut impl Printer, client: &mut Client) -> Result<()> {
+        let pim = &mut endpoint!(client, Maildir)?.config;
+        let (account, app) = (&mut client.account, &mut client.app);
+        let raw = &mut MaildirRaw { app, pim };
 
-            Self::Message(cmd) => cmd.execute(printer, client),
-            Self::Flag(cmd) => cmd.execute(printer, account, client),
+        match self {
+            Self::Create(cmd) => cmd.execute(printer, raw),
+            Self::Rename(cmd) => cmd.execute(printer, raw),
+            Self::Delete(cmd) => cmd.execute(printer, raw),
+            Self::List(cmd) => cmd.execute(printer, account, raw),
+
+            Self::Message(cmd) => cmd.execute(printer, raw),
+            Self::Flag(cmd) => cmd.execute(printer, account, raw),
         }
     }
 }

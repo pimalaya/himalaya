@@ -4,38 +4,18 @@
 
 use std::fmt;
 
-use anyhow::Result;
 use clap::Parser;
-use pimalaya_cli::{fields::Fields, printer::Printer, sanitize};
+use pimalaya_cli::{fields::Fields, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        email::vacation::Vacation, message::read::sanitize_body, vacation::cli::VacationClient,
-    },
-};
+use crate::unified::{email::vacation::Vacation, message::read::sanitize_body};
 
 /// Print the auto-reply.
 ///
 /// A backend holding none prints it off, with nothing set.
 #[derive(Debug, Parser)]
 pub struct VacationGetCommand;
-
-impl VacationGetCommand {
-    /// Reads the auto-reply and prints it.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        _account: &mut Account,
-        client: VacationClient<'_>,
-    ) -> Result<()> {
-        printer.out(VacationGetOutput {
-            vacation: client.get()?,
-        })
-    }
-}
 
 /// The `vacation get` output, the auto-reply itself.
 #[derive(Clone, Debug, Serialize, JsonSchema)]

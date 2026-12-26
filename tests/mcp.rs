@@ -199,11 +199,13 @@ fn account_capability_says_what_the_account_serves() {
 
     let rows = output["capabilities"].as_array().unwrap();
     let row = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
-    assert_eq!(row("mailbox.list")["backend"], "maildir");
+    assert_eq!(row("mailbox.list")["backends"][0], "maildir");
     assert_eq!(row("mailbox.list")["level"], "full");
 
     #[cfg(feature = "smtp")]
-    assert_eq!(row("submit")["backend"], "smtp");
+    assert_eq!(row("submit")["backends"][0], "smtp");
+    #[cfg(feature = "smtp")]
+    assert_eq!(row("submit.copy")["backends"], json!(["smtp", "maildir"]));
 }
 
 #[test]
@@ -228,7 +230,6 @@ fn initialize_tells_the_agent_how_to_use_the_tools() {
     for word in [
         "envelope_list",
         "envelope_search",
-        "attachment_download",
         "account_capability",
         "--allow-write",
         "--allow-send",

@@ -6,12 +6,12 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_smtp::client::SmtpClient as _;
+use io_smtp::client::SmtpRun;
 use pimalaya_cli::{error::PartialOutcome, printer::Printer};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{raw::RawCommandArg, smtp::client::SmtpClient};
+use crate::{raw::command::RawCommandArg, smtp::cli::SmtpRaw};
 
 /// Send a raw SMTP command and print the verbatim server reply.
 ///
@@ -33,7 +33,7 @@ impl SmtpRawCommand {
     ///
     /// An interior newline is refused: the reply parser would never account
     /// for that second command, desyncing the stream.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut SmtpClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut SmtpRaw) -> Result<()> {
         let command = self.command.parse()?;
         let command = command.trim_end_matches(['\r', '\n']);
 
@@ -41,7 +41,9 @@ impl SmtpRawCommand {
             bail!("SMTP raw accepts a single command line; batching is not supported");
         }
 
-        let reply = client.raw(command.to_string().into())?;
+        let reply = client
+            .app
+            .smtp_raw(client.session, command.to_string().into())?;
         let output = SmtpRawOutput::parse(&reply);
         let refused = output.code.is_some_and(|code| code >= 400);
 

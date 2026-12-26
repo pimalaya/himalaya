@@ -4,13 +4,13 @@
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    pimdir::{
-        attachment::{list::PimdirAttachmentListCommand, search::PimdirAttachmentSearchCommand},
-        client::PimdirClient,
+    account::Account,
+    pimdir::attachment::{
+        list::PimdirAttachmentListCommand, search::PimdirAttachmentSearchCommand,
     },
 };
 
@@ -33,11 +33,11 @@ impl PimdirAttachmentCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Search(cmd) => cmd.execute(printer, account, client),
+            Self::List(cmd) => cmd.execute(printer, account, pim),
+            Self::Search(cmd) => cmd.execute(printer, account, pim),
         }
     }
 }

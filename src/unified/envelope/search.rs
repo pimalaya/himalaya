@@ -6,23 +6,24 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{Parser, value_parser};
+use io_pim::{
+    capability::PimCapability,
+    mail::search::{PimEnvelopeSearchParams, PimSearch},
+    run::PimRun,
+};
+use io_pim_backends::BackendKind;
 use jiff::tz::TimeZone;
 use pimalaya_cli::{clap::args::PageTokenArg, printer::Printer};
 
 use crate::{
-    account::context::Account,
-    error::{ErrorCode, page_token_invalid, partial_when},
+    error::{code::ErrorCode, item::partial_when},
+    session::Session,
     unified::{
-        capability::Capability,
-        client::EmailClient,
-        email::{
-            envelope::EnvelopePage,
-            outcome::Outcome,
-            search::query::{self, SearchEmailsOrder, SearchEmailsQuery},
-        },
-        envelope::list::EnvelopeListOutput,
+        email::search::query::{self, SearchEmailsOrder, SearchEmailsQuery},
+        envelope::output::{EnvelopeListOutput, Rows},
         mailbox::arg::MailboxArg,
+        run::{self, unified},
     },
 };
 
@@ -49,7 +50,7 @@ pub struct EnvelopeSearchCommand {
     /// Page number, starting at 1.
     #[arg(long, short = 'p')]
     #[arg(value_name = "N", default_value = "1", conflicts_with = "page_token")]
-    #[arg(value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(value_parser = value_parser!(u32).range(1..))]
     pub page: u32,
     /// Maximum number of envelopes per page.
     ///
@@ -107,73 +108,16 @@ pub struct EnvelopeSearchCommand {
 impl EnvelopeSearchCommand {
     /// `envelope.search` and the options its query and order use; a
     /// refused query fails here already, its error one line under `json`.
-    pub fn capabilities(&self, json: bool) -> Result<Vec<Capability>> {
-        let mut capabilities = vec![Capability::EnvelopeSearch];
+    pub fn capabilities(&self, json: bool) -> Result<Vec<PimCapability>> {
+        let mut capabilities = vec![PimCapability::EnvelopeSearch];
         let query = self.search_query(json)?;
-        capabilities.extend(query.options().into_iter().map(Capability::Search));
+        capabilities.extend(query.options().into_iter().map(PimCapability::Search));
         Ok(capabilities)
-    }
-
-    /// Searches the mailbox and prints one page of hits.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let page = match &self.page_token.token {
-            Some(token) => token
-                .parse()
-                .ok()
-                .filter(|page: &u32| *page > 0)
-                .ok_or_else(|| page_token_invalid(token))?,
-            None => self.page,
-        };
-        let page_size = self
-            .page_size
-            .or(Some(account.envelopes_list_page_size()))
-            .filter(|p| *p > 0);
-        let mailbox = self.mailbox.resolve(account);
-        let query = self.search_query(printer.is_json())?;
-        let text = query_text(self.query.as_deref());
-
-        let Outcome {
-            value: EnvelopePage { envelopes, more },
-            errors,
-        } = client.search_envelopes(
-            &mailbox,
-            Some(&query),
-            Some(page),
-            page_size,
-            self.has_attachment,
-        )?;
-
-        let next_page = more.then(|| (page + 1).to_string());
-        let resolution = client.resolution();
-
-        let output = EnvelopeListOutput {
-            datetime_fmt: account.datetime_fmt().to_string(),
-            datetime_local_tz: account.datetime_local_tz(),
-            account: resolution.account.clone(),
-            backend: resolution.storage,
-            mailbox,
-            query: text,
-            page: Some(page),
-            page_size,
-            recipient: self.recipient,
-            envelopes,
-            next_page,
-            total: None,
-            errors,
-        };
-
-        printer.out(&output)?;
-        partial_when(&output.errors)
     }
 
     /// The query and the order, lowered, read against the clock and the
     /// local zone.
-    fn search_query(&self, json: bool) -> Result<SearchEmailsQuery> {
+    pub fn search_query(&self, json: bool) -> Result<SearchEmailsQuery> {
         let query = match query_text(self.query.as_deref()) {
             Some(text) => Some(query::parse(&[text], json, ErrorCode::SearchInvalid)?),
             None => None,
@@ -183,11 +127,64 @@ impl EnvelopeSearchCommand {
             .map_or(0, |elapsed| elapsed.as_secs() as i64);
         SearchEmailsQuery::new(query, self.sort, now, TimeZone::system())
     }
+
+    /// Searches one page of envelopes of a mailbox with the pimdir query
+    /// language, in the order asked, no total.
+    ///
+    /// Every backend gets the query's filter and order: a server translates
+    /// them, a local store and pimdir evaluate the filter on each message.
+    /// A refused query fails before the account opens.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let json = printer.is_json();
+        let capabilities = self.capabilities(json)?;
+        unified(session, &capabilities, false, |opened| {
+            let page = run::page(self.page, self.page_token.token.as_deref())?;
+            let query = self.search_query(json)?;
+            opened.reach(&capabilities)?;
+
+            let account = &opened.account;
+            let size = self.page_size.unwrap_or(account.envelopes_list_page_size());
+            let size = Some(size).filter(|size| *size > 0);
+            let mailbox = self.mailbox.resolve(account);
+
+            let search = PimSearch {
+                filter: query.filter.as_ref(),
+                sort: query.sort.as_ref(),
+            };
+            let params = PimEnvelopeSearchParams {
+                mailbox: &mailbox,
+                search: &search,
+                page,
+                size,
+                attachment: self.has_attachment,
+            };
+            let kind = opened.served(&[PimCapability::EnvelopeSearch]);
+            let listed = opened.run(&[PimCapability::EnvelopeSearch], |app, backends| {
+                app.envelope_search(backends, &params)
+            });
+            let listing = listed?;
+
+            let backend = kind.map(BackendKind::name);
+            let account = &opened.account;
+            let rows = Rows {
+                datetime_fmt: account.datetime_fmt(),
+                local_tz: account.datetime_local_tz(),
+                recipient: self.recipient,
+            };
+            let name = opened.account.name().to_string();
+            let mut output =
+                EnvelopeListOutput::new(name, backend, mailbox, (page, size), rows, listing);
+            output.query = query_text(self.query.as_deref());
+            output.total = None;
+            printer.out(&output)?;
+            partial_when(&output.errors)
+        })
+    }
 }
 
 /// Joins the trailing positional into the query text, `None` when it is
 /// empty so the search keeps its default behaviour.
-fn query_text(words: Option<&[String]>) -> Option<String> {
+pub fn query_text(words: Option<&[String]>) -> Option<String> {
     let joined = words?.join(" ");
     let trimmed = joined.trim();
     Some(trimmed.to_owned()).filter(|text| !text.is_empty())
@@ -248,7 +245,7 @@ mod tests {
             .capabilities(false)
             .unwrap()
             .into_iter()
-            .map(|capability| capability.name())
+            .map(|capability| capability.to_string())
             .collect();
         assert_eq!(
             names,

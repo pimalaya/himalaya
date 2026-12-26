@@ -5,11 +5,11 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::get_vacation::GmailVacationGet;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::gmail::{
-    client::GmailClient,
+    raw::GmailRaw,
     settings::raw_put,
     settings::{convert::enabled_flag, vacation::get::GmailSettingsVacationGetOutput},
 };
@@ -54,11 +54,8 @@ pub struct GmailSettingsVacationSetCommand {
 
 impl GmailSettingsVacationSetCommand {
     /// Applies the vacation responder settings.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        let mut settings = {
-            let c = GmailVacationGet::new(&client.auth, &client.user_id)?;
-            client.run(c)?.response
-        };
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        let mut settings = client.app.gmail_vacation_get(client.session)?;
 
         if let Some(enabled) = enabled_flag(self.enable, self.disable) {
             settings.enable_auto_reply = enabled;

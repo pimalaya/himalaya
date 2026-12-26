@@ -6,16 +6,22 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
-    error::{ErrorCode, ItemError, partial_when},
-    jmap::{backend::not_found_errors, client::JmapClient, raw},
-    unified::backend::Backend,
+    account::Account,
+    error::{
+        code::ErrorCode,
+        item::{ItemError, partial_when},
+    },
+    jmap::{
+        cli::JmapRaw,
+        raw::{self, not_found_errors},
+    },
 };
 
 /// Get JMAP threads by ID (Thread/get).
@@ -40,7 +46,7 @@ impl JmapThreadGetCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let output = raw::get(client, "Thread", Some(&self.ids))?;
 
@@ -76,7 +82,7 @@ pub struct JmapThreadGetOutput {
 
 impl fmt::Display for JmapThreadGetOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Jmap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Jmap.name()));
 
         for thread in &self.threads {
             let id = sanitize::text(thread.get("id").and_then(Value::as_str).unwrap_or_default());

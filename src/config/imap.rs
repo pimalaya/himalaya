@@ -4,9 +4,10 @@
 
 use std::collections::HashMap;
 
+use pimalaya_config::net::{ProxyConfig, TlsConfig};
 use serde::Deserialize;
 
-use crate::config::{proxy::ProxyConfig, sasl::SaslConfig, tls::TlsConfig};
+use crate::config::sasl::SaslConfig;
 
 /// IMAP configuration.
 #[derive(Clone, Debug, Deserialize)]

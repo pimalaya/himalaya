@@ -10,6 +10,7 @@ use clap::{Parser, ValueEnum};
 use io_jmap::rfc8621::email_submission::{
     JmapEmailSubmission, JmapUndoStatus, query::JmapEmailSubmissionFilter,
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     clap::args::PageTokenArg,
     listing::{Listing, ListingPage},
@@ -21,14 +22,15 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
-    error::{ErrorCode, ItemError, page_token_invalid, partial_when},
-    jmap::{
-        backend::{not_found_errors, query_page_follows},
-        client::JmapClient,
-        raw,
+    account::Account,
+    error::{
+        code::{ErrorCode, page_token_invalid},
+        item::{ItemError, partial_when},
     },
-    unified::backend::Backend,
+    jmap::{
+        cli::JmapRaw,
+        raw::{self, not_found_errors, query_page_follows},
+    },
 };
 
 /// How far along a submission is, and whether it can still be canceled.
@@ -81,7 +83,7 @@ impl JmapSubmissionQueryCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let page = match &self.page_token.token {
             Some(token) => token
@@ -157,7 +159,7 @@ pub struct JmapSubmissionQueryOutput {
 
 impl fmt::Display for JmapSubmissionQueryOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Jmap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Jmap.name()));
 
         for submission in &self.submissions {
             let submission: JmapEmailSubmission = serde_json::from_value(submission.clone())

@@ -6,7 +6,8 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::threads::list::GmailThreadsListParams;
+use io_gmail::v1::rest::threads::list::GmailThreadListParams;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     listing::{Listing, ListingPage},
     printer::Printer,
@@ -17,12 +18,11 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
+    account::Account,
     gmail::{
-        client::GmailClient,
         format::{snippet_text, str_of},
+        raw::GmailRaw,
     },
-    unified::backend::Backend,
 };
 
 /// List Gmail threads matching the given query and labels
@@ -59,9 +59,9 @@ impl GmailThreadsListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
-        let params = GmailThreadsListParams {
+        let params = GmailThreadListParams {
             q: self.query.as_deref(),
             label_ids: &self.labels,
             max_results: self.max_results,
@@ -109,7 +109,7 @@ pub struct GmailThreadListOutput {
 
 impl fmt::Display for GmailThreadListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Gmail.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Gmail.name()));
 
         if !self.labels.is_empty() {
             listing.head("Labels", &self.labels.join(", "));

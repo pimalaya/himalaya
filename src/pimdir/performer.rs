@@ -7,12 +7,13 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::{Parser, builder::PossibleValuesParser};
-use io_pimdir::capability;
+use io_pim::capability::PimDomain;
+use io_pimdir::{capability, client::pim::PimdirPimSession};
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::pimdir::client::PimdirClient;
+use crate::{error::pimdir::pimdir_failure, pimdir::raw::set_performer};
 
 /// The intents Himalaya queues, each performed by one source (pimdir
 /// STORAGE Annex B.2).
@@ -45,9 +46,10 @@ pub struct PimdirPerformerCommand {
 
 impl PimdirPerformerCommand {
     /// Lists the candidates, or queues the choice.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimSession) -> Result<()> {
         if self.source.is_none() && !self.clear {
-            let (candidates, chosen) = client.performers(&self.capability)?;
+            let performers = pim.performers(PimDomain::Mail, &self.capability);
+            let (candidates, chosen) = performers.map_err(pimdir_failure)?;
             return printer.out(PimdirPerformers {
                 capability: self.capability,
                 candidates,
@@ -55,7 +57,7 @@ impl PimdirPerformerCommand {
             });
         }
 
-        client.set_performer(&self.capability, self.source.as_deref())?;
+        set_performer(pim, &self.capability, self.source.as_deref())?;
         printer.out(PimdirPerformerChosen {
             capability: self.capability,
             source: self.source,

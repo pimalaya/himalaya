@@ -14,10 +14,9 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use io_pim::capability::PimCapability;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-use crate::unified::capability::Capability;
 
 /// A flag attached to an envelope, keeping its wire spelling and IANA tag.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -70,14 +69,14 @@ pub enum IanaFlag {
 impl Flag {
     /// The unified capability adding and removing the flag, `None` for one
     /// the unified flag arguments cannot name.
-    pub fn capability(&self) -> Option<Capability> {
+    pub fn capability(&self) -> Option<PimCapability> {
         match self.iana? {
-            IanaFlag::Seen => Some(Capability::FlagsSeen),
-            IanaFlag::Answered => Some(Capability::FlagsAnswered),
-            IanaFlag::Flagged => Some(Capability::FlagsFlagged),
-            IanaFlag::Draft => Some(Capability::FlagsDraft),
-            IanaFlag::Important => Some(Capability::FlagsImportant),
-            IanaFlag::Junk => Some(Capability::FlagsJunk),
+            IanaFlag::Seen => Some(PimCapability::FlagsSeen),
+            IanaFlag::Answered => Some(PimCapability::FlagsAnswered),
+            IanaFlag::Flagged => Some(PimCapability::FlagsFlagged),
+            IanaFlag::Draft => Some(PimCapability::FlagsDraft),
+            IanaFlag::Important => Some(PimCapability::FlagsImportant),
+            IanaFlag::Junk => Some(PimCapability::FlagsJunk),
             _ => None,
         }
     }
@@ -114,30 +113,6 @@ impl Flag {
         &self.raw
     }
 
-    /// The flag as the store standard spells it: an IANA keyword in its
-    /// canonical form, any other as written.
-    #[cfg(any(feature = "maildir", feature = "mbox"))]
-    pub fn canonical(&self) -> &str {
-        match self.iana {
-            Some(iana) => canonical_raw(iana),
-            None => &self.raw,
-        }
-    }
-
-    /// The IANA classification, `None` for a custom keyword.
-    #[cfg(any(
-        feature = "imap",
-        feature = "jmap",
-        feature = "gmail",
-        feature = "maildir",
-        feature = "mbox",
-        feature = "msgraph",
-        feature = "pimdir"
-    ))]
-    pub fn iana(&self) -> Option<IanaFlag> {
-        self.iana
-    }
-
     /// Whether this is `\Seen`.
     pub fn is_seen(&self) -> bool {
         matches!(self.iana, Some(IanaFlag::Seen))
@@ -151,18 +126,6 @@ impl Flag {
     /// Whether this is `\Flagged`.
     pub fn is_flagged(&self) -> bool {
         matches!(self.iana, Some(IanaFlag::Flagged))
-    }
-
-    /// Whether this is `$Junk`.
-    #[cfg(feature = "gmail")]
-    pub fn is_junk(&self) -> bool {
-        matches!(self.iana, Some(IanaFlag::Junk))
-    }
-
-    /// Whether this is `$Important`.
-    #[cfg(any(feature = "gmail", feature = "msgraph"))]
-    pub fn is_important(&self) -> bool {
-        matches!(self.iana, Some(IanaFlag::Important))
     }
 }
 
@@ -333,7 +296,5 @@ mod tests {
     fn predicates_match_iana_only() {
         assert!(Flag::from_iana(IanaFlag::Seen).is_seen());
         assert!(!Flag::from_raw("seen-ish").is_seen());
-        #[cfg(feature = "gmail")]
-        assert!(Flag::from_iana(IanaFlag::Junk).is_junk());
     }
 }

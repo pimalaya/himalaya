@@ -7,11 +7,11 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::maildir::{
-    client::MaildirClient,
     message::{
         add::MaildirMessageAddCommand, copy::MaildirMessageCopyCommand,
         r#move::MaildirMessageMoveCommand,
     },
+    raw::MaildirRaw,
 };
 
 /// Manage Maildir messages.
@@ -29,11 +29,11 @@ pub enum MaildirMessageCommand {
 
 impl MaildirMessageCommand {
     /// Runs the subcommand against the account's Maildir store.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
         match self {
-            Self::Add(cmd) => cmd.execute(printer, client),
-            Self::Copy(cmd) => cmd.execute(printer, client),
-            Self::Move(cmd) => cmd.execute(printer, client),
+            Self::Add(cmd) => cmd.execute(printer, raw),
+            Self::Copy(cmd) => cmd.execute(printer, raw),
+            Self::Move(cmd) => cmd.execute(printer, raw),
         }
     }
 }

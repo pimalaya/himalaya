@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    error::ErrorCode,
+    error::code::ErrorCode,
     unified::{
         attachment::download::PartBytes,
         message::{part, read::MessageReadView},

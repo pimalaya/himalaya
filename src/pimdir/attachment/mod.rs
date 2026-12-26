@@ -17,11 +17,17 @@ pub mod search;
 use std::collections::{HashMap, hash_map::Entry};
 
 use anyhow::{Context, Result, bail};
-use io_pimdir::client::reader::{PimdirAccountAttachment, PimdirAccountAttachmentCursor};
+use io_pim::capability::PimDomain;
+use io_pimdir::client::{
+    pim::PimdirPimSession,
+    reader::{PimdirAccountAttachment, PimdirAccountAttachmentCursor},
+};
 
 use crate::{
-    error::{page_token_invalid, pimdir_error},
-    pimdir::client::PimdirClient,
+    error::{
+        code::page_token_invalid,
+        pimdir::{pimdir_error, pimdir_failure},
+    },
     unified::message::part,
 };
 
@@ -38,112 +44,114 @@ pub struct PimdirAttachmentPage {
     pub next: Option<PimdirAccountAttachmentCursor>,
 }
 
-impl PimdirClient {
-    /// One page of the account's attachments matching `query`, newest
-    /// message first, from after `after` or from the newest.
-    ///
-    /// Read one entry past `limit`, so the last page has no next cursor.
-    pub fn list_attachments(
-        &self,
-        after: Option<&PimdirAccountAttachmentCursor>,
-        limit: usize,
-        query: Option<&AttachmentQuery>,
-    ) -> Result<PimdirAttachmentPage> {
-        let wanted = limit.max(1);
-        let batch = match query {
-            None => wanted + 1,
-            Some(_) => SEARCH_BATCH.max(wanted + 1),
-        };
+/// One page of the account's attachments matching `query`, newest
+/// message first, from after `after` or from the newest.
+///
+/// Read one entry past `limit`, so the last page has no next cursor.
+pub fn list_attachments(
+    pim: &PimdirPimSession,
+    after: Option<&PimdirAccountAttachmentCursor>,
+    limit: usize,
+    query: Option<&AttachmentQuery>,
+) -> Result<PimdirAttachmentPage> {
+    let wanted = limit.max(1);
+    let batch = match query {
+        None => wanted + 1,
+        Some(_) => SEARCH_BATCH.max(wanted + 1),
+    };
 
-        let mut attachments = Vec::new();
-        let mut after = after.cloned();
-        'walk: loop {
-            let page = self
-                .store
-                .list_attachments_by_account(self.account.as_deref(), after.as_ref(), batch)
-                .map_err(pimdir_error)
-                .context("List the account's attachments")?;
-            let read = page.len();
-            for attachment in page {
-                after = Some(attachment.cursor());
-                if query.is_none_or(|query| query.matches(&attachment)) {
-                    attachments.push(attachment);
-                    if attachments.len() > wanted {
-                        break 'walk;
-                    }
+    let account = pim.account(PimDomain::Mail).map_err(pimdir_failure)?;
+    let mut attachments = Vec::new();
+    let mut after = after.cloned();
+    'walk: loop {
+        let page = pim
+            .reader
+            .list_attachments_by_account(account.as_deref(), after.as_ref(), batch)
+            .map_err(pimdir_error)
+            .context("List the account's attachments")?;
+        let read = page.len();
+        for attachment in page {
+            after = Some(attachment.cursor());
+            if query.is_none_or(|query| query.matches(&attachment)) {
+                attachments.push(attachment);
+                if attachments.len() > wanted {
+                    break 'walk;
                 }
             }
-            if read < batch {
-                break;
-            }
         }
-
-        let next = match attachments.len() > wanted {
-            true => {
-                attachments.truncate(wanted);
-                attachments.last().map(PimdirAccountAttachment::cursor)
-            }
-            false => None,
-        };
-
-        Ok(PimdirAttachmentPage { attachments, next })
-    }
-
-    /// The part id `attachment download` takes for each of `attachments`,
-    /// in order, each body read once.
-    ///
-    /// `None` where the body is not local, does not parse, or holds no
-    /// leaf part at that section.
-    pub fn part_ids(&self, attachments: &[PimdirAccountAttachment]) -> Result<Vec<Option<String>>> {
-        let mut parts: HashMap<(&str, i64), Vec<(String, String)>> = HashMap::new();
-        let mut ids = Vec::with_capacity(attachments.len());
-
-        for attachment in attachments {
-            let key = (
-                attachment.message_collection.as_str(),
-                attachment.message_seq,
-            );
-            let parts = match parts.entry(key) {
-                Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(entry) => entry.insert(self.sections(key.0, key.1)?),
-            };
-            let section = attachment
-                .summary
-                .as_ref()
-                .and_then(|summary| summary.part.as_deref());
-            let id = parts
-                .iter()
-                .find(|(at, _)| Some(at.as_str()) == section)
-                .map(|(_, id)| id.clone());
-            ids.push(id);
+        if read < batch {
+            break;
         }
-
-        Ok(ids)
     }
 
-    /// Each leaf part's section and id in the body of the message `seq`
-    /// of `collection`, none when the body is not local or does not parse.
-    fn sections(&self, collection: &str, seq: i64) -> Result<Vec<(String, String)>> {
-        let item = self
-            .store
-            .get_item(collection, seq)
-            .map_err(pimdir_error)
-            .with_context(|| format!("Read `{seq}` in `{collection}`"))?;
-        let body = match item.and_then(|item| item.object) {
-            Some(hash) => self.blobs.get(&hash)?,
-            None => None,
-        };
-        let Some(body) = body else {
-            return Ok(Vec::new());
-        };
-        let Ok(message) = part::parse(&body) else {
-            return Ok(Vec::new());
-        };
+    let next = match attachments.len() > wanted {
+        true => {
+            attachments.truncate(wanted);
+            attachments.last().map(PimdirAccountAttachment::cursor)
+        }
+        false => None,
+    };
 
-        Ok(part::leaves(&message)
-            .filter_map(|leaf| Some((leaf.section?, leaf.id)))
-            .collect())
+    Ok(PimdirAttachmentPage { attachments, next })
+}
+
+/// The part id `attachment download` takes for each of `attachments`,
+/// in order, each body read once.
+///
+/// `None` where the body is not local, does not parse, or holds no
+/// leaf part at that section.
+pub fn part_ids(
+    pim: &PimdirPimSession,
+    attachments: &[PimdirAccountAttachment],
+) -> Result<Vec<Option<String>>> {
+    let mut parts: HashMap<(&str, i64), Vec<(String, String)>> = HashMap::new();
+    let mut ids = Vec::with_capacity(attachments.len());
+
+    for attachment in attachments {
+        let key = (
+            attachment.message_collection.as_str(),
+            attachment.message_seq,
+        );
+        let parts = match parts.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(sections(pim, key.0, key.1)?),
+        };
+        let section = attachment
+            .summary
+            .as_ref()
+            .and_then(|summary| summary.part.as_deref());
+        let id = parts
+            .iter()
+            .find(|(at, _)| Some(at.as_str()) == section)
+            .map(|(_, id)| id.clone());
+        ids.push(id);
     }
+
+    Ok(ids)
+}
+
+/// Each leaf part's section and id in the body of the message `seq`
+/// of `collection`, none when the body is not local or does not parse.
+fn sections(pim: &PimdirPimSession, collection: &str, seq: i64) -> Result<Vec<(String, String)>> {
+    let item = pim
+        .reader
+        .get_item(collection, seq)
+        .map_err(pimdir_error)
+        .with_context(|| format!("Read `{seq}` in `{collection}`"))?;
+    let body = match item.and_then(|item| item.object) {
+        Some(hash) => pim.blobs.get(&hash)?,
+        None => None,
+    };
+    let Some(body) = body else {
+        return Ok(Vec::new());
+    };
+    let Ok(message) = part::parse(&body) else {
+        return Ok(Vec::new());
+    };
+
+    Ok(part::leaves(&message)
+        .filter_map(|leaf| Some((leaf.section?, leaf.id)))
+        .collect())
 }
 
 /// What `pimdir attachment search` matches: words each found, ignoring

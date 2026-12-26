@@ -4,16 +4,17 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_maildir::flag::MaildirFlags;
+use io_free::run::Run;
+use io_maildir::flag::{MaildirFlags, add::maildir_flags_add};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     maildir::{
         arg::{MaildirPathFlag, MessageIdsArg},
-        client::MaildirClient,
         flag::arg::FlagArg,
+        raw::MaildirRaw,
     },
-    receipt::IdsReceipt,
+    utils::id::IdsReceipt,
 };
 
 /// Add Maildir flags to messages.
@@ -36,16 +37,18 @@ pub struct MaildirFlagAddCommand {
 
 impl MaildirFlagAddCommand {
     /// Adds the flags to the existing set of each message.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
-        let maildir = client.resolve_maildir(&self.maildir.inner)?;
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
+        let maildir = raw.resolve(&self.maildir.inner)?;
 
         let flags = MaildirFlags::from_iter(self.flags.into_iter().map(Into::into));
 
         let ids: Vec<&str> = self.ids.inner.iter().map(String::as_str).collect();
-        let found = client.found_all(&maildir, &ids)?;
+        let found = raw.found_all(&maildir, &ids)?;
 
         for id in &found {
-            client.add_flags(maildir.clone(), *id, flags.clone())?;
+            let options = &raw.pim.options;
+            let add = |io| maildir_flags_add(io, &maildir, id, &flags, options);
+            raw.app.run(add)?;
         }
 
         printer.out(IdsReceipt {

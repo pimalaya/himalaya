@@ -1,0 +1,331 @@
+# Himalaya accounts on the local Stalwart started by start.sh. The password
+# is a local test fixture, not a secret.
+
+downloads-dir = "/tmp/claude-1000/s/000664943403/scratchpad/stalwart-parity/run/dl"
+
+[accounts.st-imap]
+default = true
+email = "test@pimalaya.org"
+display-name = "Test User"
+
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-jmap]
+email = "test@pimalaya.org"
+display-name = "Test User"
+
+jmap.server = "http://localhost:28080/jmap/session"
+jmap.auth.basic.username = "test@pimalaya.org"
+jmap.auth.basic.password.raw = "P!malaya-test-2026"
+
+[accounts.st-copy]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+message.send.save-copy = true
+
+[accounts.st-bad]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "not-the-password"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "not-the-password"
+
+[accounts.st-down]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:1"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "x"
+smtp.server = "smtp://127.0.0.1:1"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "x"
+
+[accounts.st-smtp-down]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:1"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "x"
+
+[accounts.st-smtp-bad]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "not-the-password"
+
+[accounts.st-nosmtp]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-alias]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+mailbox.alias.sent = "Archive"
+mailbox.alias.drafts = "Archive/2024"
+mailbox.alias.trash = "Junk Mail"
+mailbox.alias.boss = "Archive/2024"
+envelope.list.page-size = 3
+envelope.list.datetime-local-tz = false
+
+# The session variants of the raw `imap` commands and `account check`.
+
+[accounts.st-login]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.login.username = "test@pimalaya.org"
+imap.sasl.login.password.raw = "P!malaya-test-2026"
+
+[accounts.st-noir]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl-ir = false
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-authzid]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.authcid = "test@pimalaya.org"
+imap.sasl.plain.authzid = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-nosasl]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+
+[accounts.st-id]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.id.auto = true
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-id-bad]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.id.auto = true
+imap.id.fields.bogus = true
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-sortfb]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sort.fallback = true
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-cmd-false]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.command = "false"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.command = "false"
+
+[accounts.st-cmd-missing]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.command = "/nonexistent/himalaya-secret"
+
+[accounts.st-cmd-empty]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.command = "true"
+
+[accounts.st-cmd-ok]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.command = ["printf", "%s\n", "P!malaya-test-2026"]
+
+[accounts.st-tls]
+email = "test@pimalaya.org"
+imap.server = "imaps://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-starttls]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.starttls = true
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-cert]
+email = "test@pimalaya.org"
+imap.server = "imaps://127.0.0.1:21143"
+imap.tls.cert = "/nonexistent/himalaya-ca.pem"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-scheme]
+email = "test@pimalaya.org"
+imap.server = "http://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-bare]
+email = "test@pimalaya.org"
+imap.server = "127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-proxy-down]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.proxy.url = "socks5://127.0.0.1:1"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-anon]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.anonymous = {}
+
+# The session variants of the raw `smtp` commands and `account check`.
+
+[accounts.st-smtp-login]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.login.username = "test@pimalaya.org"
+smtp.sasl.login.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-authzid]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.authcid = "test@pimalaya.org"
+smtp.sasl.plain.authzid = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-nosasl]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+
+[accounts.st-smtp-anon]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.anonymous = {}
+
+[accounts.st-smtp-scram]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.scram-sha-256.username = "test@pimalaya.org"
+smtp.sasl.scram-sha-256.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-xoauth2]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.xoauth2.username = "test@pimalaya.org"
+smtp.sasl.xoauth2.token.raw = "not-a-token"
+
+[accounts.st-smtp-oauthbearer]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.oauthbearer.username = "test@pimalaya.org"
+smtp.sasl.oauthbearer.token.raw = "not-a-token"
+
+[accounts.st-smtp-cmd-ok]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.command = ["printf", "%s\n", "P!malaya-test-2026"]
+
+[accounts.st-smtp-cmd-missing]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.command = "/nonexistent/himalaya-secret"
+
+[accounts.st-smtp-cmd-empty]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.command = "true"
+
+[accounts.st-smtp-tls]
+email = "test@pimalaya.org"
+smtp.server = "smtps://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-bare]
+email = "test@pimalaya.org"
+smtp.server = "127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-starttls]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.starttls = true
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-cert]
+email = "test@pimalaya.org"
+smtp.server = "smtps://127.0.0.1:21465"
+smtp.tls.cert = "/nonexistent/himalaya-ca.pem"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-scheme]
+email = "test@pimalaya.org"
+smtp.server = "http://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.command = "false"
+
+[accounts.st-smtp-proxy-down]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.proxy.url = "socks5://127.0.0.1:1"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-proxy-secret]
+email = "test@pimalaya.org"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.proxy.url = "socks5://127.0.0.1:1"
+smtp.proxy.username = "proxy"
+smtp.proxy.password.command = "false"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-smtp-unix]
+email = "test@pimalaya.org"
+smtp.server = "unix:///nonexistent/himalaya-sirup.sock"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.command = "false"

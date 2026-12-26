@@ -6,14 +6,17 @@
 use std::fmt;
 
 use anyhow::Result;
+use chrono::DateTime;
 use clap::{Parser, ValueEnum};
 use io_jmap::{
+    pim::jmap_pim_envelope,
     rfc8620::filter::JmapFilter,
     rfc8621::email::{
         JmapEmail,
         query::{JmapEmailComparator, JmapEmailFilter, JmapEmailSortProperty},
     },
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{
     clap::args::PageTokenArg,
     listing::{Listing, ListingPage},
@@ -24,14 +27,16 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
-    error::{ErrorCode, ItemError, page_token_invalid, partial_when},
-    jmap::{
-        backend::{envelope_from, not_found_errors, parse_rfc3339, query_page_follows},
-        client::JmapClient,
-        raw,
+    account::Account,
+    error::{
+        code::{ErrorCode, page_token_invalid},
+        item::{ItemError, partial_when},
     },
-    unified::{backend::Backend, envelope::list::envelope_cells},
+    jmap::{
+        cli::JmapRaw,
+        raw::{self, not_found_errors, query_page_follows},
+    },
+    unified::{email::envelope::Envelope, envelope::list::envelope_cells},
 };
 
 /// Query JMAP emails (Email/query + Email/get).
@@ -101,7 +106,7 @@ impl JmapEmailQueryCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut JmapClient,
+        client: &mut JmapRaw<'_>,
     ) -> Result<()> {
         let mailbox = self.mailbox.clone();
         let page = match &self.page_token.token {
@@ -235,7 +240,7 @@ impl JmapEmailQueryOutput {
 
 impl fmt::Display for JmapEmailQueryOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Jmap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Jmap.name()));
 
         if let Some(mailbox) = &self.mailbox {
             listing.head("Mailbox", mailbox);
@@ -243,8 +248,10 @@ impl fmt::Display for JmapEmailQueryOutput {
 
         for email in &self.emails {
             let email = email_of(email);
-            let mut envelope = envelope_from(email.clone());
-            envelope.date = email.received_at.as_deref().and_then(parse_rfc3339);
+            let received_at = email.received_at.clone();
+            let mut envelope = Envelope::from(jmap_pim_envelope(email));
+            let date = received_at.map(|date| DateTime::parse_from_rfc3339(date.trim()));
+            envelope.date = date.and_then(|date| date.ok());
 
             let fmt = &self.datetime_fmt;
             let cells = envelope_cells(&envelope, fmt, self.datetime_local_tz);
@@ -326,12 +333,14 @@ impl From<SortArg> for JmapEmailSortProperty {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::jmap::email::query::JmapEmailQueryOutput;
 
     /// An exactly full last page names no next page, in JSON as in text.
     #[test]
     fn a_full_last_page_names_no_next_page() {
-        let email = |id: &str| serde_json::json!({"id": id});
+        let email = |id: &str| json!({"id": id});
         let output = JmapEmailQueryOutput {
             account: String::from("work"),
             datetime_fmt: String::from("%F"),

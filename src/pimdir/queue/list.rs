@@ -8,15 +8,19 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim_backends::BackendKind;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ItemError, partial_when, write_item_errors},
-    pimdir::client::PimdirClient,
-    unified::backend::Backend,
+    account::Account,
+    error::{
+        item::{ItemError, partial_when, write_item_errors},
+        pimdir::pimdir_failure,
+    },
+    pimdir::store::{parked_rows, queued_rows, refused_rows},
 };
 
 /// List the rows queued in the account for the sync engine.
@@ -64,11 +68,11 @@ impl PimdirQueueListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let mailboxes = match &self.mailbox {
             Some(mailbox) => vec![account.resolve_mailbox(mailbox).to_string()],
-            None => client.mail_collection_ids()?,
+            None => pim.mail_collection_ids().map_err(pimdir_failure)?,
         };
 
         let mut output = PimdirQueueListOutput {
@@ -81,11 +85,11 @@ impl PimdirQueueListCommand {
         };
 
         for mailbox in &mailboxes {
-            let queued = client.queued_rows(mailbox)?;
+            let queued = queued_rows(pim, mailbox)?;
             output.actions.extend(queued.value);
             output.errors.extend(queued.errors);
-            output.parked.extend(client.parked_rows(mailbox)?);
-            output.refused.extend(client.refused_rows(mailbox)?);
+            output.parked.extend(parked_rows(pim, mailbox)?);
+            output.refused.extend(refused_rows(pim, mailbox)?);
         }
 
         let partial = partial_when(&output.errors);
@@ -174,7 +178,7 @@ pub struct PimdirQueueRefused {
 
 impl fmt::Display for PimdirQueueListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Pimdir.name()));
         if let Some(mailbox) = &self.mailbox {
             listing.head("Mailbox", mailbox);
         }
@@ -229,6 +233,7 @@ fn cells(row: &PimdirQueueRow, state: &str, last: Option<&str>) -> [String; 5] {
 
 #[cfg(test)]
 mod tests {
+    use schemars::schema_for;
     use serde_json::json;
 
     use super::{PimdirQueueListOutput, PimdirQueueRefused, PimdirQueueRow};
@@ -330,7 +335,7 @@ mod tests {
     /// declares it.
     #[test]
     fn a_row_counts_its_attempts_from_zero() {
-        let schema = schemars::schema_for!(PimdirQueueRow);
+        let schema = schema_for!(PimdirQueueRow);
         let attempts = &schema.as_value()["properties"]["attempts"];
         assert_eq!(attempts["format"], "uint64", "{attempts}");
         assert_eq!(attempts["minimum"], 0, "{attempts}");

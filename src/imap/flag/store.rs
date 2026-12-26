@@ -4,8 +4,8 @@
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
-use io_imap::client::ImapClient as _;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{select::ImapMailboxSelectOptions, store::ImapMessageStoreOptions},
     types::{
         IntoStatic,
@@ -15,10 +15,10 @@ use io_imap::{
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     fetch::{FetchedMessage, ImapFetchOutput},
     mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
-    outcome,
+    output,
     utils::{output_data, parse_sequence_set, sequence_set_parser},
 };
 
@@ -76,7 +76,7 @@ impl From<StoreActionArg> for StoreType {
 
 impl ImapStoreCommand {
     /// Selects the mailbox unless told not to, then stores the flags.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let sequence_set = parse_sequence_set(&self.sequence_set)?;
@@ -88,10 +88,15 @@ impl ImapStoreCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let data = client.store(
+            let data = client.app.imap_message_store(
+                client.session,
                 sequence_set,
                 self.action.into(),
                 flags,
@@ -106,7 +111,7 @@ impl ImapStoreCommand {
             Ok(ImapFetchOutput { messages })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 

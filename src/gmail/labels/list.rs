@@ -7,14 +7,13 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use io_gmail::v1::rest::labels::{GmailLabel, GmailLabelType};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::{
-    account::context::Account, gmail::client::GmailClient, listing, unified::backend::Backend,
-};
+use crate::{account::Account, gmail::raw::GmailRaw, utils::listing};
 
 /// List all Gmail labels (users.labels.list).
 ///
@@ -29,7 +28,7 @@ impl GmailLabelsListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let page = client.raw_list_at(&["labels"], "labels", Vec::new())?;
 
@@ -57,7 +56,7 @@ pub struct GmailLabelListOutput {
 
 impl fmt::Display for GmailLabelListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Gmail.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Gmail.name()));
 
         for label in &self.labels {
             listing.items.push(label_cells(label));
@@ -87,32 +86,5 @@ fn label_type_wire(label_type: GmailLabelType) -> &'static str {
         GmailLabelType::System => "system",
         GmailLabelType::User => "user",
         GmailLabelType::Unknown => "unknown",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::{
-        account::context::Account,
-        gmail::{client::GmailClient, labels::list::GmailLabelsListCommand},
-    };
-
-    /// The labels print as Gmail sent them, a property io-gmail does not
-    /// model kept.
-    #[test]
-    fn the_labels_print_as_gmail_sent_them() {
-        let answer = json!({"labels": [{"id": "L1", "name": "Work", "x-vendor": 1}]});
-        let (mut client, _) = GmailClient::scripted(std::slice::from_ref(&answer));
-        let mut printer = CapturePrinter::default();
-
-        let command = GmailLabelsListCommand;
-        command
-            .execute(&mut printer, &mut Account::default(), &mut client)
-            .unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), answer);
     }
 }

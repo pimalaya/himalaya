@@ -2,17 +2,11 @@
 //!
 //! The `envelope` command, dispatching onto its subcommands.
 
-use anyhow::Result;
 use clap::Subcommand;
-use pimalaya_cli::printer::Printer;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        capability::{self, Capability},
-        client::EmailClient,
-        envelope::{list::EnvelopeListCommand, search::EnvelopeSearchCommand},
-    },
+use crate::unified::{
+    capability,
+    envelope::{list::EnvelopeListCommand, search::EnvelopeSearchCommand},
 };
 
 /// Manage envelopes using the unified API.
@@ -25,28 +19,4 @@ pub enum EnvelopeCommand {
     List(EnvelopeListCommand),
     #[command(visible_alias = "sr", after_long_help = capability::help("envelope", "search"))]
     Search(EnvelopeSearchCommand),
-}
-
-impl EnvelopeCommand {
-    /// The capabilities the subcommand reaches, checked before any
-    /// connection, a refusal one line under `json`.
-    pub fn capabilities(&self, json: bool) -> Result<Vec<Capability>> {
-        match self {
-            Self::List(_) => Ok(vec![Capability::EnvelopeList]),
-            Self::Search(cmd) => cmd.capabilities(json),
-        }
-    }
-
-    /// Runs the subcommand against the active account's client.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Search(cmd) => cmd.execute(printer, account, client),
-        }
-    }
 }

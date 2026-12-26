@@ -4,9 +4,10 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, utils::id::IdReceipt};
 
 /// Delete a Gmail label (users.labels.delete).
 #[derive(Debug, Parser)]
@@ -18,8 +19,8 @@ pub struct GmailLabelDeleteCommand {
 
 impl GmailLabelDeleteCommand {
     /// Deletes the label.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        client.label_delete(&self.id)?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        client.app.gmail_label_delete(client.session, &self.id)?;
 
         printer.out(IdReceipt {
             id: self.id,

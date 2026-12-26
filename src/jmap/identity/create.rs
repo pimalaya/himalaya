@@ -5,15 +5,18 @@
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use io_jmap::rfc8621::identity::set::{JmapIdentityCreate, JmapIdentitySetArgs};
+use io_jmap::{
+    client::JmapRun,
+    rfc8621::identity::set::{JmapIdentityCreate, JmapIdentitySetArgs},
+};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     jmap::{
-        client::JmapClient,
+        cli::JmapRaw,
         error::{format_set_error, set_error},
     },
-    receipt::IdReceipt,
+    utils::id::IdReceipt,
 };
 
 /// Create a JMAP sender identity (Identity/set).
@@ -33,7 +36,7 @@ pub struct JmapIdentityCreateCommand {
 
 impl JmapIdentityCreateCommand {
     /// Creates the identity and reports its new id.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let identity = JmapIdentityCreate {
             name: self.name.clone(),
             email: self.email.clone(),
@@ -48,7 +51,7 @@ impl JmapIdentityCreateCommand {
         let mut args = JmapIdentitySetArgs::default();
         args.create(create_id, identity);
 
-        let output = client.identity_set(args)?;
+        let output = client.app.jmap_identity_set(client.state, args)?;
 
         if let Some(err) = output.not_created.get(create_id) {
             let mut msg = format!("Create identity for `{}` error", self.email);

@@ -8,19 +8,15 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use humansize::{BINARY, format_size};
+use io_pim_backends::BackendKind;
 use mime::tree::{cst::MimeCst, entity::MimeEntity};
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        backend::Backend,
-        client::EmailClient,
-        mailbox::arg::MailboxArg,
-        message::part::{self, PartRole},
-    },
+use crate::unified::{
+    mailbox::arg::MailboxArg,
+    message::part::{self, PartRole},
 };
 
 /// List the attachments of one message.
@@ -43,27 +39,25 @@ pub struct AttachmentListCommand {
 }
 
 impl AttachmentListCommand {
-    /// Fetches the message and prints its attachment parts.
-    pub fn execute(
+    /// Prints the attachment parts of the message read from `mailbox`
+    /// (`AttachmentCommand::execute`).
+    pub fn print(
         self,
         printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
+        name: &str,
+        backend: Option<BackendKind>,
+        mailbox: String,
+        raw: &[u8],
     ) -> Result<()> {
-        let mailbox = self.mailbox.resolve(account);
-        let raw = client.get_message(&mailbox, &self.message_id, false)?.0;
-
-        let message = part::parse(&raw)?;
+        let message = part::parse(raw)?;
 
         let attachments = attachments(&message)
             .filter(|attachment| self.inline || attachment.role != PartRole::Inline)
             .collect();
 
-        let resolution = client.resolution();
-
         printer.out(AttachmentListOutput {
-            account: resolution.account.clone(),
-            backend: resolution.storage,
+            account: name.to_string(),
+            backend,
             mailbox,
             message: self.message_id,
             attachments,
@@ -130,7 +124,7 @@ pub struct AttachmentListOutput {
     pub account: String,
     /// The storage backend the account resolved to.
     #[serde(skip)]
-    pub backend: Option<Backend>,
+    pub backend: Option<BackendKind>,
     /// The mailbox of the message, its alias resolved.
     #[serde(skip)]
     pub mailbox: String,
@@ -143,7 +137,7 @@ pub struct AttachmentListOutput {
 
 impl fmt::Display for AttachmentListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, self.backend.map(Backend::as_str));
+        let mut listing = Listing::new(&self.account, self.backend.map(BackendKind::name));
         listing.head("Mailbox", &self.mailbox);
         listing.head("Message", &self.message);
         listing.empty = Some("No attachments");
@@ -185,9 +179,11 @@ pub(super) fn mime_string(part: &MimeEntity) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use io_pim_backends::BackendKind;
+    use serde_json::json;
+
     use crate::unified::{
         attachment::list::{Attachment, AttachmentListOutput, attachments},
-        backend::Backend,
         message::{
             part::{self, PartRole},
             read::MessageReadView,
@@ -262,7 +258,7 @@ mod tests {
                 .find(|part| part["id"] == attachment.id.as_str())
                 .expect("listed id in the view");
             assert_eq!(part["size"], attachment.size);
-            assert_eq!(part["contentId"], serde_json::json!(attachment.content_id));
+            assert_eq!(part["contentId"], json!(attachment.content_id));
             assert_ne!(part["role"], "body");
         }
 
@@ -290,7 +286,7 @@ mod tests {
         };
         let attachments = AttachmentListOutput {
             account: String::from("work"),
-            backend: Some(Backend::Imap),
+            backend: Some(BackendKind::Imap),
             mailbox: String::from("INBOX"),
             message: String::from("42"),
             attachments: vec![
@@ -321,7 +317,7 @@ Message:  42
     fn no_attachment_is_stated() {
         let attachments = AttachmentListOutput {
             account: String::from("work"),
-            backend: Some(Backend::Imap),
+            backend: Some(BackendKind::Imap),
             mailbox: String::from("INBOX"),
             message: String::from("42"),
             attachments: Vec::new(),

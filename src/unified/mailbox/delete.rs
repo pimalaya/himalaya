@@ -7,11 +7,13 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::{capability::PimCapability, mail::mailbox::PimMailboxDeleteParams, run::PimRun};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, unified::client::EmailClient};
+use crate::{session::Session, unified::run::unified};
 
 /// Delete a mailbox and the messages it holds.
 ///
@@ -27,19 +29,23 @@ pub struct MailboxDeleteCommand {
 }
 
 impl MailboxDeleteCommand {
-    /// Deletes the mailbox and reports its id.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let mailbox = account.resolve_mailbox(&self.mailbox).to_string();
-        let id = client.delete_mailbox(&mailbox)?;
+    /// Deletes the mailbox, its alias resolved.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        let capabilities = [PimCapability::MailboxDelete];
+        unified(session, &capabilities, false, |opened| {
+            opened.reach(&capabilities)?;
 
-        printer.out(MailboxDeleteOutput {
-            id,
-            queued: client.queues_writes(),
+            let mailbox = opened.account.resolve_mailbox(&self.mailbox).to_string();
+            let params = PimMailboxDeleteParams { mailbox: &mailbox };
+            let kind = opened.served(&[PimCapability::MailboxDelete]);
+            let deleted = opened.run(&[PimCapability::MailboxDelete], |app, backends| {
+                app.mailbox_delete(backends, &params)
+            })?;
+
+            printer.out(MailboxDeleteOutput {
+                id: deleted.id,
+                queued: kind == Some(BackendKind::Pimdir),
+            })
         })
     }
 }

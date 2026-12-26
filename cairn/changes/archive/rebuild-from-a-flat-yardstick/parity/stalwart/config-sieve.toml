@@ -1,0 +1,204 @@
+# Himalaya accounts on the ManageSieve listener of the local Stalwart started
+# by start.sh (host port 21190, cleartext). The password is a local test
+# fixture, not a secret.
+
+[accounts.st-sieve]
+default = true
+email = "test@pimalaya.org"
+display-name = "Test User"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-full]
+email = "test@pimalaya.org"
+display-name = "Test User"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+smtp.server = "smtp://127.0.0.1:21465"
+smtp.sasl.plain.username = "test@pimalaya.org"
+smtp.sasl.plain.password.raw = "P!malaya-test-2026"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-nosieve]
+email = "test@pimalaya.org"
+imap.server = "imap://127.0.0.1:21143"
+imap.sasl.plain.username = "test@pimalaya.org"
+imap.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-bad]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "not-the-password"
+
+[accounts.st-down]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:1"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "x"
+
+[accounts.st-cleartext]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-starttls]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-bare]
+email = "test@pimalaya.org"
+sieve.server = "127.0.0.1:21190"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-tls]
+email = "test@pimalaya.org"
+sieve.server = "sieves://127.0.0.1:21190"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-tls-starttls]
+email = "test@pimalaya.org"
+sieve.server = "sieves://127.0.0.1:21190"
+sieve.starttls = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-cert]
+email = "test@pimalaya.org"
+sieve.server = "sieves://127.0.0.1:21190"
+sieve.tls.cert = "/nonexistent/himalaya-ca.pem"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-scheme]
+email = "test@pimalaya.org"
+sieve.server = "imap://127.0.0.1:21190"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-unix]
+email = "test@pimalaya.org"
+sieve.server = "unix:///nonexistent/himalaya-sieve.sock"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-proxy-down]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.proxy.url = "socks5://127.0.0.1:1"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-proxy-secret]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.proxy.url = "socks5://127.0.0.1:1"
+sieve.proxy.username = "proxy"
+sieve.proxy.password.command = "false"
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-login]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.login.username = "test@pimalaya.org"
+sieve.sasl.login.password.raw = "P!malaya-test-2026"
+
+[accounts.st-authzid]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.authcid = "test@pimalaya.org"
+sieve.sasl.plain.authzid = "test@pimalaya.org"
+sieve.sasl.plain.password.raw = "P!malaya-test-2026"
+
+[accounts.st-scram]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.sasl.scram-sha-256.username = "test@pimalaya.org"
+sieve.sasl.scram-sha-256.password.raw = "P!malaya-test-2026"
+
+[accounts.st-xoauth2]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.xoauth2.username = "test@pimalaya.org"
+sieve.sasl.xoauth2.token.raw = "not-a-token"
+
+[accounts.st-oauthbearer]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.oauthbearer.username = "test@pimalaya.org"
+sieve.sasl.oauthbearer.token.raw = "not-a-token"
+
+[accounts.st-anon]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.sasl.anonymous = {}
+
+[accounts.st-nosasl]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+
+[accounts.st-cmd-ok]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.command = ["printf", "%s\n", "P!malaya-test-2026"]
+
+[accounts.st-cmd-false]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.command = "false"
+
+[accounts.st-cmd-missing]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.command = "/nonexistent/himalaya-secret"
+
+[accounts.st-cmd-empty]
+email = "test@pimalaya.org"
+sieve.server = "sieve://127.0.0.1:21190"
+sieve.starttls = false
+sieve.allow-cleartext-auth = true
+sieve.sasl.plain.username = "test@pimalaya.org"
+sieve.sasl.plain.password.command = "true"

@@ -1,22 +1,25 @@
 //! # Message copy
 //!
 //! The `message copy` command, copying messages between two mailboxes of
-//! one account.
+//! one account, and the receipt `message copy` and `message move` print.
 
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::{capability::PimCapability, mail::message::PimMessageCopyParams, run::PimRun};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ItemError, partial_when, write_item_errors},
-    unified::{
-        client::EmailClient, flag::arg::MessageIdsArg, mailbox::arg::resolve_mailbox_or_default,
+    error::{
+        item::{ItemError, partial_when, write_item_errors},
+        pim::sorted_errors,
     },
+    session::Session,
+    unified::{flag::arg::MessageIdsArg, mailbox::arg::resolve_mailbox_or_default, run::unified},
 };
 
 /// Copy messages from one mailbox to another within the active account.
@@ -40,49 +43,83 @@ pub struct MessageCopyCommand {
 }
 
 impl MessageCopyCommand {
-    /// Copies the messages and reports how many landed.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let from = resolve_mailbox_or_default(account, self.from.as_deref());
-        let to = account.resolve_mailbox(&self.to).to_owned();
-        let ids = self.ids.ids();
-        let outcome = client.copy_messages(&from, &to, &ids)?;
-
-        let output = MessageCopyOutput {
-            count: outcome.value,
-            queued: client.queues_writes(),
-            errors: outcome.errors,
-        };
-
-        printer.out(&output)?;
-        partial_when(&output.errors)
+    /// Copies the messages to the destination.
+    pub fn execute(self, printer: &mut impl Printer, session: &mut Session) -> Result<()> {
+        copy(printer, session, (self.ids, self.from, self.to), false)
     }
 }
 
-/// The `message copy` output: how many messages were copied.
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MessageCopyOutput {
-    /// How many of the given messages were copied.
-    count: usize,
-    /// Whether a sync engine applies the write later rather than now.
-    queued: bool,
-    /// The error of each message not acted on, in the order given.
-    errors: Vec<ItemError>,
+/// Copies, or moves when `moved`, the messages of `ids` from the mailbox
+/// `from`, the inbox when omitted, to `to`, both aliases resolved.
+///
+/// An id the mailbox does not hold is an item error, in the order of the
+/// ids.
+pub fn copy(
+    printer: &mut impl Printer,
+    session: &mut Session,
+    (ids, from, to): (MessageIdsArg, Option<String>, String),
+    moved: bool,
+) -> Result<()> {
+    let capability = match moved {
+        true => PimCapability::MessageMove,
+        false => PimCapability::MessageCopy,
+    };
+    unified(session, &[capability], false, |opened| {
+        opened.reach(&[capability])?;
+
+        let account = &opened.account;
+        let from = resolve_mailbox_or_default(account, from.as_deref());
+        let to = account.resolve_mailbox(&to).to_string();
+        let ids = ids.ids();
+        let params = PimMessageCopyParams {
+            from: &from,
+            to: &to,
+            ids: &ids,
+        };
+
+        let kind = opened.served(&[capability]);
+        let done = opened.run(&[capability], |app, backends| match moved {
+            true => app.message_move(backends, &params),
+            false => app.message_copy(backends, &params),
+        })?;
+
+        let output = CopyOutput {
+            moved,
+            count: done.count,
+            queued: kind == Some(BackendKind::Pimdir),
+            errors: sorted_errors(done.errors, &ids),
+        };
+        printer.out(&output)?;
+        partial_when(&output.errors)
+    })
 }
 
-impl fmt::Display for MessageCopyOutput {
+/// The `message copy` and `message move` output: how many messages were
+/// copied or moved.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyOutput {
+    /// Whether the messages were moved rather than copied.
+    #[serde(skip)]
+    pub moved: bool,
+    /// How many of the given messages were copied or moved.
+    pub count: usize,
+    /// Whether a sync engine applies the write later rather than now.
+    pub queued: bool,
+    /// The error of each message not acted on, in the order given.
+    pub errors: Vec<ItemError>,
+}
+
+impl fmt::Display for CopyOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let count = self.count;
+        let verb = if self.moved { "moving" } else { "copying" };
+        let done = if self.moved { "moved" } else { "copied" };
 
         if self.queued {
-            writeln!(f, "{count} message(s) queued for copying")?;
+            writeln!(f, "{count} message(s) queued for {verb}")?;
         } else {
-            writeln!(f, "{count} message(s) successfully copied")?;
+            writeln!(f, "{count} message(s) successfully {done}")?;
         }
 
         write_item_errors(f, &self.errors)

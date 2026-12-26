@@ -6,8 +6,8 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{
         copy::{ImapCopyUid, ImapMessageCopyOptions},
         select::ImapMailboxSelectOptions,
@@ -20,9 +20,9 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag, TargetMailboxNameArg},
-    outcome,
+    output,
     utils::{parse_sequence_set, sequence_set_parser},
 };
 
@@ -45,7 +45,7 @@ pub struct ImapMessageCopyCommand {
 
 impl ImapMessageCopyCommand {
     /// Selects the source mailbox unless told not to, then copies.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let sequence_set = parse_sequence_set(&self.sequence_set)?;
@@ -53,10 +53,15 @@ impl ImapMessageCopyCommand {
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let copy_uid = client.copy(
+            let copy_uid = client.app.imap_message_copy(
+                client.session,
                 sequence_set,
                 destination,
                 ImapMessageCopyOptions { uid: !self.seq },
@@ -65,7 +70,7 @@ impl ImapMessageCopyCommand {
             Ok(ImapMessageCopyOutput::new(copy_uid, "Copy completed"))
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 

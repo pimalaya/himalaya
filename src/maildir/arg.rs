@@ -50,14 +50,6 @@ pub struct TargetMaildirPathFlag {
     pub inner: PathBuf,
 }
 
-/// CLI argument carrying a single message identifier.
-#[derive(Debug, Parser)]
-pub struct MessageIdArg {
-    /// Identifier of the message
-    #[arg(name = "message_id", value_name = "ID")]
-    pub inner: String,
-}
-
 /// CLI argument carrying one or more message identifiers.
 #[derive(Debug, Parser)]
 pub struct MessageIdsArg {

@@ -10,14 +10,20 @@ use std::{
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use io_pimdir::{client::producer::PimdirActionStatus, codec::PimdirActionHandle};
+use io_pimdir::{
+    client::{pim::PimdirPimSession, producer::PimdirActionStatus},
+    codec::PimdirActionHandle,
+};
 use pimalaya_cli::{error::CodedError, printer::Printer, prompt, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    error::ErrorCode,
-    pimdir::client::{PimdirClient, uncancellable},
+    error::code::ErrorCode,
+    pimdir::{
+        raw::{self, cancel_queued, uncancellable},
+        store::queue_row,
+    },
 };
 
 /// Cancel one queued or parked action, by the handle a receipt prints or
@@ -48,8 +54,8 @@ pub struct PimdirQueueCancelCommand {
 
 impl PimdirQueueCancelCommand {
     /// Retracts the queued action the row id names.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut PimdirClient) -> Result<()> {
-        let (named, unconfirmed) = match client.queue_row(&self.id)? {
+    pub fn execute(self, printer: &mut impl Printer, pim: &mut PimdirPimSession) -> Result<()> {
+        let (named, unconfirmed) = match queue_row(pim, &self.id)? {
             PimdirActionStatus::Pending { kind, .. } | PimdirActionStatus::Parked { kind, .. } => {
                 (kind, false)
             }
@@ -81,8 +87,8 @@ impl PimdirQueueCancelCommand {
             bail!("Cancellation aborted");
         }
 
-        let handle = client.named(&self.id)?;
-        let kind = client.cancel_queued(&self.id)?;
+        let handle = raw::named(pim, &self.id)?;
+        let kind = cancel_queued(pim, &self.id)?;
         printer.out(PimdirQueueCancelOutput {
             row: handle.id,
             handle: handle.to_string(),
@@ -124,6 +130,8 @@ impl fmt::Display for PimdirQueueCancelOutput {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// Cancelling an unconfirmed row undoes nothing already sent (pimdir
@@ -140,7 +148,7 @@ mod tests {
         let json = serde_json::to_value(&cancelled).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({
+            json!({
                 "row": 9,
                 "handle": "e2646df031cd876334410c4df14ebd86.1.9",
                 "kind": "submit",

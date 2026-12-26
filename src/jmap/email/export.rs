@@ -3,16 +3,18 @@
 //! The `jmap email export` command, an `Email/get` for the blob id then a
 //! download of that blob.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use clap::Parser;
-use io_jmap::rfc8621::{
-    JMAP_MAIL_CAPABILITY,
-    email::{JmapEmailProperty, get::JmapEmailGetOptions},
+use io_jmap::{
+    client::JmapRun,
+    rfc8621::{
+        JMAP_MAIL_CAPABILITY,
+        email::{JmapEmailProperty, get::JmapEmailGetOptions},
+    },
 };
 use pimalaya_cli::{output::Bytes, printer::Printer};
-use url::Url;
 
-use crate::jmap::client::JmapClient;
+use crate::jmap::cli::JmapRaw;
 
 /// Export a raw RFC 5322 message to stdout (Email/get + blob download).
 ///
@@ -26,18 +28,22 @@ pub struct JmapEmailExportCommand {
 
 impl JmapEmailExportCommand {
     /// Downloads the raw message blob and writes it out.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let opts = JmapEmailGetOptions {
             properties: Some(vec![JmapEmailProperty::Id, JmapEmailProperty::BlobId]),
             fetch_text_body_values: false,
             fetch_html_body_values: false,
             max_body_value_bytes: 0,
         };
-        let output = client.email_get(vec![self.id.clone()], opts)?;
+        let output = client
+            .app
+            .jmap_email_get(client.state, vec![self.id.clone()], opts)?;
 
         let session = client
-            .session()
-            .expect("session loaded by build_jmap_client");
+            .state
+            .session
+            .as_ref()
+            .expect("session read on opening");
         let account_id = session
             .primary_accounts
             .get(JMAP_MAIL_CAPABILITY)
@@ -51,15 +57,11 @@ impl JmapEmailExportCommand {
             .and_then(|e| e.blob_id)
             .ok_or_else(|| anyhow!("Email `{}` not found or has no blobId", self.id))?;
 
-        let download_url: Url = session
-            .download_url
-            .replace("{accountId}", account_id)
-            .replace("{blobId}", &blob_id)
-            .replace("{type}", "message%2Frfc822")
-            .replace("{name}", "message.eml")
-            .parse()?;
+        let download_url = session
+            .resolve_download_url(account_id, &blob_id, "message.eml", "message/rfc822")
+            .context("Resolved JMAP download URL is invalid")?;
 
-        let data = client.download_blob(&download_url)?;
+        let data = client.app.jmap_blob_download(client.state, &download_url)?;
 
         printer.out_bytes(Bytes {
             data,

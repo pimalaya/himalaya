@@ -2,12 +2,12 @@
 //!
 //! The `imap search` command, RFC 3501 `SEARCH`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
 use io_imap::{
+    client::ImapRun,
     rfc3501::{search::ImapMessageSearchOptions, select::ImapMailboxSelectOptions},
     types::{
         core::{AString, Vec1},
@@ -15,19 +15,19 @@ use io_imap::{
         search::SearchKey,
     },
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     imap::{
-        client::ImapClient,
+        cli::ImapRaw,
         mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
-        outcome,
+        output,
         utils::output_data,
     },
-    unified::backend::Backend,
 };
 
 /// Search messages (SEARCH, RFC 3501).
@@ -54,18 +54,26 @@ impl ImapEnvelopeSearchCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let selected = (!self.mailbox_no_select.inner).then(|| self.mailbox_name.inner.clone());
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let criteria = self.criteria.into_criteria()?;
-            let ids = client.search(criteria, ImapMessageSearchOptions { uid: !self.seq })?;
+            let ids = client.app.imap_message_search(
+                client.session,
+                criteria,
+                ImapMessageSearchOptions { uid: !self.seq },
+            )?;
             let ids = output_data("SEARCH", ids);
 
             Ok(ImapSearchOutput {
@@ -76,7 +84,7 @@ impl ImapEnvelopeSearchCommand {
             })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 
@@ -291,7 +299,7 @@ pub struct ImapSearchOutput {
 
 impl fmt::Display for ImapSearchOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Imap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Imap.name()));
 
         if let Some(mailbox) = &self.mailbox {
             listing.head("Mailbox", mailbox);

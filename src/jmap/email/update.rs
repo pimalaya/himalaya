@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use clap::{ArgGroup, Parser};
-use io_jmap::rfc8621::email::set::JmapEmailSetArgs;
+use io_jmap::{client::JmapRun, rfc8621::email::set::JmapEmailSetArgs};
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    error::ErrorCode,
-    jmap::{client::JmapClient, set::JmapSetReceipt},
+    error::code::ErrorCode,
+    jmap::{cli::JmapRaw, set::JmapSetReceipt},
 };
 
 /// Update JMAP emails via patch operations (Email/set).
@@ -49,7 +49,7 @@ pub struct JmapEmailUpdateCommand {
 
 impl JmapEmailUpdateCommand {
     /// Applies the patches and reports any the server refused.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let mut args = JmapEmailSetArgs::default();
 
         for id in &self.ids {
@@ -81,7 +81,7 @@ impl JmapEmailUpdateCommand {
             }
         }
 
-        let output = client.email_set(args)?;
+        let output = client.app.jmap_email_set(client.state, args)?;
 
         JmapSetReceipt::new(
             "JMAP emails successfully updated",

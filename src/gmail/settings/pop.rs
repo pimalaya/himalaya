@@ -11,9 +11,9 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     gmail::{
-        client::GmailClient,
+        raw::GmailRaw,
         settings::pop::{get::GmailSettingsPopGetCommand, set::GmailSettingsPopSetCommand},
     },
 };
@@ -34,7 +34,7 @@ impl GmailSettingsPopCommand {
         self,
         printer: &mut impl Printer,
         _account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::Get(cmd) => cmd.execute(printer, client),

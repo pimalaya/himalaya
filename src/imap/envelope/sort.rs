@@ -2,12 +2,12 @@
 //!
 //! The `imap sort` command, RFC 5256 `SORT`.
 
-use io_imap::client::ImapClient as _;
 use std::fmt;
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use io_imap::{
+    client::ImapRun,
     rfc3501::select::ImapMailboxSelectOptions,
     rfc5256::sort::ImapMessageSortOptions,
     types::{
@@ -15,20 +15,20 @@ use io_imap::{
         extensions::sort::{SortCriterion, SortKey},
     },
 };
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     imap::{
-        client::ImapClient,
+        cli::ImapRaw,
         envelope::search::SearchCriteriaArgs,
         mailbox::arg::{MailboxNameOptionalFlag, MailboxNoSelectFlag},
-        outcome,
+        output,
         utils::output_data,
     },
-    unified::backend::Backend,
 };
 
 /// Sort messages (SORT, RFC 5256).
@@ -60,14 +60,18 @@ impl ImapEnvelopeSortCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut ImapClient,
+        client: &mut ImapRaw<'_>,
     ) -> Result<()> {
         let selected = (!self.mailbox_no_select.inner).then(|| self.mailbox_name.inner.clone());
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
             let sort_criteria = Vec1::unvalidated(vec![SortCriterion {
@@ -76,8 +80,9 @@ impl ImapEnvelopeSortCommand {
             }]);
             let search_criteria = self.criteria.into_criteria()?;
 
-            let fallback = client.sort_fallback();
-            let ids = client.sort(
+            let fallback = client.sort_fallback;
+            let ids = client.app.imap_message_sort(
+                client.session,
                 sort_criteria,
                 search_criteria,
                 ImapMessageSortOptions {
@@ -95,7 +100,7 @@ impl ImapEnvelopeSortCommand {
             })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 
@@ -150,7 +155,7 @@ pub struct ImapSortOutput {
 
 impl fmt::Display for ImapSortOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Imap.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Imap.name()));
 
         if let Some(mailbox) = &self.mailbox {
             listing.head("Mailbox", mailbox);

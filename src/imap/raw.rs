@@ -5,8 +5,9 @@
 use std::fmt;
 
 use anyhow::Result;
+use base64_codec::codec::Base64Codec;
 use clap::{Parser, error::ErrorKind};
-use io_imap::{client::ImapClient as _, rfc3501::raw::ImapRaw};
+use io_imap::{client::ImapRun, rfc3501::raw::imap_raw_tags};
 use pimalaya_cli::{
     error::{PartialOutcome, usage_error},
     printer::Printer,
@@ -15,10 +16,10 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    base64,
-    imap::{client::ImapClient, outcome::ImapStatus},
-    raw::RawCommandArg,
+    imap::{cli::ImapRaw, output::ImapStatus},
+    raw::command::RawCommandArg,
 };
+use log::warn;
 
 /// Send raw IMAP commands and print the server's responses.
 ///
@@ -60,10 +61,10 @@ impl ImapRawCommand {
     ///
     /// Untagged responses print as events under JSON only, the text form
     /// carrying them within the result.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let command = tagged(self.command.parse()?)?;
 
-        let responses = client.raw(command.as_bytes())?;
+        let responses = client.app.imap_raw(client.session, command.as_bytes())?;
         let (events, output) = split_reply(&responses);
 
         if printer.is_json() {
@@ -79,7 +80,7 @@ impl ImapRawCommand {
 
         let unread = output.unread;
         if unread {
-            log::warn!(
+            warn!(
                 "a tagged response is not UTF-8, so its status is left unread and it prints in base64"
             );
         }
@@ -101,7 +102,7 @@ fn tagged(mut command: String) -> Result<String> {
         command.push_str("\r\n");
     }
 
-    if let Err(err) = ImapRaw::new(command.as_bytes()) {
+    if let Err(err) = imap_raw_tags(command.as_bytes()) {
         let err = clap::Error::raw(ErrorKind::ValueValidation, format!("{err}\n"));
         return Err(usage_error(&err));
     }
@@ -149,7 +150,9 @@ fn split_reply(responses: &[Vec<u8>]) -> (Vec<ImapRawEvent>, ImapRawOutput) {
 
         let Ok(text) = str::from_utf8(bytes) else {
             unread |= !matches!(bytes.first(), Some(b'*' | b'+'));
-            let base64 = base64::encode(response);
+            let mut encoded = Vec::new();
+            Base64Codec::default().encode_vec(response, &mut encoded);
+            let base64 = String::from_utf8(encoded).unwrap_or_default();
             lines.push(format!("undecoded (base64): {base64}"));
             events.push(ImapRawEvent::Undecoded { base64 });
             continue;
@@ -307,12 +310,17 @@ fn parse_response(response: &str) -> ImapResponse {
 
 #[cfg(test)]
 mod tests {
+    use base64_codec::codec::Base64Codec;
     use serde_json::json;
 
-    use crate::{
-        base64,
-        imap::raw::{ImapResponse, parse_response, split_reply},
-    };
+    use crate::imap::raw::{ImapResponse, parse_response, split_reply};
+
+    /// The standard alphabet of `bytes`, padded.
+    fn base64_of(bytes: &[u8]) -> String {
+        let mut encoded = Vec::new();
+        Base64Codec::default().encode_vec(bytes, &mut encoded);
+        String::from_utf8(encoded).unwrap()
+    }
 
     /// The responses as io-imap frames them, each with its final CRLF.
     fn framed(responses: &[&[u8]]) -> Vec<Vec<u8>> {
@@ -400,7 +408,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&events).unwrap(),
             json!([
-                { "event": "undecoded", "base64": base64::encode(fetch) },
+                { "event": "undecoded", "base64": base64_of(fetch) },
                 { "event": "untagged", "kind": "EXISTS", "number": 2, "text": "" },
             ])
         );
@@ -441,7 +449,9 @@ mod tests {
         let line = lines.next().unwrap();
         let data = line.strip_prefix("undecoded (base64): ").unwrap();
 
-        assert_eq!(base64::decode_strict(data).unwrap(), fetch);
+        let mut decoded = Vec::new();
+        assert!(Base64Codec::default().decode_strict_vec(data.as_bytes(), &mut decoded));
+        assert_eq!(decoded, fetch);
         assert_eq!(lines.next(), Some("A1 OK done"));
         assert_eq!(lines.next(), None);
     }
@@ -455,7 +465,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&events).unwrap(),
-            json!([{ "event": "undecoded", "base64": base64::encode(completion) }])
+            json!([{ "event": "undecoded", "base64": base64_of(completion) }])
         );
         assert!(output.completions.is_empty());
         assert!(output.unread);

@@ -4,14 +4,12 @@
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    pimdir::{
-        client::PimdirClient,
-        message::{add::PimdirMessageAddCommand, send::PimdirMessageSendCommand},
-    },
+    account::Account,
+    pimdir::message::{add::PimdirMessageAddCommand, send::PimdirMessageSendCommand},
 };
 
 /// Stage a message and get its queue row back.
@@ -33,11 +31,11 @@ impl PimdirMessageCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         match self {
-            Self::Add(cmd) => cmd.execute(printer, account, client),
-            Self::Send(cmd) => cmd.execute(printer, account, client),
+            Self::Add(cmd) => cmd.execute(printer, account, pim),
+            Self::Send(cmd) => cmd.execute(printer, account, pim),
         }
     }
 }

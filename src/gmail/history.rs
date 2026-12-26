@@ -9,8 +9,8 @@ use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    gmail::{client::GmailClient, history::list::GmailHistoryListCommand},
+    account::Account,
+    gmail::{history::list::GmailHistoryListCommand, raw::GmailRaw},
 };
 
 /// Manage the Gmail mailbox history (users.history).
@@ -26,7 +26,7 @@ impl GmailHistoryCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         match self {
             Self::List(cmd) => cmd.execute(printer, account, client),

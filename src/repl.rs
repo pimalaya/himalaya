@@ -14,8 +14,8 @@ use clap::Parser;
 use pimalaya_cli::{printer::Printer, repl::Repl};
 
 use crate::{
-    cli::{Command, resolve_account},
-    error::{self, ErrorCode},
+    cli::Command,
+    error::{code::ErrorCode, report},
     session::Session,
 };
 
@@ -34,15 +34,13 @@ impl ReplCommand {
     /// the session's clients across lines, each line printing as
     /// `printer` does unless it asks for JSON.
     pub fn execute(self, printer: &impl Printer, session: &mut Session) -> Result<()> {
-        let account = session.account;
-
-        resolve_account(account.config_paths, account.name)?;
+        session.account()?;
 
         let mut repl = Repl::new("himalaya", printer.is_json());
         repl.fixed.extend(["-b", "--backend"]);
 
         repl.run::<Command, ErrorCode>(|printer, cmd| {
-            cmd.execute(printer, session).map_err(error::coded)
+            cmd.execute(printer, session).map_err(report::coded)
         })
     }
 }

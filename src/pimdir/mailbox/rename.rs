@@ -7,11 +7,12 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, pimdir::client::PimdirClient};
+use crate::{account::Account, error::pimdir::pimdir_failure};
 
 /// Queue the renaming of a mailbox, printing its queue row.
 ///
@@ -37,10 +38,11 @@ impl PimdirMailboxRenameCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let mailbox = account.resolve_mailbox(&self.mailbox).to_owned();
-        let renamed = client.rename_mailbox(&mailbox, &self.name)?;
+        let renamed = pim.rename_mailbox(&mailbox, &self.name);
+        let renamed = renamed.map_err(pimdir_failure)?;
 
         printer.out(PimdirMailboxRenameOutput {
             id: renamed.mailbox.unwrap_or_else(|| mailbox.clone()),

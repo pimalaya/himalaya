@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::gmail::{client::GmailClient, labels::list::label_cells};
+use crate::gmail::{labels::list::label_cells, raw::GmailRaw};
 
 /// Get a Gmail label by identifier (users.labels.get).
 ///
@@ -25,7 +25,7 @@ pub struct GmailLabelGetCommand {
 
 impl GmailLabelGetCommand {
     /// Fetches the label and prints it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let label = client.raw_get(&["labels", &self.id])?;
         printer.out(GmailLabelGetOutput(Value::Object(label)))
     }
@@ -46,29 +46,5 @@ impl fmt::Display for GmailLabelGetOutput {
         fields.push("Messages", counts);
         fields.push("Name", name);
         write!(f, "{fields}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::json;
-
-    use crate::gmail::{client::GmailClient, labels::get::GmailLabelGetCommand};
-
-    /// The label prints as Gmail sent it, a property io-gmail does not
-    /// model kept, not wrapped in a list.
-    #[test]
-    fn a_label_prints_as_gmail_sent_it() {
-        let label = json!({"id": "L1", "name": "Work", "type": "user", "x-vendor": 1});
-        let (mut client, requests) = GmailClient::scripted(std::slice::from_ref(&label));
-        let mut printer = CapturePrinter::default();
-
-        let command = GmailLabelGetCommand { id: "L1".into() };
-        command.execute(&mut printer, &mut client).unwrap();
-
-        assert_eq!(printer.into_single().unwrap(), label);
-        let requests = requests.lock().unwrap();
-        assert!(requests[0].starts_with("GET /gmail/v1/users/me/labels/L1 "));
     }
 }

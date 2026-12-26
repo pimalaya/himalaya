@@ -12,13 +12,14 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use io_jmap::{
+    client::JmapRun,
     rfc8620::{JMAP_CORE_CAPABILITY, request::JmapRequest},
     rfc8621::JMAP_MAIL_CAPABILITY,
 };
 use pimalaya_cli::{printer::Printer, session::check_stdin};
 use serde_json::{Map, Value, json};
 
-use crate::{error::ErrorCode, jmap::client::JmapClient, raw_json::RawJsonOutput};
+use crate::{error::code::ErrorCode, jmap::cli::JmapRaw, raw::json::RawJsonOutput};
 
 /// Send a raw JMAP request and print the raw JMAP response.
 ///
@@ -37,7 +38,7 @@ pub struct JmapRequestCommand {
 
 impl JmapRequestCommand {
     /// Sends the request and prints the raw response.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let map = read_object(self.body)?;
 
         let using = match map.get("using") {
@@ -61,7 +62,7 @@ impl JmapRequestCommand {
             method_calls,
             created_ids: None,
         };
-        let response = client.send_raw(request)?;
+        let response = client.app.jmap_raw(client.state, request)?;
 
         let response = json!({
             "methodResponses": response.method_responses,

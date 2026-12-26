@@ -1,0 +1,151 @@
+display-name = "Me"
+downloads-dir = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/dl"
+
+[accounts.md]
+email = "me@example.org"
+default = true
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/md"
+mailbox.alias.sent = "Sent"
+mailbox.alias.drafts = "Drafts"
+mailbox.alias.trash = "Trash"
+envelope.list.datetime-local-tz = false
+
+[accounts.mdbare]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/md"
+
+[accounts.pp]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/pp"
+maildir.layout = "maildir++"
+envelope.list.datetime-local-tz = false
+
+[accounts.mdkw]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/md"
+maildir.keywords.dovecot = true
+envelope.list.datetime-local-tz = false
+
+[accounts.mdhdr]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/md"
+maildir.keywords.header = "x-keywords"
+envelope.list.datetime-local-tz = false
+
+[accounts.mdinbox]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/md"
+mailbox.alias.inbox = "Work"
+envelope.list.datetime-local-tz = false
+
+[accounts.mdalias]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/md"
+mailbox.alias.sent = "Work"
+mailbox.alias.trash = "Archive"
+mailbox.alias.boss = "Work"
+envelope.list.datetime-local-tz = false
+envelope.list.page-size = 3
+
+[accounts.mdsmtp]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/md"
+smtp.server = "smtp://127.0.0.1:1"
+
+[accounts.mdmissing]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/nowhere"
+
+[accounts.mdlocked]
+email = "me@example.org"
+maildir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/locked/md"
+
+[accounts.mbox]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/root"
+mbox.inbox = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/spool"
+mailbox.alias.sent = "Sent"
+mailbox.alias.drafts = "Drafts"
+mailbox.alias.trash = "Trash"
+envelope.list.datetime-local-tz = false
+
+[accounts.mboxbare]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/root"
+mbox.inbox = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/spool"
+
+[accounts.mboxo]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/root"
+mbox.inbox = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/spool"
+mbox.format = "mboxo"
+mailbox.alias.trash = "Trash"
+
+[accounts.mboxcl2]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/root"
+mbox.inbox = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/spool"
+mbox.format = "mboxcl2"
+mailbox.alias.trash = "Trash"
+
+[accounts.mboxcl]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/root"
+mbox.inbox = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/spool"
+mbox.format = "mboxcl"
+mbox.lock.dotlock = false
+
+[accounts.mboxalias]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/root"
+mbox.inbox = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/spool"
+mailbox.alias.sent = "Work"
+mailbox.alias.trash = "Archive"
+envelope.list.datetime-local-tz = false
+envelope.list.page-size = 3
+
+[accounts.mboxtb]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/mbox/root"
+mbox.thunderbird = true
+envelope.list.datetime-local-tz = false
+
+[accounts.mboxmissing]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/nowhere"
+
+[accounts.mboxlocked]
+email = "me@example.org"
+mbox.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/locked/mbox"
+mbox.inbox = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/locked/mbox/spool"
+
+[accounts.pd]
+email = "me@example.org"
+pimdir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/pd"
+mailbox.alias.sent = "imap/Sent"
+envelope.list.datetime-local-tz = false
+
+[accounts.pdbare]
+email = "me@example.org"
+pimdir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/pdbare"
+envelope.list.datetime-local-tz = false
+
+[accounts.pdalias]
+email = "me@example.org"
+pimdir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/pd"
+mailbox.alias.sent = "imap/Work"
+mailbox.alias.boss = "imap/Work"
+envelope.list.datetime-local-tz = false
+envelope.list.page-size = 3
+
+[accounts.pdmissing]
+email = "me@example.org"
+pimdir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/nowhere"
+
+[accounts.pdother]
+email = "me@example.org"
+pimdir.root = "/tmp/claude-1000/s/000664943403/scratchpad/parity/run/pd"
+pimdir.account = "other"
+
+[accounts.empty]
+email = "a@example.org"

@@ -4,19 +4,15 @@
 
 use std::fmt;
 
-use anyhow::Result;
 use chrono::{DateTime, Utc};
 use clap::{ArgGroup, Parser};
-use pimalaya_cli::printer::Printer;
+use io_pim::mail::vacation::PimVacationPatch;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{
-    account::context::Account,
-    unified::{
-        email::vacation::{Vacation, VacationPatch, parse_date},
-        vacation::{cli::VacationClient, get::vacation_fields},
-    },
+use crate::unified::{
+    email::vacation::{Vacation, parse_date},
+    vacation::get::vacation_fields,
 };
 
 /// Change the auto-reply, then print it as it stands.
@@ -89,21 +85,9 @@ pub struct VacationSetCommand {
 }
 
 impl VacationSetCommand {
-    /// Applies the changes and prints the auto-reply as it then stands.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        _account: &mut Account,
-        client: VacationClient<'_>,
-    ) -> Result<()> {
-        printer.out(VacationSetOutput {
-            vacation: client.set(self.patch())?,
-        })
-    }
-
     /// The change the flags ask for: a setter sets its field, its `--no-`
     /// clears it, neither leaves it.
-    fn patch(self) -> VacationPatch {
+    pub fn patch(self) -> PimVacationPatch {
         fn field<T>(value: Option<T>, clear: bool) -> Option<Option<T>> {
             value.map(Some).or(clear.then_some(None))
         }
@@ -114,10 +98,10 @@ impl VacationSetCommand {
             _ => None,
         };
 
-        VacationPatch {
+        PimVacationPatch {
             enabled,
-            from: field(self.from, self.no_from),
-            to: field(self.to, self.no_to),
+            start: field(self.from, self.no_from),
+            end: field(self.to, self.no_to),
             subject: field(self.subject, self.no_subject),
             text: field(self.text, self.no_text),
             html: field(self.html, self.no_html),
@@ -142,10 +126,11 @@ impl fmt::Display for VacationSetOutput {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use io_pim::mail::vacation::PimVacationPatch;
 
     use crate::unified::vacation::set::VacationSetCommand;
 
-    fn patch(args: &[&str]) -> crate::unified::email::vacation::VacationPatch {
+    fn patch(args: &[&str]) -> PimVacationPatch {
         let args = ["set"].iter().chain(args);
         VacationSetCommand::try_parse_from(args).unwrap().patch()
     }
@@ -158,8 +143,8 @@ mod tests {
 
         assert_eq!(patch.subject, Some(None));
         assert_eq!(patch.text, Some(Some(String::from("away"))));
-        assert_eq!(patch.to, Some(None));
-        assert_eq!(patch.from, None);
+        assert_eq!(patch.end, Some(None));
+        assert_eq!(patch.start, None);
         assert_eq!(patch.html, None);
         assert_eq!(patch.enabled, None);
     }

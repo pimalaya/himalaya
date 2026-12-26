@@ -4,16 +4,14 @@
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_pimdir::client::pim::PimdirPimSession;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
-    pimdir::{
-        client::PimdirClient,
-        queue::{
-            cancel::PimdirQueueCancelCommand, list::PimdirQueueListCommand,
-            show::PimdirQueueShowCommand,
-        },
+    account::Account,
+    pimdir::queue::{
+        cancel::PimdirQueueCancelCommand, list::PimdirQueueListCommand,
+        show::PimdirQueueShowCommand,
     },
 };
 
@@ -40,12 +38,12 @@ impl PimdirQueueCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         match self {
-            Self::List(cmd) => cmd.execute(printer, account, client),
-            Self::Show(cmd) => cmd.execute(printer, client),
-            Self::Cancel(cmd) => cmd.execute(printer, client),
+            Self::List(cmd) => cmd.execute(printer, account, pim),
+            Self::Show(cmd) => cmd.execute(printer, pim),
+            Self::Cancel(cmd) => cmd.execute(printer, pim),
         }
     }
 }

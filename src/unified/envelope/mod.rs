@@ -5,4 +5,5 @@
 
 pub mod cli;
 pub mod list;
+pub mod output;
 pub mod search;

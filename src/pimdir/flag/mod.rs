@@ -14,13 +14,13 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use clap::Parser;
+use io_pimdir::client::pim::mail::PimdirFlagged;
 use pimalaya_cli::{error::CodedError, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    error::{ErrorCode, message_not_found},
-    pimdir::backend::PimdirFlagged,
+    error::code::{ErrorCode, message_not_found},
     unified::{
         email::flag::{Flag, IanaFlag, classify_iana},
         flag::arg::MessageIdsArg,

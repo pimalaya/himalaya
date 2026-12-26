@@ -6,8 +6,8 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
 use io_imap::{
+    client::ImapRun,
     rfc3501::append::ImapMessageAppendOptions,
     types::{IntoStatic, flag::Flag, mailbox::Mailbox},
 };
@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    imap::{client::ImapClient, mailbox::arg::MailboxNameArg, outcome},
+    imap::{cli::ImapRaw, mailbox::arg::MailboxNameArg, output},
     unified::message::arg::MessageArg,
 };
 
@@ -45,7 +45,7 @@ pub struct ImapMessageSaveCommand {
 
 impl ImapMessageSaveCommand {
     /// Appends the message to the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox: Mailbox<'static> = self.mailbox.inner.try_into()?;
         let message = self.message.parse()?;
 
@@ -57,7 +57,9 @@ impl ImapMessageSaveCommand {
             .collect::<Result<_, _>>()?;
 
         let result = client
-            .append(
+            .app
+            .imap_message_append(
+                client.session,
                 mailbox,
                 &message,
                 ImapMessageAppendOptions {
@@ -73,7 +75,7 @@ impl ImapMessageSaveCommand {
                 exists,
             });
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 

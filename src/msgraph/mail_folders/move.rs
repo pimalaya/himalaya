@@ -4,9 +4,10 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, utils::id::IdReceipt};
 
 /// Move a Microsoft Graph mail folder into another folder (`POST
 /// /me/mailFolders/{id}/move`).
@@ -22,9 +23,10 @@ pub struct MsgraphMailFolderMoveCommand {
 
 impl MsgraphMailFolderMoveCommand {
     /// Moves the folder into the destination one.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
         let folder = client
-            .mail_folder_move(&self.id, &self.destination)?
+            .app
+            .msgraph_mail_folder_move(client.session, &self.id, &self.destination)?
             .response;
 
         printer.out(IdReceipt {

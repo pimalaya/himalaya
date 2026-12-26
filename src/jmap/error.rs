@@ -8,7 +8,7 @@ use std::fmt;
 
 use anyhow::Error;
 use io_jmap::{
-    client::JmapClientStdError,
+    client::error::JmapClientError,
     rfc8620::{
         blob_download::JmapBlobDownloadError,
         blob_upload::JmapBlobUploadError,
@@ -29,10 +29,7 @@ use io_jmap::{
 use pimalaya_cli::sanitize;
 use serde::Serialize;
 
-use crate::{
-    error::{ErrorCode, ItemError},
-    refusal::Refusal,
-};
+use crate::error::{code::ErrorCode, item::ItemError, refusal::Refusal};
 
 /// Returns the optional human-readable description carried by a JMAP set error.
 pub trait JmapSetError {
@@ -155,11 +152,11 @@ pub(crate) fn refusal(cause: &(dyn std::error::Error + 'static)) -> Option<Refus
 fn unwrapped<'a>(
     cause: &'a (dyn std::error::Error + 'static),
 ) -> &'a (dyn std::error::Error + 'static) {
-    match cause.downcast_ref::<JmapClientStdError>() {
-        Some(JmapClientStdError::Send(err)) => err,
-        Some(JmapClientStdError::SessionGet(err)) => err,
-        Some(JmapClientStdError::BlobUpload(err)) => err,
-        Some(JmapClientStdError::BlobDownload(err)) => err,
+    match cause.downcast_ref::<JmapClientError>() {
+        Some(JmapClientError::Send(err)) => err,
+        Some(JmapClientError::SessionGet(err)) => err,
+        Some(JmapClientError::BlobUpload(err)) => err,
+        Some(JmapClientError::BlobDownload(err)) => err,
         _ => cause,
     }
 }
@@ -219,12 +216,6 @@ pub fn format_set_error<E: JmapSetError>(err: &E) -> String {
     }
 
     sanitize::text(&msg).into_owned()
-}
-
-/// The item error of the email `id` a set refused, coded by its type
-/// (RFC 8620 §5.3, RFC 8621 §4.6), the type kept in `sources`.
-pub fn set_item_error(id: &str, err: &JmapEmailSetItemError) -> ItemError {
-    item_error(id, err, Some(ErrorCode::MessageNotFound))
 }
 
 /// The item error of the object `id` a set refused, coded by its type, a
@@ -487,14 +478,27 @@ impl JmapSetError for JmapEmailSubmissionSetItemError {
 mod tests {
     use anyhow::Error;
     use io_jmap::{
-        rfc8620::{error::JmapMethodError, get::JmapGetError, send::JmapSendError},
-        rfc8621::{email::get::JmapEmailGetError, mailbox::set::JmapMailboxSetItemError},
+        client::error::JmapClientError,
+        rfc8620::{
+            error::{JmapMethodError, JmapRequestError},
+            get::JmapGetError,
+            send::JmapSendError,
+            set::JmapSetError,
+        },
+        rfc8621::{
+            email::{get::JmapEmailGetError, set::JmapEmailSetError},
+            mailbox::set::JmapMailboxSetItemError,
+        },
     };
     use serde_json::json;
 
     use crate::{
-        error::{self, ErrorCode},
-        jmap::error::set_error,
+        error::{
+            code::ErrorCode,
+            refusal::{Refusal, refusal_of},
+            report,
+        },
+        jmap::error::{format_set_error, refusal, set_error},
     };
 
     /// A whole refusal is coded by HTTP status or method error, through the
@@ -502,20 +506,20 @@ mod tests {
     #[test]
     fn a_whole_refusal_is_coded() {
         let code = |err: JmapEmailGetError| {
-            error::code(&Error::from(err).context("Cannot read the message"))
+            report::code(&Error::from(err).context("Cannot read the message"))
         };
 
-        let throttled = JmapEmailGetError::Send(JmapSendError::HttpStatus(429));
+        let throttled = JmapEmailGetError::Get(JmapGetError::Send(JmapSendError::HttpStatus(429)));
         assert_eq!(code(throttled), Some(ErrorCode::RateLimited));
 
-        let denied = JmapEmailGetError::Send(JmapSendError::HttpStatus(403));
+        let denied = JmapEmailGetError::Get(JmapGetError::Send(JmapSendError::HttpStatus(403)));
         assert_eq!(code(denied), Some(ErrorCode::PermissionDenied));
 
         let forbidden = JmapMethodError::Forbidden { description: None };
         let forbidden = JmapEmailGetError::Get(JmapGetError::Method(forbidden));
         assert_eq!(code(forbidden), Some(ErrorCode::PermissionDenied));
 
-        let failed = JmapEmailGetError::Send(JmapSendError::HttpStatus(500));
+        let failed = JmapEmailGetError::Get(JmapGetError::Send(JmapSendError::HttpStatus(500)));
         assert_eq!(code(failed), None);
     }
 
@@ -526,7 +530,7 @@ mod tests {
         let code = |kind: &str| {
             let err: JmapMailboxSetItemError =
                 serde_json::from_value(json!({"type": kind})).unwrap();
-            error::code(&set_error(
+            report::code(&set_error(
                 String::from("Create JMAP mailbox `X` error"),
                 &err,
             ))
@@ -536,5 +540,67 @@ mod tests {
         assert_eq!(code("overQuota"), Some(ErrorCode::QuotaExceeded));
         assert_eq!(code("rateLimit"), Some(ErrorCode::RateLimited));
         assert_eq!(code("invalidProperties"), None);
+    }
+
+    /// A method error the server answers a command with is its refusal,
+    /// by type and description, under no HTTP status.
+    #[test]
+    fn a_method_error_is_the_result() {
+        let method = JmapMethodError::InvalidArguments {
+            description: Some(String::from("Bad id")),
+            arguments: Vec::new(),
+        };
+        let err = JmapEmailSetError::Set(JmapSetError::Method(method));
+        let err = Error::from(JmapClientError::from(err));
+
+        let expected = Refusal {
+            status: None,
+            reason: Some(String::from("invalidArguments")),
+            message: String::from("Bad id"),
+            code: None,
+            retry_after: None,
+        };
+        assert_eq!(refusal_of(&[refusal], &err), Some(expected));
+    }
+
+    /// A create the server refuses is the command's refusal, coded by its
+    /// type.
+    #[test]
+    fn a_refused_create_is_the_result() {
+        let err: JmapMailboxSetItemError =
+            serde_json::from_value(json!({"type": "forbidden"})).unwrap();
+        let message = format!(
+            "Create JMAP mailbox `Archive` error{}",
+            format_set_error(&err)
+        );
+        let err = set_error(message, &err);
+
+        let refused = refusal_of(&[refusal], &err).unwrap();
+        assert_eq!(refused.reason.as_deref(), Some("forbidden"));
+        assert_eq!(refused.code, Some(ErrorCode::PermissionDenied));
+    }
+
+    /// A request the server refuses whole (RFC 8620 section 3.6.1) is the
+    /// refusal of `jmap request`, by status, problem type and detail.
+    #[test]
+    fn a_request_refused_whole_is_the_result() {
+        let detail = "Invalid or unknown capabilities: urn:bogus";
+        let problem = JmapRequestError::UnknownCapability {
+            detail: Some(String::from(detail)),
+        };
+        let err = JmapSendError::Request {
+            status: 400,
+            error: problem,
+        };
+        let err = Error::from(JmapClientError::from(err));
+
+        let expected = Refusal {
+            status: Some(400),
+            reason: Some(String::from("unknownCapability")),
+            message: String::from(detail),
+            code: None,
+            retry_after: None,
+        };
+        assert_eq!(refusal_of(&[refusal], &err), Some(expected));
     }
 }

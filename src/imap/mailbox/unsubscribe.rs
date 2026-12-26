@@ -4,13 +4,13 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
+use io_imap::client::ImapRun;
 use pimalaya_cli::printer::Printer;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     mailbox::arg::MailboxNameArg,
-    outcome::{self, ImapMailboxOutput},
+    output::{self, ImapMailboxOutput},
 };
 
 /// Unsubscribe from the given mailbox (UNSUBSCRIBE, RFC 3501).
@@ -22,18 +22,19 @@ pub struct ImapMailboxUnsubscribeCommand {
 
 impl ImapMailboxUnsubscribeCommand {
     /// Unsubscribes from the mailbox.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let name = self.mailbox_name.inner;
         let mailbox = name.clone().try_into()?;
 
         let result = client
-            .unsubscribe(mailbox)
+            .app
+            .imap_mailbox_unsubscribe(client.session, mailbox)
             .map_err(Into::into)
             .map(|()| ImapMailboxOutput {
                 mailbox: name,
                 done: "IMAP mailbox successfully unsubscribed",
             });
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }

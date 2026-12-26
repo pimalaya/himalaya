@@ -7,12 +7,13 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_pimdir::codec;
+use io_pim_backends::BackendKind;
+use io_pimdir::{client::pim::PimdirPimSession, codec};
 use pimalaya_cli::{columns::Columns, listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{account::context::Account, pimdir::client::PimdirClient, unified::backend::Backend};
+use crate::{account::Account, pimdir::store};
 
 /// Report what the local pimdir store holds of the account.
 ///
@@ -44,9 +45,9 @@ impl PimdirStatusCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
-        let mut status = client.status()?;
+        let mut status = store::status(pim)?;
         status.name = account.name().to_string();
         printer.out(status)
     }
@@ -129,7 +130,7 @@ pub struct PimdirRefusedStatus {
 
 impl fmt::Display for PimdirStatusOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.name, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.name, Some(BackendKind::Pimdir.name()));
 
         match &self.account {
             Some(account) => listing.head("Store account", account),

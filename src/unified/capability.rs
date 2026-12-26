@@ -1,1106 +1,86 @@
 //! # Capabilities
 //!
-//! What each backend serves of the unified API, and which configured
-//! transport answers each unified verb for an account.
+//! Which backend of an account answers each unified verb, and the
+//! `--help` footer of each unified leaf.
 //!
-//! The names and levels follow pimdir STORAGE Annex B without its domain
-//! word: himalaya's `message.move` is pimdir's `mail.message.move`. A
-//! backend declares a capability only when it gives the result every
-//! other declarer gives; a different result stays protocol-specific.
+//! The capabilities, their levels and the search options are io-pim's
+//! ([`PimCapability`], [`PimSupport`]), named after pimdir STORAGE Annex
+//! B without its domain word: himalaya's `message.move` is pimdir's
+//! `mail.message.move`.
 //!
-//! Two tiers decide. The static tier, the tables below, is known without
-//! connecting, so a verb a backend cannot serve fails before credentials,
-//! TLS or authentication. A row [`Support::Server`] leaves the answer to
-//! what the server advertises once connected, the adapter refusing then.
+//! Each backend declares the rows it serves; the build's backends hold
+//! the rows of those it compiles.
 //!
-//! The tables are plain data compiled into every build, compiled-out
-//! backends included, so the `--help` they annotate reads the same in
-//! every build.
+//! A verb runs on the first backend of the account serving it, io-pim's
+//! routing ([`Routing`]); its arguments are checked against that backend.
+//!
+//! Two tiers decide. The static tier, the declared rows, is known without
+//! connecting, so a verb no backend serves fails before credentials, TLS
+//! or authentication.
+//!
+//! A row [`PimSupport::Server`] leaves the answer to what the server
+//! advertises once connected, the binding refusing then.
+//!
+//! A backend this build leaves out declares nothing: the `--help` names it
+//! with the feature building it.
 
-#![cfg_attr(not(any(backend, feature = "smtp")), allow(dead_code))]
-
-use std::fmt;
+#![cfg_attr(not(unified), allow(dead_code))]
 
 use anyhow::Result;
+use io_pim::capability::{PimCapability, PimSearchOption, PimSupport, pim_capability_support};
+#[cfg(unified)]
+use io_pim::{backends::PimBackends, capability::PimCapabilities, endpoint::PimSupports};
+#[cfg(unified)]
+use io_pim_backends::Backend;
+use io_pim_backends::BackendKind;
 use io_pimdir::search::query::PimdirQueryPredicate;
 use pimalaya_cli::{capability::CapabilityLevel, error::CodedError};
 
-use crate::{config::AccountConfig, error::ErrorCode, unified::backend::Backend};
+#[cfg(unified)]
+use crate::config::pim::AccountBackends;
+use crate::{config::account::AccountConfig, error::code::ErrorCode, unified::backend::COMPILED};
 
-use Capability as C;
-use SearchOption as O;
-use Support::{Full, None as Not, Partial, Server};
-
-/// A unified capability, named by [`Capability::name`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Capability {
-    /// Listing the mailboxes.
-    MailboxList,
-    /// Creating a mailbox, at the top or under another.
-    MailboxCreate,
-    /// Renaming a mailbox, its parent kept.
-    MailboxRename,
-    /// Deleting a mailbox and the messages it holds.
-    MailboxDelete,
-    /// Listing a mailbox's envelopes.
-    EnvelopeList,
-    /// Searching a mailbox with the unified query.
-    EnvelopeSearch,
-    /// One clause or sort key of the unified query.
-    Search(SearchOption),
-    /// Reading a message.
-    MessageRead,
-    /// Listing and downloading a message's attachments.
-    AttachmentList,
-    /// Adding a message to a mailbox.
-    MessageAdd,
-    /// Copying messages to another mailbox.
-    MessageCopy,
-    /// Moving messages to another mailbox.
-    MessageMove,
-    /// Removing messages for good.
-    MessageRemove,
-    /// Moving messages to the trash.
-    MessageTrash,
-    /// Adding and removing `\Seen`.
-    FlagsSeen,
-    /// Adding and removing `\Answered`.
-    FlagsAnswered,
-    /// Adding and removing `\Flagged`.
-    FlagsFlagged,
-    /// Adding and removing `\Draft`.
-    FlagsDraft,
-    /// Adding and removing `$Important` (RFC 8457).
-    FlagsImportant,
-    /// Adding and removing `$Junk`.
-    FlagsJunk,
-    /// Sending a message.
-    Submit,
-    /// Filing a copy of a sent message.
-    SubmitCopy,
-    /// Reading and setting the auto-reply.
-    Vacation,
-}
-
-/// A field or an order of the unified search query, an option of
-/// `envelope.search`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SearchOption {
-    Text,
-    Title,
-    Body,
-    From,
-    To,
-    Cc,
-    Bcc,
-    With,
-    IsRead,
-    IsFlagged,
-    IsAnswered,
-    IsDraft,
-    Tag,
-    HasAttachment,
-    Date,
-    DateInstant,
-    Mid,
-    SortNewestFirst,
-    SortOldestFirst,
-    SortTitle,
-    SortSender,
-    SortRelevance,
-}
-
-impl SearchOption {
-    /// Every option, in the order the help lists them.
-    pub const ALL: [Self; 22] = [
-        Self::Text,
-        Self::Title,
-        Self::Body,
-        Self::From,
-        Self::To,
-        Self::Cc,
-        Self::Bcc,
-        Self::With,
-        Self::IsRead,
-        Self::IsFlagged,
-        Self::IsAnswered,
-        Self::IsDraft,
-        Self::Tag,
-        Self::HasAttachment,
-        Self::Date,
-        Self::DateInstant,
-        Self::Mid,
-        Self::SortNewestFirst,
-        Self::SortOldestFirst,
-        Self::SortTitle,
-        Self::SortSender,
-        Self::SortRelevance,
-    ];
-
-    /// The option as io-pimdir names the predicate
-    /// (`PimdirQueryPredicate::name`), the orders prefixed `sort.`.
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::Title => "title",
-            Self::Body => "body",
-            Self::From => "from",
-            Self::To => "to",
-            Self::Cc => "cc",
-            Self::Bcc => "bcc",
-            Self::With => "with",
-            Self::IsRead => "is.read",
-            Self::IsFlagged => "is.flagged",
-            Self::IsAnswered => "is.answered",
-            Self::IsDraft => "is.draft",
-            Self::Tag => "tag",
-            Self::HasAttachment => "has.attachment",
-            Self::Date => "date",
-            Self::DateInstant => "date.instant",
-            Self::Mid => "mid",
-            Self::SortNewestFirst => "sort.newest-first",
-            Self::SortOldestFirst => "sort.oldest-first",
-            Self::SortTitle => "sort.title",
-            Self::SortSender => "sort.sender",
-            Self::SortRelevance => "sort.relevance",
-        }
-    }
-
-    /// The option a query term asks, `None` for a field no mail backend
-    /// serves (`kind:`, `status:`, `person:`, `location:`, ...).
-    pub fn of(predicate: &PimdirQueryPredicate) -> Option<Self> {
-        let name = predicate.name();
-        Self::ALL
-            .into_iter()
-            .take(17)
-            .find(|option| option.word() == name)
-    }
-}
-
-impl Capability {
-    /// The capability's name, pimdir's grammar without the domain word.
-    pub fn name(self) -> String {
-        match self {
-            Self::Search(option) => format!("envelope.search.{}", option.word()),
-            Self::MailboxList => "mailbox.list".into(),
-            Self::MailboxCreate => "mailbox.create".into(),
-            Self::MailboxRename => "mailbox.rename".into(),
-            Self::MailboxDelete => "mailbox.delete".into(),
-            Self::EnvelopeList => "envelope.list".into(),
-            Self::EnvelopeSearch => "envelope.search".into(),
-            Self::MessageRead => "message.read".into(),
-            Self::AttachmentList => "attachment.list".into(),
-            Self::MessageAdd => "message.add".into(),
-            Self::MessageCopy => "message.copy".into(),
-            Self::MessageMove => "message.move".into(),
-            Self::MessageRemove => "message.remove".into(),
-            Self::MessageTrash => "message.trash".into(),
-            Self::FlagsSeen => "flags.seen".into(),
-            Self::FlagsAnswered => "flags.answered".into(),
-            Self::FlagsFlagged => "flags.flagged".into(),
-            Self::FlagsDraft => "flags.draft".into(),
-            Self::FlagsImportant => "flags.important".into(),
-            Self::FlagsJunk => "flags.junk".into(),
-            Self::Submit => "submit".into(),
-            Self::SubmitCopy => "submit.copy".into(),
-            Self::Vacation => "vacation".into(),
-        }
-    }
-
-    /// The pimdir STORAGE Annex B name of a write, as a store's sources
-    /// declare it (`mailbox.` read as `collection.`, the trash a move).
-    ///
-    /// `None` for a read, answered locally, and an account feature, not held.
-    #[cfg(feature = "pimdir")]
-    pub fn annex_b_name(self) -> Option<&'static str> {
-        let name = match self {
-            Self::MailboxCreate => "collection.create",
-            Self::MailboxRename => "collection.rename",
-            Self::MailboxDelete => "collection.delete",
-            Self::MessageAdd => "mail.message.add",
-            Self::MessageCopy => "mail.message.copy",
-            Self::MessageMove | Self::MessageTrash => "mail.message.move",
-            Self::MessageRemove => "mail.message.remove",
-            Self::FlagsSeen => "mail.flags.seen",
-            Self::FlagsAnswered => "mail.flags.answered",
-            Self::FlagsFlagged => "mail.flags.flagged",
-            Self::FlagsDraft => "mail.flags.draft",
-            Self::FlagsImportant => "mail.flags.important",
-            Self::FlagsJunk => "mail.flags.junk",
-            Self::Submit => "mail.submit",
-            Self::SubmitCopy => "mail.submit.copy",
-            Self::MailboxList
-            | Self::EnvelopeList
-            | Self::EnvelopeSearch
-            | Self::Search(_)
-            | Self::MessageRead
-            | Self::AttachmentList
-            | Self::Vacation => return None,
-        };
-
-        Some(name)
-    }
-
-    /// Whether the sending transport answers it rather than the storage
-    /// backend.
-    fn sends(self) -> bool {
-        matches!(self, Self::Submit | Self::SubmitCopy)
-    }
-
-    /// Whether it is an account feature, answered by the first configured
-    /// backend serving it whatever the storage backend.
-    fn is_account_feature(self) -> bool {
-        matches!(self, Self::Vacation)
-    }
-}
-
-impl fmt::Display for Capability {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.name())
-    }
-}
-
-/// How well a backend serves a capability, pimdir's levels plus the one
-/// the server decides.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Support {
-    /// Served with the result every declarer gives.
-    Full,
-    /// Served, the detail saying what differs or is missing.
-    Partial(&'static str),
-    /// Served when the server advertises what it needs, the detail
-    /// saying what; refused once connected otherwise.
-    Server(&'static str),
-    /// Not served, the detail saying why and what serves it instead.
-    None(&'static str),
-}
-
-impl Support {
-    /// The level, as the help and `account capability` print it.
-    pub fn level(self) -> CapabilityLevel {
-        match self {
-            Self::Full => CapabilityLevel::Full,
-            Self::Partial(_) => CapabilityLevel::Partial,
-            Self::Server(_) => CapabilityLevel::Server,
-            Self::None(_) => CapabilityLevel::None,
-        }
-    }
-
-    /// What the level leaves out, `None` for a full one.
-    pub fn detail(self) -> Option<&'static str> {
-        match self {
-            Self::Full => None,
-            Self::Partial(detail) | Self::Server(detail) | Self::None(detail) => Some(detail),
-        }
-    }
-
-    /// Whether the capability is served at all, maybe in part.
-    pub fn is_served(self) -> bool {
-        !matches!(self, Self::None(_))
-    }
-}
-
-/// How a backend serves a capability as read at run time: what a pimdir
-/// store's sources declare, which its static row leaves to the store.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoreSupport {
-    /// The level, as [`Support::level`] gives it.
-    pub level: CapabilityLevel,
-    /// What the level leaves out, `None` for a full one.
-    pub detail: Option<String>,
-}
-
-impl From<Support> for StoreSupport {
-    fn from(support: Support) -> Self {
-        Self {
-            level: support.level(),
-            detail: support.detail().map(ToString::to_string),
-        }
-    }
-}
-
-/// One declared capability of a backend.
-type Row = (Capability, Support);
-
-/// What a backend declares, nothing for the ones serving no unified verb.
-pub fn declared(backend: Backend) -> &'static [Row] {
-    match backend {
-        Backend::Imap => IMAP,
-        Backend::Jmap => JMAP,
-        Backend::Gmail => GMAIL,
-        Backend::Msgraph => MSGRAPH,
-        Backend::Maildir => MAILDIR,
-        Backend::Mbox => MBOX,
-        Backend::Pimdir => PIMDIR,
-        Backend::Smtp => SMTP,
-        Backend::Auto | Backend::Sieve => &[],
-    }
-}
-
-/// How `backend` serves `capability`, `none` for a row it does not
-/// declare.
-pub fn support(backend: Backend, capability: Capability) -> Support {
-    declared(backend)
-        .iter()
-        .find(|(declared, _)| *declared == capability)
-        .map(|(_, support)| *support)
-        .unwrap_or(Support::None("not implemented"))
-}
+use PimCapability as C;
+use PimSearchOption as O;
 
 /// The storage backends, in the order an account's first configured
 /// one is picked: local before network.
-pub const STORAGE_ORDER: &[Backend] = &[
-    Backend::Maildir,
-    Backend::Mbox,
-    Backend::Pimdir,
-    Backend::Jmap,
-    Backend::Gmail,
-    Backend::Msgraph,
-    Backend::Imap,
+pub const STORAGE_ORDER: &[BackendKind] = &[
+    BackendKind::Maildir,
+    BackendKind::Mbox,
+    BackendKind::Pimdir,
+    BackendKind::Jmap,
+    BackendKind::Gmail,
+    BackendKind::Msgraph,
+    BackendKind::Imap,
 ];
 
-/// The storage backends that send mail themselves, the others sending
-/// over SMTP.
-const SENDING_STORAGE: &[Backend] = &[
-    Backend::Jmap,
-    Backend::Gmail,
-    Backend::Msgraph,
-    Backend::Pimdir,
+/// The backends serving the unified commands, in the order the help lists
+/// them.
+const UNIFIED: &[BackendKind] = &[
+    BackendKind::Imap,
+    BackendKind::Jmap,
+    BackendKind::Gmail,
+    BackendKind::Msgraph,
+    BackendKind::Maildir,
+    BackendKind::Mbox,
+    BackendKind::Pimdir,
+    BackendKind::Smtp,
 ];
-
-/// The transports an account's unified verbs resolve to.
-///
-/// The verbs exchanging ids (mailbox, envelope, message, flag,
-/// attachment) all resolve to the one storage backend, so an id one
-/// returns is valid in the others; sending resolves on its own.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Resolution {
-    /// The account's name, for the errors.
-    pub account: String,
-    /// The `--backend` filter it was resolved under.
-    pub filter: Backend,
-    /// The storage backend, the first of [`STORAGE_ORDER`] configured and
-    /// allowed.
-    pub storage: Option<Backend>,
-    /// The sending transport: the storage backend when it sends, else
-    /// SMTP when configured and allowed.
-    pub sender: Option<Backend>,
-    /// The first [`STORAGE_ORDER`] backend configured, allowed and serving
-    /// the account's features, else the storage backend, which refuses.
-    pub features: Option<Backend>,
-    /// Whether a Maildir keeps keywords, in its dovecot-keywords file:
-    /// `maildir.keywords.dovecot`, the header mode reading only.
-    pub maildir_keywords: bool,
-}
-
-impl Resolution {
-    /// Resolves an account's transports, reading only which blocks it
-    /// configures, so nothing connects.
-    pub fn of(account: &str, config: &AccountConfig, filter: Backend) -> Self {
-        let storage = STORAGE_ORDER
-            .iter()
-            .copied()
-            .find(|backend| allows(filter, *backend) && configures(config, *backend));
-
-        let sender = match storage {
-            Some(storage) if SENDING_STORAGE.contains(&storage) => Some(storage),
-            _ if allows(filter, Backend::Smtp) && configures(config, Backend::Smtp) => {
-                Some(Backend::Smtp)
-            }
-            _ => None,
-        };
-
-        let features = STORAGE_ORDER
-            .iter()
-            .copied()
-            .find(|backend| {
-                allows(filter, *backend)
-                    && configures(config, *backend)
-                    && support(*backend, Capability::Vacation).is_served()
-            })
-            .or(storage);
-
-        #[cfg(feature = "maildir")]
-        let maildir_keywords = config
-            .maildir
-            .as_ref()
-            .is_some_and(|maildir| maildir.keywords.dovecot);
-        #[cfg(not(feature = "maildir"))]
-        let maildir_keywords = false;
-
-        Self {
-            account: account.to_string(),
-            filter,
-            storage,
-            sender,
-            features,
-            maildir_keywords,
-        }
-    }
-
-    /// The transport answering `capability`, `None` when none is
-    /// configured.
-    pub fn transport(&self, capability: Capability) -> Option<Backend> {
-        if capability.sends() {
-            self.sender
-        } else if capability.is_account_feature() {
-            self.features
-        } else {
-            self.storage
-        }
-    }
-
-    /// How the account serves `capability`, `none` when no transport
-    /// answers it.
-    pub fn support(&self, capability: Capability) -> Support {
-        match self.transport(capability) {
-            Some(backend) => self.backend_support(backend, capability),
-            None => Support::None("no transport"),
-        }
-    }
-
-    /// Refuses the first of `capabilities` the account does not serve.
-    ///
-    /// A search option is refused as a search, under `search-unsupported`,
-    /// any other capability under `capability-missing`.
-    pub fn require(&self, capabilities: &[Capability]) -> Result<()> {
-        for capability in capabilities {
-            let Some(backend) = self.transport(*capability) else {
-                return Err(self.no_transport(*capability));
-            };
-
-            let Support::None(detail) = self.backend_support(backend, *capability) else {
-                continue;
-            };
-
-            if let Capability::Search(option) = capability {
-                let word = option.word();
-                let message = format!("Cannot search `{word}` over {backend}: {detail}");
-                return Err(CodedError::new(ErrorCode::SearchUnsupported, message).into());
-            }
-
-            let account = &self.account;
-            let message =
-                format!("Account `{account}` cannot `{capability}` over {backend}: {detail}");
-            return Err(missing(message));
-        }
-
-        Ok(())
-    }
-
-    /// Refuses `--no-save` when the transport files every sent message
-    /// itself, which would keep a copy anyway.
-    pub fn require_no_copy(&self) -> Result<()> {
-        let Some(backend) = self.sender.filter(|b| FILES_SENT_COPY.contains(b)) else {
-            return Ok(());
-        };
-
-        let account = &self.account;
-        let detail = "it files every message it sends in its sent mailbox itself";
-        Err(missing(format!(
-            "Account `{account}` cannot send keeping no copy (`--no-save`) over {backend}: {detail}"
-        )))
-    }
-
-    /// How `backend` serves `capability` for this account: its row, the
-    /// Maildir keyword rows read from the account's configuration.
-    fn backend_support(&self, backend: Backend, capability: Capability) -> Support {
-        let keyword = matches!(
-            capability,
-            Capability::FlagsImportant | Capability::FlagsJunk
-        );
-        if backend == Backend::Maildir && keyword && !self.maildir_keywords {
-            return Support::None(MAILDIR_NO_KEYWORD);
-        }
-        support(backend, capability)
-    }
-
-    /// The refusal of a capability no configured transport answers.
-    fn no_transport(&self, capability: Capability) -> anyhow::Error {
-        let account = &self.account;
-        let kind = if capability.sends() {
-            "sending backend (JMAP, Gmail, Graph, pimdir or SMTP)"
-        } else if capability.is_account_feature() {
-            "backend serving it"
-        } else {
-            "storage backend"
-        };
-        let filter = match self.filter {
-            Backend::Auto => String::new(),
-            filter => format!(" that `--backend {filter}` allows"),
-        };
-
-        missing(format!(
-            "Account `{account}` cannot `{capability}`: it configures no {kind}{filter}"
-        ))
-    }
-}
-
-/// A refusal under `capability-missing`, raised by the resolver up front
-/// or by an adapter once the server said what it lacks.
-pub fn missing(message: impl Into<String>) -> anyhow::Error {
-    CodedError::new(ErrorCode::CapabilityMissing, message.into()).into()
-}
-
-/// Whether `--backend` lets `backend` serve a unified verb.
-fn allows(filter: Backend, backend: Backend) -> bool {
-    filter == Backend::Auto || filter == backend
-}
-
-/// Whether the account configures `backend`, always `false` for one
-/// this build compiles out.
-#[cfg_attr(
-    not(all(
-        feature = "imap",
-        feature = "jmap",
-        feature = "gmail",
-        feature = "msgraph",
-        feature = "maildir",
-        feature = "mbox",
-        feature = "pimdir",
-        feature = "smtp"
-    )),
-    allow(unused_variables)
-)]
-fn configures(config: &AccountConfig, backend: Backend) -> bool {
-    match backend {
-        #[cfg(feature = "imap")]
-        Backend::Imap => config.imap.is_some(),
-        #[cfg(feature = "jmap")]
-        Backend::Jmap => config.jmap.is_some(),
-        #[cfg(feature = "gmail")]
-        Backend::Gmail => config.gmail.is_some(),
-        #[cfg(feature = "msgraph")]
-        Backend::Msgraph => config.msgraph.is_some(),
-        #[cfg(feature = "maildir")]
-        Backend::Maildir => config.maildir.is_some(),
-        #[cfg(feature = "mbox")]
-        Backend::Mbox => config.mbox.is_some(),
-        #[cfg(feature = "pimdir")]
-        Backend::Pimdir => config.pimdir.is_some(),
-        #[cfg(feature = "smtp")]
-        Backend::Smtp => config.smtp.is_some(),
-        _ => false,
-    }
-}
-
-/// What a copy is on the backends where it is one message in two
-/// mailboxes.
-const COPY_SHARED: &str = "the message is added to the target mailbox rather than duplicated, so \
-     both share flags, and deleting one deletes both";
-
-/// What the backends finding the trash by alias alone need.
-const TRASH_ALIAS: &str =
-    "finds the trash through `mailbox.alias.trash` alone, the backend marking none";
-
-/// What deleting a mailbox holding others does on IMAP.
-const KEEPS_INFERIORS: &str = "a mailbox holding others is refused by the servers keeping inferior names (RFC 3501 section 6.3.4)";
-
-/// What deleting a mailbox holding others does in a local store.
-const LOCAL_INFERIORS: &str =
-    "a mailbox holding others is refused, naming them, rather than deleted with them";
-
-/// What a page-local sort leaves out.
-const PAGE_SORT: &str = "orders the fetched page only, the server answering in its own order";
-
-/// What a keyword flag needs on IMAP.
-const KEYWORD_PERMANENT: &str = "a keyword, kept only when the mailbox's `PERMANENTFLAGS` lists it or `\\*` (RFC 3501 section 7.1)";
-
-/// What a keyword flag is in a Maildir, the header mode only reading.
-const MAILDIR_KEYWORD: &str = "a keyword, kept only with `maildir.keywords.dovecot` on, in the dovecot-keywords file, which other readers may not see";
-
-/// Why a Maildir account without dovecot keywords refuses a keyword flag.
-const MAILDIR_NO_KEYWORD: &str =
-    "a keyword is kept only in the dovecot-keywords file; set `maildir.keywords.dovecot = true`";
 
 /// The sending backends filing every message they send in their sent
 /// mailbox themselves, so a send keeping no copy is one they cannot make.
-const FILES_SENT_COPY: &[Backend] = &[Backend::Msgraph];
-
-/// Why a mail store holds no auto-reply.
-const NO_VACATION: &str = "the auto-reply lives on the provider; configure its JMAP or Gmail block";
-
-/// The unified verbs every storage backend serves the same way.
-macro_rules! storage_rows {
-    ($($row:expr),* $(,)?) => {
-        &[
-            (C::MailboxList, Full),
-            (C::EnvelopeList, Full),
-            (C::MessageRead, Full),
-            (C::AttachmentList, Full),
-            (C::MessageMove, Full),
-            (C::FlagsSeen, Full),
-            (C::FlagsFlagged, Full),
-            $($row),*
-        ]
-    };
-}
-
-/// IMAP (RFC 3501).
-const IMAP: &[Row] = storage_rows![
-    (C::Search(O::Text), Partial(SUBSTRING)),
-    (C::Search(O::Title), Partial(SUBSTRING)),
-    (C::Search(O::Body), Partial(SUBSTRING)),
-    (C::Search(O::From), Partial(SUBSTRING)),
-    (C::Search(O::To), Partial(SUBSTRING)),
-    (C::Search(O::Cc), Partial(SUBSTRING)),
-    (C::Search(O::Bcc), Partial(SUBSTRING)),
-    (C::Search(O::With), Partial(SUBSTRING)),
-    (C::Search(O::IsRead), Full),
-    (C::Search(O::IsFlagged), Full),
-    (C::Search(O::IsAnswered), Full),
-    (C::Search(O::IsDraft), Full),
-    (C::Search(O::Tag), Full),
-    (
-        C::Search(O::HasAttachment),
-        Not("IMAP SEARCH has no attachment key")
-    ),
-    (C::Search(O::Date), Full),
-    (
-        C::Search(O::DateInstant),
-        Partial("on the chain of `and` from the root alone, the server comparing days")
-    ),
-    (
-        C::Search(O::Mid),
-        Partial(
-            "exact on the chain of `and` from the root, a substring match under `or` and `not`"
-        )
-    ),
-    (C::Search(O::SortNewestFirst), Full),
-    (C::Search(O::SortOldestFirst), Full),
-    (C::Search(O::SortTitle), Full),
-    (
-        C::Search(O::SortSender),
-        Partial("by the mailbox of the first `From:` address (RFC 5256)")
-    ),
-    (C::Search(O::SortRelevance), Not(NO_RANK)),
-    (
-        C::EnvelopeSearch,
-        Partial(
-            "text as the server matches it: RFC 3501 asks for a case-insensitive substring, some servers (Cyrus, Fastmail) match whole words"
-        )
-    ),
-    (C::MailboxCreate, Full),
-    (C::MailboxRename, Full),
-    (C::MailboxDelete, Partial(KEEPS_INFERIORS)),
-    (C::FlagsImportant, Server(KEYWORD_PERMANENT)),
-    (C::FlagsJunk, Server(KEYWORD_PERMANENT)),
-    (
-        C::Vacation,
-        Not(
-            "IMAP holds no auto-reply; `himalaya sieve` writes a vacation script (RFC 5230), which has no date window"
-        )
-    ),
-    (C::MessageAdd, Full),
-    (C::MessageCopy, Full),
-    (
-        C::MessageRemove,
-        Server(
-            "UIDPLUS (RFC 4315) removes them; without it they are flagged `\\Deleted`, the expunge left owing"
-        )
-    ),
-    (
-        C::MessageTrash,
-        Server("`mailbox.alias.trash`, else the mailbox the server marks `\\Trash` (RFC 6154)")
-    ),
-    (C::FlagsAnswered, Full),
-    (C::FlagsDraft, Full),
-];
-
-/// JMAP (RFC 8620, RFC 8621).
-const JMAP: &[Row] = storage_rows![
-    (C::Search(O::Text), Partial(JMAP_TEXT)),
-    (C::Search(O::Title), Partial(JMAP_TEXT)),
-    (C::Search(O::Body), Partial(JMAP_TEXT)),
-    (C::Search(O::From), Partial(JMAP_TEXT)),
-    (C::Search(O::To), Partial(JMAP_TEXT)),
-    (C::Search(O::Cc), Partial(JMAP_TEXT)),
-    (C::Search(O::Bcc), Partial(JMAP_TEXT)),
-    (C::Search(O::With), Partial(JMAP_TEXT)),
-    (C::Search(O::IsRead), Full),
-    (C::Search(O::IsFlagged), Full),
-    (C::Search(O::IsAnswered), Full),
-    (C::Search(O::IsDraft), Full),
-    (C::Search(O::Tag), Full),
-    (C::Search(O::HasAttachment), Full),
-    (C::Search(O::Date), Partial(JMAP_DATE)),
-    (C::Search(O::DateInstant), Partial(JMAP_DATE)),
-    (
-        C::Search(O::Mid),
-        Not("io-jmap has no `header` condition yet")
-    ),
-    (C::Search(O::SortNewestFirst), Full),
-    (C::Search(O::SortOldestFirst), Full),
-    (C::Search(O::SortTitle), Full),
-    (C::Search(O::SortSender), Full),
-    (C::Search(O::SortRelevance), Not(NO_RANK)),
-    (C::MailboxCreate, Full),
-    (C::MailboxRename, Full),
-    (
-        C::MailboxDelete,
-        Partial(
-            "a message also in another mailbox stays there, JMAP holding one message in several"
-        )
-    ),
-    (C::FlagsImportant, Full),
-    (C::FlagsJunk, Full),
-    (
-        C::Vacation,
-        Server("needs `urn:ietf:params:jmap:vacationresponse` in the session (RFC 8621 section 8)")
-    ),
-    (
-        C::EnvelopeSearch,
-        Partial(
-            "text matches as the server defines `text` and the header conditions (RFC 8621 section 4.4.1)"
-        )
-    ),
-    (C::MessageAdd, Full),
-    (C::MessageCopy, Partial(COPY_SHARED)),
-    (C::MessageRemove, Full),
-    (C::MessageTrash, Full),
-    (C::FlagsAnswered, Full),
-    (C::FlagsDraft, Full),
-    (
-        C::Submit,
-        Server("needs `urn:ietf:params:jmap:submission` in the session (RFC 8621 section 7)")
-    ),
-    (C::SubmitCopy, Full),
-];
-
-/// Where JMAP's date clauses differ.
-const JMAP_DATE: &str = "under `or` or `not`, compared with the received date rather than `Date:`";
-
-/// Where a server matching substrings differs from the words pimdir SEARCH
-/// matches (§8.5).
-const SUBSTRING: &str = "a substring as the server matches it, where the query matches whole words, a prefix sent as its stem and a phrase as one string; RFC 3501 asks for a case-insensitive substring, some servers (Cyrus, Fastmail) match whole words, so a prefix finds only the whole word there and a phrase its words in any order";
-
-/// Where JMAP's text conditions differ.
-const JMAP_TEXT: &str = "text as the server defines `text` and the header conditions (RFC 8621 section 4.4.1), often a substring, a prefix sent as its stem and a phrase as one string";
-
-/// Why Graph answers no instant, nor an amount back from now: the one
-/// refusal its capability check and its translation give.
-pub(crate) const GRAPH_DAYS: &str =
-    "Microsoft Graph search compares days alone; give a day (`date:2026-11-24..`) or `today`";
-
-/// Why Graph answers no flag.
-const GRAPH_FLAG: &str = "KQL has no flag property, and Graph takes no `$filter` beside `$search`";
-
-/// Why a backend answers no relevance order.
-const NO_RANK: &str = "no ranking without an index; a pimdir store's index ranks";
-
-/// Gmail.
-const GMAIL: &[Row] = storage_rows![
-    (C::Search(O::Text), Partial(GMAIL_TEXT)),
-    (C::Search(O::Title), Partial(GMAIL_TEXT)),
-    (
-        C::Search(O::Body),
-        Partial(
-            "a word anywhere in the message, headers included; a prefix (a trailing `*`) refused, Gmail having no prefix search"
-        )
-    ),
-    (C::Search(O::From), Partial(GMAIL_TEXT)),
-    (C::Search(O::To), Partial(GMAIL_TEXT)),
-    (C::Search(O::Cc), Partial(GMAIL_TEXT)),
-    (C::Search(O::Bcc), Partial(GMAIL_TEXT)),
-    (C::Search(O::With), Partial(GMAIL_TEXT)),
-    (C::Search(O::IsRead), Full),
-    (C::Search(O::IsFlagged), Full),
-    (C::Search(O::IsAnswered), Not("Gmail has no label for it")),
-    (C::Search(O::IsDraft), Full),
-    (
-        C::Search(O::Tag),
-        Partial("`$Important` and `$Junk` only, as labels")
-    ),
-    (
-        C::Search(O::HasAttachment),
-        Partial("Gmail's `has:attachment`, which counts inline images too")
-    ),
-    (C::Search(O::Date), Partial(GMAIL_DATE)),
-    (C::Search(O::DateInstant), Partial(GMAIL_DATE)),
-    (C::Search(O::Mid), Full),
-    (C::Search(O::SortNewestFirst), Partial(PAGE_SORT)),
-    (C::Search(O::SortOldestFirst), Partial(PAGE_SORT)),
-    (C::Search(O::SortTitle), Partial(PAGE_SORT)),
-    (C::Search(O::SortSender), Partial(PAGE_SORT)),
-    (C::Search(O::SortRelevance), Not(NO_RANK)),
-    (C::MailboxCreate, Full),
-    (C::MailboxRename, Full),
-    (
-        C::MailboxDelete,
-        Partial(
-            "the label goes, its messages staying under their other labels or in All Mail and its sublabels under their full names"
-        )
-    ),
-    (C::FlagsImportant, Full),
-    (
-        C::FlagsJunk,
-        Partial("the `SPAM` label, which moves the message to Spam")
-    ),
-    (C::Vacation, Full),
-    (
-        C::EnvelopeSearch,
-        Partial("text matches by words, as the Gmail search box does")
-    ),
-    (
-        C::MessageAdd,
-        Partial("inserted as `messages.insert` does: no filters, no spam scan")
-    ),
-    (C::MessageCopy, Partial(COPY_SHARED)),
-    (C::MessageRemove, Full),
-    (C::MessageTrash, Full),
-    (C::FlagsAnswered, Not("Gmail has no label for it")),
-    (
-        C::FlagsDraft,
-        Not(
-            "Gmail applies `DRAFT` itself and refuses it from a client; `gmail drafts` makes a draft"
-        )
-    ),
-    (C::Submit, Full),
-    (C::SubmitCopy, Full),
-];
-
-/// Where Gmail's text clauses differ.
-const GMAIL_TEXT: &str =
-    "whole words and phrases; a prefix (a trailing `*`) refused, Gmail having no prefix search";
-
-/// Where Gmail's date clauses differ.
-const GMAIL_DATE: &str = "compared with the received date, in UTC days, rather than `Date:`";
-
-/// Microsoft Graph.
-const MSGRAPH: &[Row] = storage_rows![
-    (C::Search(O::Text), Full),
-    (C::Search(O::Title), Full),
-    (C::Search(O::Body), Full),
-    (C::Search(O::From), Full),
-    (C::Search(O::To), Full),
-    (C::Search(O::Cc), Full),
-    (C::Search(O::Bcc), Full),
-    (C::Search(O::With), Full),
-    (C::Search(O::IsRead), Not(GRAPH_FLAG)),
-    (C::Search(O::IsFlagged), Not(GRAPH_FLAG)),
-    (C::Search(O::IsAnswered), Not(GRAPH_FLAG)),
-    (C::Search(O::IsDraft), Not(GRAPH_FLAG)),
-    (C::Search(O::Tag), Not(GRAPH_FLAG)),
-    (C::Search(O::HasAttachment), Full),
-    (C::Search(O::Date), Full),
-    (C::Search(O::DateInstant), Not(GRAPH_DAYS)),
-    (
-        C::Search(O::Mid),
-        Partial("alone, Graph taking no `$filter` beside `$search`")
-    ),
-    (C::Search(O::SortNewestFirst), Partial(PAGE_SORT)),
-    (C::Search(O::SortOldestFirst), Partial(PAGE_SORT)),
-    (C::Search(O::SortTitle), Partial(PAGE_SORT)),
-    (C::Search(O::SortSender), Partial(PAGE_SORT)),
-    (C::Search(O::SortRelevance), Not(NO_RANK)),
-    (
-        C::MailboxCreate,
-        Partial("under `--parent`, created at the top then moved under it, two requests")
-    ),
-    (C::MailboxRename, Full),
-    (
-        C::MailboxDelete,
-        Partial("the folders it holds are deleted with it")
-    ),
-    (
-        C::FlagsImportant,
-        Partial("`importance: high`, the sender's priority rather than the reader's mark")
-    ),
-    (
-        C::FlagsJunk,
-        Not("Graph has no junk mark; `message move` to the Junk Email folder")
-    ),
-    (
-        C::Vacation,
-        Not("Graph keeps it in `mailboxSettings`, which io-msgraph does not cover yet")
-    ),
-    (
-        C::EnvelopeSearch,
-        Partial("text matches by KQL words, and results come in relevance order")
-    ),
-    (
-        C::MessageAdd,
-        Not("Graph creates drafts only; `msgraph messages create` makes one")
-    ),
-    (C::MessageCopy, Full),
-    (C::MessageRemove, Full),
-    (C::MessageTrash, Full),
-    (C::FlagsAnswered, Not("Graph has no field for it")),
-    (C::FlagsDraft, Not("Graph's `isDraft` is read-only")),
-    (C::Submit, Full),
-    (
-        C::SubmitCopy,
-        Partial(
-            "Graph files every message it sends in Sent Items itself: `--save` and `message.send.save-copy` are ignored on a send, `--no-save` refused"
-        )
-    ),
-];
-
-/// The unified verbs the local backends serve alike, evaluating the query
-/// themselves.
-macro_rules! local_rows {
-    ($($row:expr),* $(,)?) => {
-        storage_rows![
-            (C::Search(O::Text), Full),
-            (C::Search(O::Title), Full),
-            (C::Search(O::Body), Full),
-            (C::Search(O::From), Full),
-            (C::Search(O::To), Full),
-            (C::Search(O::Cc), Full),
-            (C::Search(O::Bcc), Full),
-            (C::Search(O::With), Full),
-            (C::Search(O::IsRead), Full),
-            (C::Search(O::IsFlagged), Full),
-            (C::Search(O::IsAnswered), Full),
-            (C::Search(O::IsDraft), Full),
-            (C::Search(O::Tag), Full),
-            (C::Search(O::HasAttachment), Full),
-            (C::Search(O::Date), Full),
-            (C::Search(O::DateInstant), Full),
-            (C::Search(O::Mid), Full),
-            (C::Search(O::SortNewestFirst), Full),
-            (C::Search(O::SortOldestFirst), Full),
-            (C::Search(O::SortTitle), Full),
-            (C::Search(O::SortSender), Full),
-            (C::Search(O::SortRelevance), Not(NO_RANK)),
-            (C::EnvelopeSearch, Full),
-            (C::MessageAdd, Full),
-            (C::MessageCopy, Full),
-            (C::MessageRemove, Full),
-            (C::MessageTrash, Partial(TRASH_ALIAS)),
-            (C::FlagsAnswered, Full),
-            (C::FlagsDraft, Full),
-            $($row),*
-        ]
-    };
-}
-
-/// Maildir.
-const MAILDIR: &[Row] = local_rows![
-    (C::MailboxCreate, Full),
-    (C::MailboxRename, Full),
-    (C::MailboxDelete, Partial(LOCAL_INFERIORS)),
-    (C::FlagsImportant, Partial(MAILDIR_KEYWORD)),
-    (C::FlagsJunk, Partial(MAILDIR_KEYWORD)),
-    (C::Vacation, Not(NO_VACATION)),
-];
-
-/// mbox.
-const MBOX: &[Row] = local_rows![
-    (
-        C::MailboxCreate,
-        Partial(
-            "a mailbox nests under an mbox file only with `mbox.thunderbird`; the plain layout refuses that `--parent`"
-        )
-    ),
-    (C::MailboxRename, Full),
-    (C::MailboxDelete, Full),
-    (
-        C::FlagsImportant,
-        Partial("a keyword in `X-Keywords`, which other readers may not see")
-    ),
-    (
-        C::FlagsJunk,
-        Partial("a keyword in `X-Keywords`, which other readers may not see")
-    ),
-    (C::Vacation, Not(NO_VACATION)),
-];
-
-/// pimdir: reads answered locally, writes queued for the sync engine, which
-/// refuses one no source performs (`unsupported`, `no-performer`).
-const PIMDIR: &[Row] = storage_rows![
-    (C::Search(O::Text), Full),
-    (C::Search(O::Title), Full),
-    (C::Search(O::Body), Full),
-    (C::Search(O::From), Full),
-    (C::Search(O::To), Full),
-    (C::Search(O::Cc), Full),
-    (C::Search(O::Bcc), Full),
-    (C::Search(O::With), Full),
-    (C::Search(O::IsRead), Full),
-    (C::Search(O::IsFlagged), Full),
-    (C::Search(O::IsAnswered), Full),
-    (C::Search(O::IsDraft), Full),
-    (C::Search(O::Tag), Full),
-    (C::Search(O::HasAttachment), Full),
-    (C::Search(O::Date), Full),
-    (C::Search(O::DateInstant), Full),
-    (C::Search(O::Mid), Full),
-    (C::Search(O::SortNewestFirst), Full),
-    (C::Search(O::SortOldestFirst), Full),
-    (C::Search(O::SortTitle), Full),
-    (C::Search(O::SortSender), Full),
-    (C::Search(O::SortRelevance), Not(NO_RANK)),
-    (C::MailboxCreate, Full),
-    (C::MailboxRename, Full),
-    (C::MailboxDelete, Full),
-    (C::FlagsImportant, Full),
-    (C::FlagsJunk, Full),
-    (C::Vacation, Not(NO_VACATION)),
-    (C::EnvelopeSearch, Full),
-    (C::MessageAdd, Full),
-    (C::MessageCopy, Full),
-    (C::MessageRemove, Full),
-    (C::MessageTrash, Full),
-    (C::FlagsAnswered, Full),
-    (C::FlagsDraft, Full),
-    (C::Submit, Full),
-    (C::SubmitCopy, Full),
-];
-
-/// SMTP (RFC 5321): sending only.
-const SMTP: &[Row] = &[
-    (C::Submit, Full),
-    (
-        C::SubmitCopy,
-        Partial("himalaya files the copy into the storage backend after the send, two operations"),
-    ),
-];
-
-/// A unified leaf command and the capabilities it reaches, for the help
-/// and the MCP tool list.
-pub struct Leaf {
-    /// The command group, `message`.
-    pub group: &'static str,
-    /// The leaf under it, `read`.
-    pub leaf: &'static str,
-    /// What it reaches, any one of which served making it usable; none
-    /// for a leaf needing no transport.
-    pub capabilities: &'static [Capability],
-    /// What an argument reaches beyond them, by its long name (`send`):
-    /// the argument is usable only where its capability is served.
-    pub optional: &'static [(&'static str, Capability)],
-}
-
-impl Leaf {
-    /// Whether the account can run the leaf at all.
-    pub fn is_served(&self, resolution: &Resolution) -> bool {
-        self.capabilities.is_empty()
-            || self
-                .capabilities
-                .iter()
-                .any(|capability| resolution.support(*capability).is_served())
-    }
-
-    /// The arguments whose capability the account does not serve.
-    pub fn unserved_args(&self, resolution: &Resolution) -> Vec<&'static str> {
-        self.optional
-            .iter()
-            .filter(|(_, capability)| !resolution.support(*capability).is_served())
-            .map(|(name, _)| *name)
-            .collect()
-    }
-}
+const FILES_SENT_COPY: &[BackendKind] = &[BackendKind::Msgraph];
 
 /// What the composers reach beyond what they read: a send, a save.
-const COMPOSED: &[(&str, Capability)] = &[
+const COMPOSED: &[(&str, PimCapability)] = &[
     ("send", C::Submit),
     ("no-save", C::Submit),
     ("save", C::MessageAdd),
 ];
 
 /// The flag capabilities, which `flag add`, `set` and `remove` reach.
-const FLAGS: &[Capability] = &[
+const FLAGS: &[PimCapability] = &[
     C::FlagsSeen,
     C::FlagsAnswered,
     C::FlagsFlagged,
@@ -1110,7 +90,7 @@ const FLAGS: &[Capability] = &[
 ];
 
 /// `envelope search` and the options of its query.
-const SEARCH: &[Capability] = &[
+const SEARCH: &[PimCapability] = &[
     C::EnvelopeSearch,
     C::Search(O::Text),
     C::Search(O::Title),
@@ -1166,11 +146,229 @@ pub const LEAVES: &[Leaf] = &[
     Leaf::new("vacation", "set", &[C::Vacation]),
 ];
 
+/// How a backend serves a capability as read at run time: what a pimdir
+/// store's sources declare, which its static row leaves to the store.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoreSupport {
+    /// The level, as [`level`] gives it.
+    pub level: CapabilityLevel,
+    /// What the level leaves out, `None` for a full one.
+    pub detail: Option<String>,
+}
+
+impl From<PimSupport> for StoreSupport {
+    fn from(support: PimSupport) -> Self {
+        Self {
+            level: level(support),
+            detail: support.note().map(ToString::to_string),
+        }
+    }
+}
+
+#[cfg(feature = "pimdir")]
+impl From<io_pimdir::client::pim::PimdirStoreSupport> for StoreSupport {
+    fn from(support: io_pimdir::client::pim::PimdirStoreSupport) -> Self {
+        use io_pimdir::client::pim::PimdirStoreLevel;
+
+        let level = match support.level {
+            PimdirStoreLevel::Full => CapabilityLevel::Full,
+            PimdirStoreLevel::Partial => CapabilityLevel::Partial,
+            PimdirStoreLevel::None => CapabilityLevel::None,
+        };
+        let detail = support.detail;
+        Self { level, detail }
+    }
+}
+
+/// The backends an account's capabilities route over, in its order.
+#[cfg(unified)]
+pub type Routing = PimBackends<Backend>;
+
+/// No backend: this build compiles none serving a unified verb.
+#[cfg(not(unified))]
+pub struct Routing;
+
+/// The routing of an account under `filter`, reading only which blocks
+/// it configures, so nothing connects.
+#[cfg(unified)]
+pub fn routing(config: &AccountConfig, filter: Option<BackendKind>) -> Routing {
+    AccountBackends::of(config, filter).pim
+}
+
+/// The routing of an account: none in this build.
+#[cfg(not(unified))]
+pub fn routing(_config: &AccountConfig, _filter: Option<BackendKind>) -> Routing {
+    Routing
+}
+
+/// The capabilities the backend running `capability` is found by.
+///
+/// A flag, a search option, a copy filed on send and the trash are found
+/// by those of the command they belong to.
+fn route(capability: PimCapability) -> Vec<PimCapability> {
+    match capability {
+        C::Search(_) => vec![C::EnvelopeSearch],
+        C::SubmitCopy => vec![C::Submit],
+        C::MessageTrash => vec![C::MessageTrash, C::MessageRemove],
+        capability if FLAGS.contains(&capability) => FLAGS.to_vec(),
+        capability => vec![capability],
+    }
+}
+
+/// The backends running `capability` for the account, in order, and how
+/// the first, the first serving its route, serves it.
+///
+/// A send keeping its copy names the sender, then the backend filing it
+/// when the sender does not, as io-pim's send picks them. Without one
+/// serving it, the storage (none for a send), which refuses it.
+#[cfg(unified)]
+pub fn serving(routing: &Routing, capability: PimCapability) -> (Vec<BackendKind>, PimSupport) {
+    let mut backends = routing.iter().map(|(_, backend)| backend);
+
+    let backend = match routing.position(&route(capability)) {
+        Ok(position) => backends.nth(position),
+        Err(_) if sends(capability) => None,
+        Err(_) => backends.find(|b| STORAGE_ORDER.contains(&b.kind())),
+    };
+
+    let Some(backend) = backend else {
+        return (Vec::new(), PimSupport::None("no transport"));
+    };
+
+    let support = binding_support(backend, capability);
+    let mut kinds = vec![backend.kind()];
+
+    if capability == C::SubmitCopy && !backend.supports(C::MessageFile) {
+        let mut backends = routing.iter().map(|(_, backend)| backend);
+        let storage = match routing.position(&[C::MessageFile]) {
+            Ok(position) => backends.nth(position),
+            Err(_) => None,
+        };
+        kinds.extend(storage.map(|storage| storage.kind()));
+    }
+
+    (kinds, support)
+}
+
+/// The backends running `capability`: none in this build.
+#[cfg(not(unified))]
+pub fn serving(_routing: &Routing, _capability: PimCapability) -> (Vec<BackendKind>, PimSupport) {
+    (Vec::new(), PimSupport::None("no transport"))
+}
+
+/// How `backend` serves `capability`, as its configuration reads it: the
+/// keyword flags of a Maildir follow `maildir.keywords.dovecot`.
+#[cfg(unified)]
+#[allow(irrefutable_let_patterns)]
+fn binding_support(backend: &Backend, capability: PimCapability) -> PimSupport {
+    #[cfg(feature = "maildir")]
+    if let Backend::Maildir(maildir) = backend {
+        let support = maildir.config.support(capability);
+        return support.unwrap_or(PimSupport::None("not implemented"));
+    }
+
+    support(backend.kind(), capability)
+}
+
+/// Refuses the first of `capabilities` the backend running it does not
+/// serve, before anything connects.
+///
+/// A search option is refused as a search, under `search-unsupported`,
+/// any other capability under `capability-missing`.
+pub fn require(
+    account: &str,
+    filter: Option<BackendKind>,
+    routing: &Routing,
+    capabilities: &[PimCapability],
+) -> Result<()> {
+    for capability in capabilities {
+        let (backends, support) = serving(routing, *capability);
+
+        let Some(backend) = backends.first() else {
+            return Err(no_transport(account, filter, *capability));
+        };
+
+        let PimSupport::None(detail) = support else {
+            continue;
+        };
+
+        if let C::Search(option) = capability {
+            let word = option.word();
+            let message = format!("Cannot search `{word}` over {backend}: {detail}");
+            return Err(CodedError::new(ErrorCode::SearchUnsupported, message).into());
+        }
+
+        let message = format!("Account `{account}` cannot `{capability}` over {backend}: {detail}");
+        return Err(missing(message));
+    }
+
+    Ok(())
+}
+
+/// The sending backend filing every message it sends in its sent mailbox
+/// itself, `None` when the account sends otherwise.
+pub fn files_sent_copy(routing: &Routing) -> Option<BackendKind> {
+    let (backends, _) = serving(routing, C::Submit);
+    let sender = backends.first().copied();
+    sender.filter(|backend| FILES_SENT_COPY.contains(backend))
+}
+
+/// Refuses `--no-save` when the sending backend files every sent message
+/// itself, which would keep a copy anyway.
+pub fn require_no_copy(account: &str, routing: &Routing) -> Result<()> {
+    let Some(backend) = files_sent_copy(routing) else {
+        return Ok(());
+    };
+
+    let detail = "it files every message it sends in its sent mailbox itself";
+    Err(missing(format!(
+        "Account `{account}` cannot send keeping no copy (`--no-save`) over {backend}: {detail}"
+    )))
+}
+
+/// The refusal of a capability no backend of the account answers.
+fn no_transport(
+    account: &str,
+    filter: Option<BackendKind>,
+    capability: PimCapability,
+) -> anyhow::Error {
+    let kind = if sends(capability) {
+        "sending backend (JMAP, Gmail, Graph, pimdir or SMTP)"
+    } else if is_account_feature(capability) {
+        "backend serving it"
+    } else {
+        "storage backend"
+    };
+    let filter = match filter {
+        None => String::new(),
+        Some(filter) => format!(" that `--backend {filter}` allows"),
+    };
+
+    missing(format!(
+        "Account `{account}` cannot `{capability}`: it configures no {kind}{filter}"
+    ))
+}
+
+/// A unified leaf command and the capabilities it reaches, for the help
+/// and the MCP tool list.
+pub struct Leaf {
+    /// The command group, `message`.
+    pub group: &'static str,
+    /// The leaf under it, `read`.
+    pub leaf: &'static str,
+    /// What it reaches, any one of which served making it usable; none
+    /// for a leaf needing no transport.
+    pub capabilities: &'static [PimCapability],
+    /// What an argument reaches beyond them, by its long name (`send`):
+    /// the argument is usable only where its capability is served.
+    pub optional: &'static [(&'static str, PimCapability)],
+}
+
 impl Leaf {
     const fn new(
         group: &'static str,
         leaf: &'static str,
-        capabilities: &'static [Capability],
+        capabilities: &'static [PimCapability],
     ) -> Self {
         Self {
             group,
@@ -1180,14 +378,103 @@ impl Leaf {
         }
     }
 
-    const fn with(self, optional: &'static [(&'static str, Capability)]) -> Self {
+    const fn with(self, optional: &'static [(&'static str, PimCapability)]) -> Self {
         Self { optional, ..self }
     }
+
+    /// Whether the account can run the leaf at all.
+    pub fn is_served(&self, routing: &Routing) -> bool {
+        self.capabilities.is_empty()
+            || self
+                .capabilities
+                .iter()
+                .any(|capability| serving(routing, *capability).1.is_served())
+    }
+
+    /// The arguments whose capability the account does not serve.
+    pub fn unserved_args(&self, routing: &Routing) -> Vec<&'static str> {
+        self.optional
+            .iter()
+            .filter(|(_, capability)| !serving(routing, *capability).1.is_served())
+            .map(|(name, _)| *name)
+            .collect()
+    }
+}
+
+/// The search option a query term asks, `None` for a field no mail
+/// backend serves (`kind:`, `status:`, `person:`, `location:`, ...).
+pub fn search_option(predicate: &PimdirQueryPredicate) -> Option<PimSearchOption> {
+    let name = predicate.name();
+    PimSearchOption::CLAUSES
+        .into_iter()
+        .find(|option| option.word() == name)
+}
+
+/// The level of a support, as the help and `account capability` print
+/// it.
+pub fn level(support: PimSupport) -> CapabilityLevel {
+    match support {
+        PimSupport::Full => CapabilityLevel::Full,
+        PimSupport::Partial(_) => CapabilityLevel::Partial,
+        PimSupport::Server(_) => CapabilityLevel::Server,
+        PimSupport::None(_) => CapabilityLevel::None,
+    }
+}
+
+/// What a backend declares: its rows when this build compiles it, none
+/// otherwise and for the ones serving no unified verb.
+pub fn declared(backend: BackendKind) -> &'static [(PimCapability, PimSupport)] {
+    match backend {
+        #[cfg(feature = "imap")]
+        BackendKind::Imap => io_imap::pim::ImapPimConfig::CAPABILITIES,
+        #[cfg(feature = "jmap")]
+        BackendKind::Jmap => io_jmap::pim::JmapPimConfig::CAPABILITIES,
+        #[cfg(feature = "gmail")]
+        BackendKind::Gmail => io_gmail::pim::GmailPimConfig::CAPABILITIES,
+        #[cfg(feature = "msgraph")]
+        BackendKind::Msgraph => io_msgraph::pim::MsgraphPimConfig::CAPABILITIES,
+        #[cfg(feature = "maildir")]
+        BackendKind::Maildir => io_maildir::pim::MaildirPimConfig::CAPABILITIES,
+        #[cfg(feature = "mbox")]
+        BackendKind::Mbox => io_mbox::pim::MboxPimConfig::CAPABILITIES,
+        #[cfg(feature = "pimdir")]
+        BackendKind::Pimdir => io_pimdir::client::pim::PimdirPimConfig::CAPABILITIES,
+        #[cfg(feature = "smtp")]
+        BackendKind::Smtp => io_smtp::pim::SmtpPimConfig::CAPABILITIES,
+        _ => &[],
+    }
+}
+
+/// The backends of the unified commands, in the order the help lists
+/// them, each with the rows it declares when this build compiles it.
+fn declarations() -> Vec<(&'static str, &'static [(PimCapability, PimSupport)])> {
+    let compiled = UNIFIED.iter().filter(|b| COMPILED.contains(b));
+    compiled.map(|b| (b.name(), declared(*b))).collect()
+}
+
+/// The backends of the unified commands this build leaves out, in the
+/// order the help lists them.
+fn left_out() -> Vec<&'static str> {
+    let left_out = UNIFIED.iter().filter(|b| !COMPILED.contains(b));
+    left_out.map(|b| b.name()).collect()
+}
+
+/// How `backend` serves `capability`, `none` for a row it does not
+/// declare.
+pub fn support(backend: BackendKind, capability: PimCapability) -> PimSupport {
+    let declared = pim_capability_support(declared(backend), capability);
+    declared.unwrap_or(PimSupport::None("not implemented"))
+}
+
+/// A refusal under `capability-missing`, raised by the routing up front
+/// or by an adapter once the server said what it lacks.
+pub fn missing(message: impl Into<String>) -> anyhow::Error {
+    CodedError::new(ErrorCode::CapabilityMissing, message.into()).into()
 }
 
 /// Every capability a unified leaf reaches, once each, in the order the
 /// leaves list them.
-pub fn all() -> Vec<Capability> {
+pub fn all() -> Vec<PimCapability> {
     let mut all = Vec::new();
 
     let optional = LEAVES
@@ -1214,19 +501,26 @@ pub fn leaf(group: &str, leaf: &str) -> Option<&'static Leaf> {
         .find(|known| known.group == group && known.leaf == leaf)
 }
 
-/// The `--help` footer of `group leaf`: the backends serving each
-/// capability it or one of its arguments reaches, by level, with details.
+/// The `--help` footer of `group leaf`: the compiled backends serving
+/// each capability it reaches, by level, then those left out.
 ///
-/// Generated from the tables, so it never drifts from what the resolver
-/// enforces. Empty for a leaf reaching no transport.
+/// Generated from the declared rows, so it never drifts from what the
+/// routing enforces. Empty for a leaf reaching no transport.
 pub fn help(group: &str, leaf: &str) -> String {
     let Some(leaf) = self::leaf(group, leaf) else {
         return String::new();
     };
 
+    #[cfg(unified)]
+    let (declared, left_out) = (declarations(), self::left_out());
+    #[cfg(not(unified))]
+    let declared: Vec<(&str, &[(PimCapability, PimSupport)])> = Vec::new();
+    #[cfg(not(unified))]
+    let left_out: Vec<&str> = Vec::new();
+
     let mut help = String::from("Backends:");
 
-    let mut reached: Vec<(&Capability, Vec<&str>)> = leaf
+    let mut reached: Vec<(&PimCapability, Vec<&str>)> = leaf
         .capabilities
         .iter()
         .map(|capability| (capability, Vec::new()))
@@ -1240,22 +534,17 @@ pub fn help(group: &str, leaf: &str) -> String {
     }
 
     for (capability, args) in reached {
-        let rows: Vec<(Backend, Support)> = Backend::ALL
-            .iter()
-            .filter_map(|backend| {
-                declared(*backend)
-                    .iter()
-                    .find(|(declared, _)| declared == capability)
-                    .map(|(_, support)| (*backend, *support))
-            })
-            .collect();
+        let rows = declared.iter().filter_map(|(backend, rows)| {
+            let support = pim_capability_support(rows, *capability)?;
+            Some((*backend, support))
+        });
 
         let mut levels: Vec<(CapabilityLevel, Vec<String>)> = Vec::new();
         let mut details: Vec<(&str, Vec<String>)> = Vec::new();
 
         for (backend, support) in rows {
-            group_by(&mut levels, support.level(), backend.to_string());
-            if let Some(detail) = support.detail() {
+            group_by(&mut levels, level(support), backend.to_string());
+            if let Some(detail) = support.note() {
                 group_by(&mut details, detail, backend.to_string());
             }
         }
@@ -1276,7 +565,69 @@ pub fn help(group: &str, leaf: &str) -> String {
         }
     }
 
+    if !left_out.is_empty() {
+        let names = left_out.join(", ");
+        let features = left_out.join(",");
+        help.push_str(&format!(
+            "\n  Left out of this build: {names} (rebuild with `--features {features}`)"
+        ));
+    }
+
     help
+}
+
+/// Whether the sending transport answers it rather than the storage
+/// backend.
+fn sends(capability: PimCapability) -> bool {
+    matches!(capability, C::Submit | C::SubmitCopy)
+}
+
+/// Whether it is an account feature, answered by the first configured
+/// backend serving it whatever the storage backend.
+fn is_account_feature(capability: PimCapability) -> bool {
+    matches!(capability, C::Vacation)
+}
+
+/// Whether `--backend` lets `backend` serve a unified verb.
+pub(crate) fn allows(filter: Option<BackendKind>, backend: BackendKind) -> bool {
+    filter.is_none_or(|filter| filter == backend)
+}
+
+/// Whether the account configures `backend`, always `false` for one
+/// this build compiles out.
+#[cfg_attr(
+    not(all(
+        feature = "imap",
+        feature = "jmap",
+        feature = "gmail",
+        feature = "msgraph",
+        feature = "maildir",
+        feature = "mbox",
+        feature = "pimdir",
+        feature = "smtp"
+    )),
+    allow(unused_variables)
+)]
+pub(crate) fn configures(config: &AccountConfig, backend: BackendKind) -> bool {
+    match backend {
+        #[cfg(feature = "imap")]
+        BackendKind::Imap => config.imap.is_some(),
+        #[cfg(feature = "jmap")]
+        BackendKind::Jmap => config.jmap.is_some(),
+        #[cfg(feature = "gmail")]
+        BackendKind::Gmail => config.gmail.is_some(),
+        #[cfg(feature = "msgraph")]
+        BackendKind::Msgraph => config.msgraph.is_some(),
+        #[cfg(feature = "maildir")]
+        BackendKind::Maildir => config.maildir.is_some(),
+        #[cfg(feature = "mbox")]
+        BackendKind::Mbox => config.mbox.is_some(),
+        #[cfg(feature = "pimdir")]
+        BackendKind::Pimdir => config.pimdir.is_some(),
+        #[cfg(feature = "smtp")]
+        BackendKind::Smtp => config.smtp.is_some(),
+        _ => false,
+    }
 }
 
 /// Pushes `item` under `key`, opening the group on first sight so the
@@ -1290,7 +641,7 @@ fn group_by<K: PartialEq>(groups: &mut Vec<(K, Vec<String>)>, key: K, item: Stri
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::unified::{backend::BACKENDS, capability::*};
 
     /// The footer names the capability an argument reaches, after those
     /// the command reaches whatever it is given.
@@ -1305,11 +656,12 @@ mod tests {
 
     #[test]
     fn every_storage_backend_declares_the_verbs_exchanging_ids() {
-        for backend in STORAGE_ORDER {
+        let compiled = STORAGE_ORDER.iter().filter(|b| COMPILED.contains(b));
+        for backend in compiled {
             for capability in [C::MailboxList, C::EnvelopeList, C::MessageRead] {
                 assert_eq!(
                     support(*backend, capability),
-                    Full,
+                    PimSupport::Full,
                     "{backend} {capability}"
                 );
             }
@@ -1318,7 +670,7 @@ mod tests {
 
     #[test]
     fn a_backend_declares_a_capability_once() {
-        for backend in Backend::ALL {
+        for backend in BACKENDS {
             let rows = declared(*backend);
             for (i, (capability, _)) in rows.iter().enumerate() {
                 let again = rows[i + 1..].iter().any(|(other, _)| other == capability);
@@ -1327,15 +679,26 @@ mod tests {
         }
     }
 
+    /// The storage backends sending mail themselves are those declaring
+    /// `submit`, the others sending over SMTP.
     #[test]
-    fn a_name_follows_pimdirs_grammar_without_the_domain_word() {
-        assert_eq!(C::MessageMove.name(), "message.move");
-        assert_eq!(C::FlagsAnswered.name(), "flags.answered");
-        assert_eq!(C::Search(O::Mid).name(), "envelope.search.mid");
-        assert_eq!(
-            C::Search(O::SortNewestFirst).name(),
-            "envelope.search.sort.newest-first"
+    fn the_storage_backends_sending_are_those_declaring_submit() {
+        let sending = Vec::from_iter(
+            STORAGE_ORDER
+                .iter()
+                .filter(|backend| support(**backend, C::Submit).is_served()),
         );
+        let expected = [
+            #[cfg(feature = "pimdir")]
+            BackendKind::Pimdir,
+            #[cfg(feature = "jmap")]
+            BackendKind::Jmap,
+            #[cfg(feature = "gmail")]
+            BackendKind::Gmail,
+            #[cfg(feature = "msgraph")]
+            BackendKind::Msgraph,
+        ];
+        assert_eq!(sending, Vec::from_iter(expected.iter()));
     }
 }
 
@@ -1346,13 +709,19 @@ mod tests {
     feature = "maildir",
     feature = "smtp"
 ))]
-mod resolution_tests {
-    use super::*;
+mod routing_tests {
+    use crate::unified::capability::*;
 
-    /// An account configuring `blocks`, its paths and servers never
-    /// reached.
-    fn account(blocks: &str) -> AccountConfig {
-        toml::from_str(blocks).unwrap()
+    /// The routing of an account configuring `blocks`, its paths and
+    /// servers never reached.
+    fn account(blocks: &str, filter: Option<BackendKind>) -> Routing {
+        let config: AccountConfig = toml::from_str(blocks).unwrap();
+        routing(&config, filter)
+    }
+
+    /// The backend running `capability`.
+    fn backend(routing: &Routing, capability: PimCapability) -> Option<BackendKind> {
+        serving(routing, capability).0.first().copied()
     }
 
     const MAILDIR_BLOCK: &str = "maildir.root = \"/nowhere\"\n";
@@ -1363,8 +732,8 @@ mod resolution_tests {
 
     #[test]
     fn the_ids_of_two_storage_backends_never_mix() {
-        let config = account(&format!("{IMAP_BLOCK}{MAILDIR_BLOCK}"));
-        let resolution = Resolution::of("a", &config, Backend::Auto);
+        let blocks = format!("{IMAP_BLOCK}{MAILDIR_BLOCK}");
+        let routing = account(&blocks, None);
 
         for capability in [
             C::MailboxList,
@@ -1372,38 +741,42 @@ mod resolution_tests {
             C::MessageRead,
             C::FlagsSeen,
         ] {
-            assert_eq!(resolution.transport(capability), Some(Backend::Maildir));
+            assert_eq!(backend(&routing, capability), Some(BackendKind::Maildir));
         }
 
-        let pinned = Resolution::of("a", &config, Backend::Imap);
-        assert_eq!(pinned.transport(C::MessageRead), Some(Backend::Imap));
-        assert_eq!(pinned.transport(C::EnvelopeList), Some(Backend::Imap));
+        let pinned = account(&blocks, Some(BackendKind::Imap));
+        assert_eq!(backend(&pinned, C::MessageRead), Some(BackendKind::Imap));
+        assert_eq!(backend(&pinned, C::EnvelopeList), Some(BackendKind::Imap));
     }
 
     #[test]
-    fn the_auto_reply_resolves_to_the_backend_keeping_it() {
-        let config = account(&format!("{MAILDIR_BLOCK}{JMAP_BLOCK}"));
-        let resolution = Resolution::of("a", &config, Backend::Auto);
-        assert_eq!(resolution.storage, Some(Backend::Maildir));
-        assert_eq!(resolution.transport(C::Vacation), Some(Backend::Jmap));
+    fn the_auto_reply_runs_on_the_backend_keeping_it() {
+        let routing = account(&format!("{MAILDIR_BLOCK}{JMAP_BLOCK}"), None);
+        assert_eq!(
+            backend(&routing, C::EnvelopeList),
+            Some(BackendKind::Maildir)
+        );
+        assert_eq!(backend(&routing, C::Vacation), Some(BackendKind::Jmap));
 
-        let imap = Resolution::of("a", &account(IMAP_BLOCK), Backend::Auto);
-        assert_eq!(imap.transport(C::Vacation), Some(Backend::Imap));
-        let refused = imap.require(&[C::Vacation]).unwrap_err().to_string();
-        assert!(refused.contains("himalaya sieve"), "{refused}");
+        let imap = account(IMAP_BLOCK, None);
+        assert_eq!(backend(&imap, C::Vacation), Some(BackendKind::Imap));
+        let refused = require("a", None, &imap, &[C::Vacation]).unwrap_err();
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("no auto-reply; a sieve script"),
+            "{refused}"
+        );
     }
 
     #[test]
     fn a_maildir_keyword_flag_needs_the_dovecot_keywords_file() {
         use pimalaya_cli::error::code_of;
 
-        use crate::error::ErrorCode;
+        use crate::error::code::ErrorCode;
 
-        let config = account(&format!(
-            "{MAILDIR_BLOCK}maildir.keywords.header = \"x-label\"\n"
-        ));
-        let resolution = Resolution::of("a", &config, Backend::Auto);
-        let err = resolution.require(&[C::FlagsImportant]).unwrap_err();
+        let blocks = format!("{MAILDIR_BLOCK}maildir.keywords.header = \"x-label\"\n");
+        let routing = account(&blocks, None);
+        let err = require("a", None, &routing, &[C::FlagsImportant]).unwrap_err();
         assert_eq!(
             code_of::<ErrorCode>(&err),
             Some(ErrorCode::CapabilityMissing)
@@ -1413,28 +786,68 @@ mod resolution_tests {
             "{err}"
         );
 
-        let config = account(&format!("{MAILDIR_BLOCK}maildir.keywords.dovecot = true\n"));
-        let resolution = Resolution::of("a", &config, Backend::Auto);
-        assert!(
-            resolution
-                .require(&[C::FlagsImportant, C::FlagsJunk])
-                .is_ok()
-        );
+        let blocks = format!("{MAILDIR_BLOCK}maildir.keywords.dovecot = true\n");
+        let routing = account(&blocks, None);
+        let flags = [C::FlagsImportant, C::FlagsJunk];
+        assert!(require("a", None, &routing, &flags).is_ok());
     }
 
     #[test]
-    fn sending_resolves_on_its_own() {
-        let imap = account(&format!("{IMAP_BLOCK}{SMTP_BLOCK}"));
-        let resolution = Resolution::of("a", &imap, Backend::Auto);
-        assert_eq!(resolution.storage, Some(Backend::Imap));
-        assert_eq!(resolution.sender, Some(Backend::Smtp));
+    fn sending_runs_on_the_first_backend_sending() {
+        let imap = account(&format!("{IMAP_BLOCK}{SMTP_BLOCK}"), None);
+        assert_eq!(backend(&imap, C::EnvelopeList), Some(BackendKind::Imap));
+        assert_eq!(backend(&imap, C::Submit), Some(BackendKind::Smtp));
 
-        let jmap = account(&format!("{JMAP_BLOCK}{SMTP_BLOCK}"));
-        let resolution = Resolution::of("a", &jmap, Backend::Auto);
-        assert_eq!(resolution.sender, Some(Backend::Jmap));
+        let blocks = format!("{JMAP_BLOCK}{SMTP_BLOCK}");
+        let jmap = account(&blocks, None);
+        assert_eq!(backend(&jmap, C::Submit), Some(BackendKind::Jmap));
 
-        let smtp_only = Resolution::of("a", &jmap, Backend::Smtp);
-        assert_eq!(smtp_only.storage, None);
-        assert_eq!(smtp_only.sender, Some(Backend::Smtp));
+        let smtp_only = account(&blocks, Some(BackendKind::Smtp));
+        assert_eq!(backend(&smtp_only, C::EnvelopeList), None);
+        assert_eq!(backend(&smtp_only, C::Submit), Some(BackendKind::Smtp));
+    }
+
+    /// A send keeping its copy names the sender, then the backend filing
+    /// the copy when the sender does not file it itself.
+    #[test]
+    fn a_sent_copy_names_the_sender_then_the_backend_filing_it() {
+        use BackendKind::{Imap, Jmap, Smtp};
+
+        let imap = account(&format!("{IMAP_BLOCK}{SMTP_BLOCK}"), None);
+        assert_eq!(serving(&imap, C::SubmitCopy).0, [Smtp, Imap]);
+        assert_eq!(serving(&imap, C::Submit).0, [Smtp]);
+
+        let jmap = account(&format!("{JMAP_BLOCK}{SMTP_BLOCK}"), None);
+        assert_eq!(serving(&jmap, C::SubmitCopy).0, [Jmap]);
+
+        let smtp_only = account(SMTP_BLOCK, None);
+        assert_eq!(serving(&smtp_only, C::SubmitCopy).0, [Smtp]);
+
+        let none = account(MAILDIR_BLOCK, None);
+        assert!(serving(&none, C::SubmitCopy).0.is_empty());
+    }
+
+    /// A verb the storage backend does not serve runs on the next backend
+    /// serving it; one no backend serves is refused over the storage.
+    #[test]
+    fn a_verb_runs_on_the_next_backend_serving_it() {
+        use pimalaya_cli::error::code_of;
+
+        use crate::error::code::ErrorCode;
+
+        let routing = account(&format!("{MAILDIR_BLOCK}{JMAP_BLOCK}"), None);
+        assert_eq!(backend(&routing, C::Submit), Some(BackendKind::Jmap));
+        assert!(require("a", None, &routing, &[C::SubmitCopy, C::Submit]).is_ok());
+
+        let maildir = account(MAILDIR_BLOCK, None);
+        let err = require("a", None, &maildir, &[C::Vacation]).unwrap_err();
+        assert_eq!(
+            code_of::<ErrorCode>(&err),
+            Some(ErrorCode::CapabilityMissing)
+        );
+        assert!(err.to_string().contains("over maildir"), "{err}");
+
+        let err = require("a", None, &maildir, &[C::Submit]).unwrap_err();
+        assert!(err.to_string().contains("no sending backend"), "{err}");
     }
 }

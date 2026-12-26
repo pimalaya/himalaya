@@ -8,15 +8,15 @@ use std::fmt;
 use anyhow::Result;
 use clap::Parser;
 use io_gmail::v1::rest::settings::send_as::GmailSendAs;
+use io_pim_backends::BackendKind;
 use pimalaya_cli::{listing::Listing, printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::{
-    account::context::Account,
-    gmail::{client::GmailClient, settings::convert::verification_status_wire},
-    unified::backend::Backend,
+    account::Account,
+    gmail::{raw::GmailRaw, settings::convert::verification_status_wire},
 };
 
 /// List all Gmail send-as aliases (settings.sendAs.list).
@@ -32,7 +32,7 @@ impl GmailSettingsSendAsListCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut GmailClient,
+        client: &mut GmailRaw<'_>,
     ) -> Result<()> {
         let page = client.raw_list_at(&["settings", "sendAs"], "sendAs", Vec::new())?;
 
@@ -60,7 +60,7 @@ pub struct GmailSettingsSendAsListOutput {
 
 impl fmt::Display for GmailSettingsSendAsListOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut listing = Listing::new(&self.account, Some(Backend::Gmail.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Gmail.name()));
 
         for send_as in &self.send_as {
             let send_as: GmailSendAs = serde_json::from_value(send_as.clone()).unwrap_or_default();

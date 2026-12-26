@@ -14,9 +14,17 @@ use std::{collections::BTreeMap, fmt};
 use anyhow::{Context, Result, bail};
 use ariadne::{Config, Label, Report, ReportKind, Source};
 use chrono::{DateTime, FixedOffset, Local};
+use io_pim::capability::PimDomain;
 use io_pimdir::{
-    client::search::{
-        PimdirIndex, PimdirSearchClock, PimdirSearchHit, PimdirSearchMatched, PimdirSearchOptions,
+    client::{
+        pim::{
+            PimdirPimSession,
+            mail::{envelope, item_envelope},
+        },
+        search::{
+            PimdirIndex, PimdirSearchClock, PimdirSearchHit, PimdirSearchMatched,
+            PimdirSearchOptions,
+        },
     },
     search::{
         coverage::{PimdirSearchCoverage, PimdirSearchTemporal, PimdirSearchUnread},
@@ -32,279 +40,276 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ErrorCode, ItemError, pimdir_error},
-    pimdir::{
-        backend::{envelope, envelope_from_item},
-        client::PimdirClient,
-        mailbox::list::span,
+    account::Account,
+    error::{
+        code::ErrorCode,
+        item::ItemError,
+        pimdir::{pimdir_error, pimdir_failure},
     },
+    pimdir::mailbox::list::span,
     unified::email::{envelope::Envelope, flag::Flag},
 };
 
-impl PimdirClient {
-    /// One page of the messages `query` matches in the account, ordered
-    /// and paged by `options`.
-    pub fn search_mail(
-        &self,
-        query: PimdirQuery,
-        options: &PimdirSearchOptions,
-    ) -> Result<PimdirMailPage> {
-        let index = self.index()?;
-        let answer = index
-            .search(&self.scope(query), options)
-            .map_err(pimdir_error)
-            .context("Search the pimdir index")?;
+/// One page of the messages `query` matches in the account, ordered
+/// and paged by `options`.
+pub fn search_mail(
+    pim: &PimdirPimSession,
+    query: PimdirQuery,
+    options: &PimdirSearchOptions,
+) -> Result<PimdirMailPage> {
+    let index = index(pim)?;
+    let answer = index
+        .search(&scope(pim, query)?, options)
+        .map_err(pimdir_error)
+        .context("Search the pimdir index")?;
 
-        let mut errors = Vec::new();
-        let hits = self.mail_hits(&index, answer.hits, &mut errors);
+    let mut errors = Vec::new();
+    let hits = mail_hits(&index, answer.hits, &mut errors);
 
-        Ok(PimdirMailPage {
-            hits,
-            next: answer.next,
-            coverage: PimdirMailCoverage::from(&answer.coverage),
-            errors,
-        })
+    Ok(PimdirMailPage {
+        hits,
+        next: answer.next,
+        coverage: PimdirMailCoverage::from(&answer.coverage),
+        errors,
+    })
+}
+
+/// One page of the threads holding the messages `query` matches in
+/// the account (pimdir SEARCH §9), paged by thread.
+pub fn search_mail_threads(
+    pim: &PimdirPimSession,
+    query: PimdirQuery,
+    options: &PimdirSearchOptions,
+) -> Result<PimdirMailThreads> {
+    let index = index(pim)?;
+    let answer = index
+        .threads(&scope(pim, query)?, options)
+        .map_err(pimdir_error)
+        .context("Search the pimdir index by thread")?;
+
+    let mut errors = Vec::new();
+    let mut threads = Vec::with_capacity(answer.threads.len());
+
+    for thread in answer.threads {
+        threads.push(PimdirMailThread {
+            hits: mail_hits(&index, thread.hits, &mut errors),
+            thread: thread.thread,
+            count: thread.count,
+            first_date: thread.first,
+            last_date: thread.last,
+        });
     }
 
-    /// One page of the threads holding the messages `query` matches in
-    /// the account (pimdir SEARCH §9), paged by thread.
-    pub fn search_mail_threads(
-        &self,
-        query: PimdirQuery,
-        options: &PimdirSearchOptions,
-    ) -> Result<PimdirMailThreads> {
-        let index = self.index()?;
-        let answer = index
-            .threads(&self.scope(query), options)
-            .map_err(pimdir_error)
-            .context("Search the pimdir index by thread")?;
+    Ok(PimdirMailThreads {
+        threads,
+        next: answer.next,
+        coverage: PimdirMailCoverage::from(&answer.coverage),
+        errors,
+    })
+}
 
-        let mut errors = Vec::new();
-        let mut threads = Vec::with_capacity(answer.threads.len());
+/// How many messages `query` matches in the account, its dates read
+/// by `clock`.
+pub fn count_mail(
+    pim: &PimdirPimSession,
+    query: PimdirQuery,
+    clock: &PimdirSearchClock,
+) -> Result<(u64, PimdirMailCoverage)> {
+    let answer = index(pim)?
+        .count(&scope(pim, query)?, clock)
+        .map_err(pimdir_error)
+        .context("Count in the pimdir index")?;
+    Ok((answer.count, PimdirMailCoverage::from(&answer.coverage)))
+}
 
-        for thread in answer.threads {
-            threads.push(PimdirMailThread {
-                hits: self.mail_hits(&index, thread.hits, &mut errors),
+/// The thread of the message `id`, its members oldest first, a message
+/// no thread holds being its own.
+///
+/// Each member the store cannot read is an item error beside it.
+pub fn mail_thread(pim: &PimdirPimSession, id: &str) -> Result<(PimdirMailThread, Vec<ItemError>)> {
+    let Ok(seq) = id.parse::<i64>() else {
+        bail!("Message id `{id}` is not a pimdir id: it takes the number a listing prints");
+    };
+    let index = index(pim)?;
+    let account = pim.account(PimDomain::Mail).map_err(pimdir_failure)?;
+    let thread = index
+        .thread(account.as_deref(), seq)
+        .map_err(pimdir_error)
+        .with_context(|| format!("Read the thread of message `{id}`"))?;
+
+    match thread {
+        Some(thread)
+            if thread
+                .hits
+                .iter()
+                .all(|hit| hit.kind == PimdirQueryKind::Mail.as_str()) =>
+        {
+            let mut errors = Vec::new();
+            let thread = PimdirMailThread {
+                hits: mail_hits(&index, thread.hits, &mut errors),
                 thread: thread.thread,
                 count: thread.count,
                 first_date: thread.first,
                 last_date: thread.last,
+            };
+            Ok((thread, errors))
+        }
+        Some(_) => bail!("Item `{id}` is not a message"),
+        None => bail!(
+            "Message `{id}` is not in the search index: it is not in this account, \
+                 or the sync engine has not indexed it yet"
+        ),
+    }
+}
+
+/// Plans adding `add` and removing `remove` on every message `query`
+/// matches, and stages the plan unless `dry_run`.
+///
+/// Every action passes the capability gate before the first is
+/// appended (io-pimdir `PimdirSearchTagPlan::stage`), so a refusal
+/// stages nothing.
+pub fn tag_mail(
+    pim: &PimdirPimSession,
+    query: PimdirQuery,
+    add: &[String],
+    remove: &[String],
+    dry_run: bool,
+    clock: &PimdirSearchClock,
+) -> Result<PimdirMailTag> {
+    let plan = index(pim)?
+        .tag(&scope(pim, query)?, add, remove, None, clock)
+        .map_err(pimdir_error)
+        .context("Plan the pimdir tag")?;
+
+    let stageable = |placement: &PimdirSearchTagPlacement| {
+        placement.changes()
+            && placement.missing.is_empty()
+            && matches!(placement.source, PimdirSearchTagSource::Resolved(_))
+    };
+    let staging = plan
+        .hits
+        .iter()
+        .any(|hit| hit.placements.iter().any(stageable));
+
+    let mut rows = BTreeMap::new();
+    if staging && !dry_run {
+        let mut producer = pim.producer(PimDomain::Mail).map_err(pimdir_failure)?;
+        for action in plan
+            .stage(&mut producer)
+            .map_err(pimdir_error)
+            .context("Stage the pimdir tag")?
+        {
+            rows.insert((action.collection, action.seq), action.action);
+        }
+    }
+
+    let mut tagged = Vec::new();
+    for hit in &plan.hits {
+        for placement in &hit.placements {
+            let row = rows.get(&(placement.collection.clone(), hit.seq)).cloned();
+            let status = match (&placement.next, &placement.source, &row) {
+                (_, _, Some(_)) => PimdirTagStatus::Queued,
+                (None, _, _) => PimdirTagStatus::UnknownFlags,
+                (Some(_), _, _) if !placement.changes() => PimdirTagStatus::Unchanged,
+                (_, PimdirSearchTagSource::Ambiguous(_), _) => PimdirTagStatus::AmbiguousSource,
+                (_, PimdirSearchTagSource::Unsynced(_), _) => PimdirTagStatus::Unsynced,
+                _ if !placement.missing.is_empty() => PimdirTagStatus::Unsupported,
+                _ => PimdirTagStatus::Planned,
+            };
+            let flags = placement
+                .next
+                .as_ref()
+                .map(|next| next.iter().map(Flag::from_raw).collect());
+            let subject = Some(hit.title.clone()).filter(|title| !title.is_empty());
+            tagged.push(PimdirTagged {
+                id: hit.seq.to_string(),
+                mailbox: placement.collection.clone(),
+                subject,
+                flags,
+                status,
+                row: row.as_ref().map(|handle| handle.id),
+                handle: row.map(|handle| handle.to_string()),
             });
         }
-
-        Ok(PimdirMailThreads {
-            threads,
-            next: answer.next,
-            coverage: PimdirMailCoverage::from(&answer.coverage),
-            errors,
-        })
     }
 
-    /// How many messages `query` matches in the account, its dates read
-    /// by `clock`.
-    pub fn count_mail(
-        &self,
-        query: PimdirQuery,
-        clock: &PimdirSearchClock,
-    ) -> Result<(u64, PimdirMailCoverage)> {
-        let answer = self
-            .index()?
-            .count(&self.scope(query), clock)
-            .map_err(pimdir_error)
-            .context("Count in the pimdir index")?;
-        Ok((answer.count, PimdirMailCoverage::from(&answer.coverage)))
-    }
+    Ok(PimdirMailTag {
+        tagged,
+        coverage: PimdirMailCoverage::from(&plan.coverage),
+    })
+}
 
-    /// The thread of the message `id`, its members oldest first, a message
-    /// no thread holds being its own.
-    ///
-    /// Each member the store cannot read is an item error beside it.
-    pub fn mail_thread(&self, id: &str) -> Result<(PimdirMailThread, Vec<ItemError>)> {
-        let Ok(seq) = id.parse::<i64>() else {
-            bail!("Message id `{id}` is not a pimdir id: it takes the number a listing prints");
-        };
-        let index = self.index()?;
-        let thread = index
-            .thread(self.account.as_deref(), seq)
-            .map_err(pimdir_error)
-            .with_context(|| format!("Read the thread of message `{id}`"))?;
+/// Opens the store's search index read-only (io-pimdir
+/// `PimdirIndex::open_query`), never building nor refreshing it.
+fn index(pim: &PimdirPimSession) -> Result<PimdirIndex> {
+    PimdirIndex::open_query(&pim.root)
+        .map_err(pimdir_error)
+        .with_context(|| format!("Open the pimdir search index of `{}`", pim.root.display()))
+}
 
-        match thread {
-            Some(thread)
-                if thread
-                    .hits
-                    .iter()
-                    .all(|hit| hit.kind == PimdirQueryKind::Mail.as_str()) =>
-            {
-                let mut errors = Vec::new();
-                let thread = PimdirMailThread {
-                    hits: self.mail_hits(&index, thread.hits, &mut errors),
-                    thread: thread.thread,
-                    count: thread.count,
-                    first_date: thread.first,
-                    last_date: thread.last,
-                };
-                Ok((thread, errors))
-            }
-            Some(_) => bail!("Item `{id}` is not a message"),
-            None => bail!(
-                "Message `{id}` is not in the search index: it is not in this account, \
-                 or the sync engine has not indexed it yet"
-            ),
-        }
-    }
+/// Scopes `query` to `kind:mail` and the named `account:` through
+/// `PimdirQuery::scoped`, where the index reads date range and coverage.
+fn scope(pim: &PimdirPimSession, query: PimdirQuery) -> Result<PimdirQuery> {
+    let account = pim.account(PimDomain::Mail).map_err(pimdir_failure)?;
+    Ok(query.scoped(Some(PimdirQueryKind::Mail), account.as_deref(), None))
+}
 
-    /// Plans adding `add` and removing `remove` on every message `query`
-    /// matches, and stages the plan unless `dry_run`.
-    ///
-    /// Every action passes the capability gate before the first is
-    /// appended (io-pimdir `PimdirSearchTagPlan::stage`), so a refusal
-    /// stages nothing.
-    pub fn tag_mail(
-        &self,
-        query: PimdirQuery,
-        add: &[String],
-        remove: &[String],
-        dry_run: bool,
-        clock: &PimdirSearchClock,
-    ) -> Result<PimdirMailTag> {
-        let plan = self
-            .index()?
-            .tag(&self.scope(query), add, remove, None, clock)
-            .map_err(pimdir_error)
-            .context("Plan the pimdir tag")?;
+/// The hits as Himalaya lists them, each unreadable one pushed to
+/// `errors` (`message-unreadable` unless the store gives a code).
+fn mail_hits(
+    index: &PimdirIndex,
+    hits: Vec<PimdirSearchHit>,
+    errors: &mut Vec<ItemError>,
+) -> Vec<PimdirMailHit> {
+    let mut read = Vec::with_capacity(hits.len());
 
-        let stageable = |placement: &PimdirSearchTagPlacement| {
-            placement.changes()
-                && placement.missing.is_empty()
-                && matches!(placement.source, PimdirSearchTagSource::Resolved(_))
-        };
-        let staging = plan
-            .hits
-            .iter()
-            .any(|hit| hit.placements.iter().any(stageable));
+    for hit in hits {
+        let id = hit.seq.to_string();
 
-        let mut rows = BTreeMap::new();
-        if staging && !dry_run {
-            let mut producer = self.producer()?;
-            for action in plan
-                .stage(&mut producer)
-                .map_err(pimdir_error)
-                .context("Stage the pimdir tag")?
-            {
-                rows.insert((action.collection, action.seq), action.action);
+        match mail_hit(index, hit) {
+            Ok(hit) => read.push(hit),
+            Err(err) => {
+                let mut error = ItemError::new(Some(&id), &err);
+                error.code.get_or_insert(ErrorCode::MessageUnreadable);
+                errors.push(error);
             }
         }
+    }
 
-        let mut tagged = Vec::new();
-        for hit in &plan.hits {
-            for placement in &hit.placements {
-                let row = rows.get(&(placement.collection.clone(), hit.seq)).cloned();
-                let status = match (&placement.next, &placement.source, &row) {
-                    (_, _, Some(_)) => PimdirTagStatus::Queued,
-                    (None, _, _) => PimdirTagStatus::UnknownFlags,
-                    (Some(_), _, _) if !placement.changes() => PimdirTagStatus::Unchanged,
-                    (_, PimdirSearchTagSource::Ambiguous(_), _) => PimdirTagStatus::AmbiguousSource,
-                    (_, PimdirSearchTagSource::Unsynced(_), _) => PimdirTagStatus::Unsynced,
-                    _ if !placement.missing.is_empty() => PimdirTagStatus::Unsupported,
-                    _ => PimdirTagStatus::Planned,
-                };
-                let flags = placement
-                    .next
-                    .as_ref()
-                    .map(|next| next.iter().map(Flag::from_raw).collect());
-                let subject = Some(hit.title.clone()).filter(|title| !title.is_empty());
-                tagged.push(PimdirTagged {
-                    id: hit.seq.to_string(),
-                    mailbox: placement.collection.clone(),
-                    subject,
-                    flags,
-                    status,
-                    row: row.as_ref().map(|handle| handle.id),
-                    handle: row.map(|handle| handle.to_string()),
-                });
-            }
+    read
+}
+
+/// A hit as Himalaya lists it: the envelope of its first placement,
+/// read from the store as it stands, and the mailboxes holding it.
+fn mail_hit(index: &PimdirIndex, hit: PimdirSearchHit) -> Result<PimdirMailHit> {
+    let Some(first) = hit.placements.first() else {
+        bail!("Message `{}` has no mailbox in the search index", hit.seq);
+    };
+
+    let item = index
+        .reader()
+        .get_item(&first.collection, hit.seq)
+        .map_err(pimdir_error)
+        .with_context(|| format!("Read message `{}`", hit.seq))?;
+    let envelope = match item {
+        Some(item) => Envelope::from(item_envelope(&item)),
+        None => {
+            let mut envelope = Envelope::from(envelope(hit.seq.to_string(), &first.flags, None));
+            envelope.subject = Some(hit.title).filter(|title| !title.is_empty());
+            envelope
         }
+    };
 
-        Ok(PimdirMailTag {
-            tagged,
-            coverage: PimdirMailCoverage::from(&plan.coverage),
-        })
-    }
-
-    /// Opens the store's search index read-only (io-pimdir
-    /// `PimdirIndex::open_query`), never building nor refreshing it.
-    fn index(&self) -> Result<PimdirIndex> {
-        PimdirIndex::open_query(&self.root)
-            .map_err(pimdir_error)
-            .with_context(|| format!("Open the pimdir search index of `{}`", self.root.display()))
-    }
-
-    /// Scopes `query` to `kind:mail` and the named `account:` through
-    /// `PimdirQuery::scoped`, where the index reads date range and coverage.
-    fn scope(&self, query: PimdirQuery) -> PimdirQuery {
-        query.scoped(Some(PimdirQueryKind::Mail), self.account.as_deref(), None)
-    }
-
-    /// The hits as Himalaya lists them, each unreadable one pushed to
-    /// `errors` (`message-unreadable` unless the store gives a code).
-    fn mail_hits(
-        &self,
-        index: &PimdirIndex,
-        hits: Vec<PimdirSearchHit>,
-        errors: &mut Vec<ItemError>,
-    ) -> Vec<PimdirMailHit> {
-        let mut read = Vec::with_capacity(hits.len());
-
-        for hit in hits {
-            let id = hit.seq.to_string();
-
-            match self.mail_hit(index, hit) {
-                Ok(hit) => read.push(hit),
-                Err(err) => {
-                    let mut error = ItemError::new(Some(&id), &err);
-                    error.code.get_or_insert(ErrorCode::MessageUnreadable);
-                    errors.push(error);
-                }
-            }
-        }
-
-        read
-    }
-
-    /// A hit as Himalaya lists it: the envelope of its first placement,
-    /// read from the store as it stands, and the mailboxes holding it.
-    fn mail_hit(&self, index: &PimdirIndex, hit: PimdirSearchHit) -> Result<PimdirMailHit> {
-        let Some(first) = hit.placements.first() else {
-            bail!("Message `{}` has no mailbox in the search index", hit.seq);
-        };
-
-        let item = index
-            .reader()
-            .get_item(&first.collection, hit.seq)
-            .map_err(pimdir_error)
-            .with_context(|| format!("Read message `{}`", hit.seq))?;
-        let envelope = match item {
-            Some(item) => envelope_from_item(&item),
-            None => {
-                let mut envelope = envelope(hit.seq.to_string(), &first.flags, None);
-                envelope.subject = Some(hit.title).filter(|title| !title.is_empty());
-                envelope
-            }
-        };
-
-        Ok(PimdirMailHit {
-            envelope,
-            mailboxes: hit
-                .placements
-                .into_iter()
-                .map(|placement| placement.collection)
-                .collect(),
-            matched: hit.matched.map(PimdirMailMatched::from),
-            snippet: hit.snippet,
-        })
-    }
+    Ok(PimdirMailHit {
+        envelope,
+        mailboxes: hit
+            .placements
+            .into_iter()
+            .map(|placement| placement.collection)
+            .collect(),
+        matched: hit.matched.map(PimdirMailMatched::from),
+        snippet: hit.snippet,
+    })
 }
 
 /// The clock of a query: now, in the user's zone (pimdir SEARCH §8.1),
@@ -707,15 +712,88 @@ mod tests {
         },
         summary::{PimdirSummary, mail::PimdirMailSummary},
     };
+    use serde_json::json;
+
+    use io_pim::mail::flag::PimFlag;
 
     use crate::{
-        config::pimdir::PimdirConfig,
+        config::{pim::pimdir_config, pimdir::PimdirConfig},
         unified::email::flag::{Flag, IanaFlag},
     };
 
     use super::*;
 
     const INBOX: &str = "imap/INBOX";
+
+    /// The index queries as methods of the session they read, so the tests
+    /// read as the commands call them.
+    trait Queries {
+        fn search_mail(
+            &self,
+            query: PimdirQuery,
+            options: &PimdirSearchOptions,
+        ) -> Result<PimdirMailPage>;
+        fn search_mail_threads(
+            &self,
+            query: PimdirQuery,
+            options: &PimdirSearchOptions,
+        ) -> Result<PimdirMailThreads>;
+        fn count_mail(
+            &self,
+            query: PimdirQuery,
+            clock: &PimdirSearchClock,
+        ) -> Result<(u64, PimdirMailCoverage)>;
+        fn mail_thread(&self, id: &str) -> Result<(PimdirMailThread, Vec<ItemError>)>;
+        fn tag_mail(
+            &self,
+            query: PimdirQuery,
+            add: &[String],
+            remove: &[String],
+            dry_run: bool,
+            clock: &PimdirSearchClock,
+        ) -> Result<PimdirMailTag>;
+    }
+
+    impl Queries for PimdirPimSession {
+        fn search_mail(
+            &self,
+            query: PimdirQuery,
+            options: &PimdirSearchOptions,
+        ) -> Result<PimdirMailPage> {
+            search_mail(self, query, options)
+        }
+
+        fn search_mail_threads(
+            &self,
+            query: PimdirQuery,
+            options: &PimdirSearchOptions,
+        ) -> Result<PimdirMailThreads> {
+            search_mail_threads(self, query, options)
+        }
+
+        fn count_mail(
+            &self,
+            query: PimdirQuery,
+            clock: &PimdirSearchClock,
+        ) -> Result<(u64, PimdirMailCoverage)> {
+            count_mail(self, query, clock)
+        }
+
+        fn mail_thread(&self, id: &str) -> Result<(PimdirMailThread, Vec<ItemError>)> {
+            mail_thread(self, id)
+        }
+
+        fn tag_mail(
+            &self,
+            query: PimdirQuery,
+            add: &[String],
+            remove: &[String],
+            dry_run: bool,
+            clock: &PimdirSearchClock,
+        ) -> Result<PimdirMailTag> {
+            tag_mail(self, query, add, remove, dry_run, clock)
+        }
+    }
 
     /// A mail of the store: its Message-ID local part, its headers past
     /// the identity, and its body.
@@ -725,7 +803,7 @@ mod tests {
 
     /// An indexed `imap/INBOX` holding `a`, its reply `b`, a flagged `c`
     /// and a bodiless `d`, and the client reading it.
-    fn indexed_store() -> (tempfile::TempDir, PimdirClient) {
+    fn indexed_store() -> (tempfile::TempDir, PimdirPimSession) {
         let dir = tempfile::tempdir().unwrap();
         let mut owner = PimdirStore::open(dir.path())
             .unwrap()
@@ -740,7 +818,7 @@ mod tests {
             .unwrap();
         drop(owner);
 
-        let mut client = client(dir.path());
+        let client = client(dir.path());
         let mails = [
             (
                 mail(
@@ -771,7 +849,8 @@ mod tests {
             ),
         ];
         for (raw, flags) in mails {
-            client.add_message(INBOX, &flags, raw).unwrap();
+            let flags = Vec::from_iter(flags.iter().map(|flag| PimFlag::from_raw(flag.raw())));
+            client.add_message(INBOX, &flags, &raw).unwrap();
         }
         let mut owner = PimdirStore::open(dir.path())
             .unwrap()
@@ -812,11 +891,11 @@ mod tests {
         (dir, client)
     }
 
-    fn client(dir: &std::path::Path) -> PimdirClient {
-        PimdirClient::new(PimdirConfig {
+    fn client(dir: &std::path::Path) -> PimdirPimSession {
+        PimdirPimSession::open(&pimdir_config(&PimdirConfig {
             root: dir.to_path_buf(),
             account: None,
-        })
+        }))
         .unwrap()
     }
 
@@ -832,13 +911,13 @@ mod tests {
         parse_query(&[text.to_string()], true).unwrap()
     }
 
-    fn page(client: &PimdirClient, text: &str) -> PimdirMailPage {
+    fn page(client: &PimdirPimSession, text: &str) -> PimdirMailPage {
         let options = PimdirSearchOptions::default();
         client.search_mail(query(text), &options).unwrap()
     }
 
     /// The subjects of the hits of `text`.
-    fn subjects(client: &PimdirClient, text: &str) -> Vec<String> {
+    fn subjects(client: &PimdirPimSession, text: &str) -> Vec<String> {
         page(client, text)
             .hits
             .into_iter()
@@ -846,7 +925,7 @@ mod tests {
             .collect()
     }
 
-    fn id_of(client: &PimdirClient, subject: &str) -> String {
+    fn id_of(client: &PimdirPimSession, subject: &str) -> String {
         page(client, &format!("subject:\"{subject}\""))
             .hits
             .into_iter()
@@ -997,12 +1076,12 @@ mod tests {
 
     #[test]
     fn a_day_is_read_in_the_zone_the_clock_states() {
-        let (dir, mut client) = indexed_store();
+        let (dir, client) = indexed_store();
         client
             .add_message(
                 INBOX,
                 &[],
-                mail(
+                &mail(
                     "e",
                     "From: eve@x.org\r\nDate: Sat, 07 Nov 2026 00:30:00 +0100\r\nSubject: Offsite",
                     "Agenda inside.",
@@ -1045,12 +1124,12 @@ mod tests {
 
     #[test]
     fn a_queued_message_is_not_found_until_indexed() {
-        let (dir, mut client) = indexed_store();
+        let (dir, client) = indexed_store();
         client
             .add_message(
                 INBOX,
                 &[],
-                mail("e", "From: eve@x.org\r\nSubject: Offsite", "Agenda inside."),
+                &mail("e", "From: eve@x.org\r\nSubject: Offsite", "Agenda inside."),
             )
             .unwrap();
 
@@ -1123,7 +1202,7 @@ mod tests {
                 .iter()
                 .all(|tagged| tagged.row.is_none() && tagged.handle.is_none())
         );
-        assert!(client.store.pending_actions(INBOX).unwrap().is_empty());
+        assert!(client.reader.pending_actions(INBOX).unwrap().is_empty());
 
         let tag = client
             .tag_mail(
@@ -1143,7 +1222,7 @@ mod tests {
         assert_eq!(statuses["Quarterly report"], PimdirTagStatus::Queued);
         assert_eq!(statuses["Re: Quarterly report"], PimdirTagStatus::Queued);
 
-        let pending = client.store.pending_actions(INBOX).unwrap();
+        let pending = client.reader.pending_actions(INBOX).unwrap();
         assert_eq!(pending.len(), 2);
         let queued: Vec<&str> = tag
             .tagged
@@ -1184,7 +1263,7 @@ mod tests {
         assert_eq!(tag.tagged[0].status, PimdirTagStatus::UnknownFlags);
         assert_eq!(tag.tagged[0].flags, None);
         assert_eq!(tag.tagged[0].handle, None);
-        assert!(client.store.pending_actions(INBOX).unwrap().is_empty());
+        assert!(client.reader.pending_actions(INBOX).unwrap().is_empty());
     }
 
     #[test]
@@ -1319,17 +1398,17 @@ mod tests {
     /// applied after the last refresh counts, the index said to lag.
     #[test]
     fn a_flag_term_reads_the_store_while_the_index_lags() {
-        use crate::unified::email::flag::FlagOp;
+        use io_pim::mail::flag::PimFlagOp;
 
-        let (dir, mut client) = indexed_store();
+        let (dir, client) = indexed_store();
         let clock = PimdirSearchClock::default();
         let (before, _) = client.count_mail(query("is:flagged"), &clock).unwrap();
         assert_eq!(before, 1);
 
         let report = id_of(&client, "Quarterly report");
-        let flagged = [Flag::from_iana(IanaFlag::Flagged)];
+        let flagged = [PimFlag::from_raw(Flag::from_iana(IanaFlag::Flagged).raw())];
         client
-            .store_flags(INBOX, &[report.as_str()], &flagged, FlagOp::Add)
+            .store_flags(INBOX, &[report.as_str()], &flagged, PimFlagOp::Add)
             .unwrap();
         let mut owner = PimdirStore::open(dir.path())
             .unwrap()
@@ -1473,7 +1552,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&coverage).unwrap(),
-            serde_json::json!({
+            json!({
                 "complete": false,
                 "bodiless": 2,
                 "missing": 4,
@@ -1606,16 +1685,16 @@ mod tests {
                 .unwrap();
         }
         let client = |account: &str| {
-            PimdirClient::new(PimdirConfig {
+            PimdirPimSession::open(&pimdir_config(&PimdirConfig {
                 root: dir.path().to_path_buf(),
                 account: Some(account.into()),
-            })
+            }))
             .unwrap()
         };
-        let (mut work, mut home) = (client("work"), client("home"));
+        let (work, home) = (client("work"), client("home"));
         let lunch = |id| mail(id, "From: carol@z.org\r\nSubject: Lunch", "Pizza?");
-        work.add_message("work/INBOX", &[], lunch("w")).unwrap();
-        home.add_message("home/INBOX", &[], lunch("h")).unwrap();
+        work.add_message("work/INBOX", &[], &lunch("w")).unwrap();
+        home.add_message("home/INBOX", &[], &lunch("h")).unwrap();
         let mut owner = PimdirStore::open(dir.path())
             .unwrap()
             .for_source("imap")

@@ -5,14 +5,16 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_free::run::Run;
+use io_maildir::entry::copy::maildir_entry_copy;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
     maildir::{
         arg::{MaildirPathFlag, MaildirSubdirArg, MessageIdsArg, TargetMaildirPathFlag},
-        client::MaildirClient,
+        raw::MaildirRaw,
     },
-    receipt::IdsReceipt,
+    utils::id::IdsReceipt,
 };
 
 /// Copy Maildir message(s) to another folder.
@@ -37,20 +39,20 @@ pub struct MaildirMessageCopyCommand {
 
 impl MaildirMessageCopyCommand {
     /// Copies the messages into the destination Maildir.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MaildirClient) -> Result<()> {
-        let source = client.resolve_maildir(&self.source.inner)?;
-        let target = client.resolve_maildir(&self.target.inner)?;
+    pub fn execute(self, printer: &mut impl Printer, raw: &mut MaildirRaw) -> Result<()> {
+        let source = raw.resolve(&self.source.inner)?;
+        let target = raw.resolve(&self.target.inner)?;
         let ids: Vec<&str> = self.ids.inner.iter().map(String::as_str).collect();
-        let found = client.found_all(&source, &ids)?;
+        let found = raw.found_all(&source, &ids)?;
 
         let mut ids = Vec::with_capacity(found.len());
         for id in found {
-            ids.push(client.copy(
-                id,
-                source.clone(),
-                target.clone(),
-                self.subdir.clone().map(Into::into),
-            )?);
+            let options = &raw.pim.options;
+            let subdir = self.subdir.clone().map(Into::into);
+            ids.push(
+                raw.app
+                    .run(|io| maildir_entry_copy(io, id, &source, &target, subdir, options))?,
+            );
         }
 
         printer.out(IdsReceipt {

@@ -4,10 +4,10 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::threads::delete::GmailThreadDelete;
+use io_gmail::v1::client::GmailRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, utils::id::IdReceipt};
 
 /// Permanently delete a Gmail thread (users.threads.delete).
 #[derive(Debug, Parser)]
@@ -19,11 +19,8 @@ pub struct GmailThreadDeleteCommand {
 
 impl GmailThreadDeleteCommand {
     /// Deletes the thread and its messages for good.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
-        {
-            let c = GmailThreadDelete::new(&client.auth, &client.user_id, &self.id)?;
-            client.run(c)?
-        };
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
+        client.app.gmail_thread_delete(client.session, &self.id)?;
 
         printer.out(IdReceipt {
             id: self.id,

@@ -7,8 +7,9 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
+use io_pim_backends::BackendKind;
 use io_pimdir::{
-    client::search::PimdirSearchOptions,
+    client::{pim::PimdirPimSession, search::PimdirSearchOptions},
     search::plan::{PimdirSearchCursor, PimdirSearchSort},
 };
 use pimalaya_cli::{
@@ -20,19 +21,16 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    error::{ItemError, page_token_invalid, partial_when},
-    pimdir::{
-        client::PimdirClient,
-        index::{
-            PimdirListStyle, PimdirMailCoverage, PimdirMailHit, PimdirMailMatched,
-            PimdirMailThread, local_clock, parse_query,
-        },
+    account::Account,
+    error::{
+        code::page_token_invalid,
+        item::{ItemError, partial_when},
     },
-    unified::{
-        backend::Backend,
-        envelope::list::{envelope_cells, format_names},
+    pimdir::index::{
+        PimdirListStyle, PimdirMailCoverage, PimdirMailHit, PimdirMailMatched, PimdirMailThread,
+        local_clock, parse_query, search_mail, search_mail_threads,
     },
+    unified::envelope::list::{envelope_cells, format_names},
 };
 
 /// Search the account's messages with the pimdir query language.
@@ -100,7 +98,7 @@ impl PimdirSearchCommand {
         self,
         printer: &mut impl Printer,
         account: &mut Account,
-        client: &mut PimdirClient,
+        pim: &mut PimdirPimSession,
     ) -> Result<()> {
         let words = self.query.join(" ");
         let query = parse_query(&self.query, printer.is_json())?;
@@ -123,7 +121,7 @@ impl PimdirSearchCommand {
         };
 
         if self.threads {
-            let page = client.search_mail_threads(query, &options)?;
+            let page = search_mail_threads(pim, query, &options)?;
             let output = PimdirSearchThreadsOutput {
                 next_page: page.next.as_ref().map(|next| place.token(next)),
                 place,
@@ -136,7 +134,7 @@ impl PimdirSearchCommand {
             return partial_when(&output.errors);
         }
 
-        let page = client.search_mail(query, &options)?;
+        let page = search_mail(pim, query, &options)?;
         let output = PimdirSearchOutput {
             next_page: page.next.as_ref().map(|next| place.token(next)),
             place,
@@ -322,7 +320,7 @@ pub struct PimdirSearchPlace {
 impl PimdirSearchPlace {
     /// A listing headed by the account and the query.
     fn listing(&self) -> Listing<'static> {
-        let mut listing = Listing::new(&self.account, Some(Backend::Pimdir.as_str()));
+        let mut listing = Listing::new(&self.account, Some(BackendKind::Pimdir.name()));
         listing.head("Query", &self.query);
         listing
     }
@@ -370,7 +368,7 @@ mod tests {
     use io_pimdir::search::{coverage::PimdirSearchUnread, plan::PimdirSearchCursor};
 
     use crate::{
-        error::{ErrorCode, ItemError},
+        error::{code::ErrorCode, item::ItemError},
         pimdir::{
             index::{PimdirListStyle, PimdirMailCoverage, PimdirMailHit, PimdirMailMatched},
             search::{PimdirSearchOutput, PimdirSearchPlace, PimdirSearchSortArg},
@@ -510,7 +508,7 @@ Error:  9  message-unreadable  Read message `9`
 
         for other in others {
             let error = other.cursor(&token).unwrap_err();
-            let code = crate::error::code(&error);
+            let code = crate::error::report::code(&error);
             assert_eq!(code, Some(ErrorCode::PageTokenInvalid));
         }
 

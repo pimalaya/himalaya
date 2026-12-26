@@ -12,6 +12,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use io_jmap::{
+    client::JmapRun,
     rfc8620::{JMAP_CORE_CAPABILITY, request::JmapRequest},
     rfc8621::JMAP_MAIL_CAPABILITY,
 };
@@ -20,7 +21,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{error::ErrorCode, jmap::client::JmapClient};
+use crate::{error::code::ErrorCode, jmap::cli::JmapRaw};
 
 /// Send a raw JMAP method-calls array and print the responses.
 ///
@@ -45,7 +46,7 @@ pub struct JmapQueryCommand {
 
 impl JmapQueryCommand {
     /// Sends the method calls and prints the raw response.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let raw = if self.method_calls.is_empty()
             || self.method_calls.first().map(|s| s.as_str()) == Some("-")
         {
@@ -69,7 +70,9 @@ impl JmapQueryCommand {
         };
 
         let account_id = client
-            .session()
+            .state
+            .session
+            .as_ref()
             .and_then(|s| s.primary_accounts.get(JMAP_MAIL_CAPABILITY).cloned())
             .unwrap_or_default();
 
@@ -118,7 +121,7 @@ impl JmapQueryCommand {
             created_ids: None,
         };
 
-        let response = client.send_raw(request)?;
+        let response = client.app.jmap_raw(client.state, request)?;
 
         let method_responses = response
             .method_responses

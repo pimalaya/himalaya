@@ -4,7 +4,7 @@
 //! moving one between mailboxes.
 //!
 //! Compiled with any mail transport, SMTP alone included, a verb needing a
-//! mailbox being refused by the resolver there. The protocol-specific send
+//! mailbox being refused by the routing there. The protocol-specific send
 //! and save commands take the `arg` input resolver too.
 
 pub mod add;

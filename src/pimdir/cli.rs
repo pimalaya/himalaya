@@ -1,15 +1,16 @@
 //! # pimdir command
 //!
-//! The `pimdir` command, dispatching onto its subcommands.
+//! The `pimdir` command, dispatching onto its subcommands over the session
+//! of the store's endpoint, opened as the unified commands open it.
 
 use anyhow::Result;
 use clap::Subcommand;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::{Client, endpoint, opened},
     pimdir::{
-        attachment::cli::PimdirAttachmentCommand, client::PimdirClient, count::PimdirCountCommand,
+        attachment::cli::PimdirAttachmentCommand, count::PimdirCountCommand,
         flag::cli::PimdirFlagCommand, mailbox::cli::PimdirMailboxCommand,
         message::cli::PimdirMessageCommand, performer::PimdirPerformerCommand,
         queue::cli::PimdirQueueCommand, search::PimdirSearchCommand, status::PimdirStatusCommand,
@@ -46,25 +47,23 @@ pub enum PimdirCommand {
 }
 
 impl PimdirCommand {
-    /// Runs the subcommand against the account's pimdir store.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut PimdirClient,
-    ) -> Result<()> {
+    /// Runs the subcommand against the session the endpoint keeps.
+    pub fn execute(self, printer: &mut impl Printer, client: &mut Client) -> Result<()> {
+        let pim = opened(endpoint!(client, Pimdir)?)?;
+        let account = &mut client.account;
+
         match self {
-            Self::Queue(cmd) => cmd.execute(printer, account, client),
-            Self::Message(cmd) => cmd.execute(printer, account, client),
-            Self::Flag(cmd) => cmd.execute(printer, account, client),
-            Self::Mailbox(cmd) => cmd.execute(printer, account, client),
-            Self::Performer(cmd) => cmd.execute(printer, client),
-            Self::Attachment(cmd) => cmd.execute(printer, account, client),
-            Self::Search(cmd) => cmd.execute(printer, account, client),
-            Self::Count(cmd) => cmd.execute(printer, client),
-            Self::Thread(cmd) => cmd.execute(printer, account, client),
-            Self::Tag(cmd) => cmd.execute(printer, account, client),
-            Self::Status(cmd) => cmd.execute(printer, account, client),
+            Self::Queue(cmd) => cmd.execute(printer, account, pim),
+            Self::Message(cmd) => cmd.execute(printer, account, pim),
+            Self::Flag(cmd) => cmd.execute(printer, account, pim),
+            Self::Mailbox(cmd) => cmd.execute(printer, account, pim),
+            Self::Performer(cmd) => cmd.execute(printer, pim),
+            Self::Attachment(cmd) => cmd.execute(printer, account, pim),
+            Self::Search(cmd) => cmd.execute(printer, account, pim),
+            Self::Count(cmd) => cmd.execute(printer, pim),
+            Self::Thread(cmd) => cmd.execute(printer, account, pim),
+            Self::Tag(cmd) => cmd.execute(printer, account, pim),
+            Self::Status(cmd) => cmd.execute(printer, account, pim),
         }
     }
 }

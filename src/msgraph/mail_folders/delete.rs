@@ -5,9 +5,10 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, utils::id::IdReceipt};
 
 /// Delete a Microsoft Graph mail folder and everything in it (`DELETE
 /// /me/mailFolders/{id}`).
@@ -20,8 +21,10 @@ pub struct MsgraphMailFolderDeleteCommand {
 
 impl MsgraphMailFolderDeleteCommand {
     /// Deletes the folder and everything in it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
-        client.mail_folder_delete(&self.id)?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
+        client
+            .app
+            .msgraph_mail_folder_delete(client.session, &self.id)?;
 
         printer.out(IdReceipt {
             id: self.id,

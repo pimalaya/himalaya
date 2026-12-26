@@ -1,150 +1,62 @@
 //! # Backend
 //!
-//! The `--backend` global flag: which backend the unified, cross-protocol
-//! commands target, and the error of an account matching none.
-
-use std::fmt;
+//! The backends Himalaya serves ([`BACKENDS`]), the `--backend` global
+//! flag: which one the unified, cross-protocol commands target, and the
+//! error of an account matching none.
+//!
+//! A backend is io-pim-backends' [`BackendKind`], which also names those of
+//! contacts and calendars: Himalaya lists its own, never that enum.
 
 use anyhow::{Error, anyhow};
-use clap::ValueEnum;
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+use io_pim_backends::BackendKind;
 use pimalaya_cli::error::CodedError;
 
-use crate::{config::AccountConfig, error::ErrorCode, unified::capability};
+use crate::{config::account::AccountConfig, error::code::ErrorCode, unified::capability};
 
-/// Selects which backend a cross-protocol command targets.
-///
-/// `auto` picks the first configured backend the command supports, and a
-/// named one pins it, which then bails when the account has no such block
-/// or the operation no such arm. The protocol-specific subcommands ignore
-/// it entirely.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
-pub enum Backend {
-    /// Let the command pick the first backend it is configured for.
-    #[default]
-    Auto,
-    /// Pin the command to the account's IMAP backend.
-    Imap,
-    /// Pin the command to the account's JMAP backend.
-    Jmap,
-    /// Pin the command to the account's Gmail backend.
-    Gmail,
-    /// Pin the command to the account's Microsoft Graph backend.
-    Msgraph,
-    /// Pin the command to the account's Maildir backend.
-    Maildir,
-    /// Pin the command to the account's mbox backend.
-    Mbox,
-    /// Pin the command to the account's pimdir backend.
-    Pimdir,
-    /// Pin the command to the account's SMTP backend.
-    Smtp,
-    /// Pin the command to the account's ManageSieve backend.
-    Sieve,
-}
+/// The backends Himalaya serves, compiled in or not, in the order it
+/// lists them.
+pub const BACKENDS: &[BackendKind] = &[
+    BackendKind::Imap,
+    BackendKind::Jmap,
+    BackendKind::Gmail,
+    BackendKind::Msgraph,
+    BackendKind::Maildir,
+    BackendKind::Mbox,
+    BackendKind::Pimdir,
+    BackendKind::Smtp,
+    BackendKind::Sieve,
+];
 
-#[allow(unused)]
-impl Backend {
-    /// Every backend, compiled in or not, `auto` aside.
-    pub const ALL: &[Self] = &[
-        Self::Imap,
-        Self::Jmap,
-        Self::Gmail,
-        Self::Msgraph,
-        Self::Maildir,
-        Self::Mbox,
-        Self::Pimdir,
-        Self::Smtp,
-        Self::Sieve,
-    ];
+/// The backends of [`BACKENDS`] this build compiles, in the same order.
+pub const COMPILED: &[BackendKind] = &[
+    #[cfg(feature = "imap")]
+    BackendKind::Imap,
+    #[cfg(feature = "jmap")]
+    BackendKind::Jmap,
+    #[cfg(feature = "gmail")]
+    BackendKind::Gmail,
+    #[cfg(feature = "msgraph")]
+    BackendKind::Msgraph,
+    #[cfg(feature = "maildir")]
+    BackendKind::Maildir,
+    #[cfg(feature = "mbox")]
+    BackendKind::Mbox,
+    #[cfg(feature = "pimdir")]
+    BackendKind::Pimdir,
+    #[cfg(feature = "smtp")]
+    BackendKind::Smtp,
+    #[cfg(feature = "sieve")]
+    BackendKind::Sieve,
+];
 
-    /// Every backend this build compiles in, `auto` aside.
-    pub const COMPILED: &[Self] = &[
-        #[cfg(feature = "imap")]
-        Self::Imap,
-        #[cfg(feature = "jmap")]
-        Self::Jmap,
-        #[cfg(feature = "gmail")]
-        Self::Gmail,
-        #[cfg(feature = "msgraph")]
-        Self::Msgraph,
-        #[cfg(feature = "maildir")]
-        Self::Maildir,
-        #[cfg(feature = "mbox")]
-        Self::Mbox,
-        #[cfg(feature = "pimdir")]
-        Self::Pimdir,
-        #[cfg(feature = "smtp")]
-        Self::Smtp,
-        #[cfg(feature = "sieve")]
-        Self::Sieve,
-    ];
-
-    /// The backend's name, as `--backend` and the lists spell it.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Imap => "imap",
-            Self::Jmap => "jmap",
-            Self::Gmail => "gmail",
-            Self::Msgraph => "msgraph",
-            Self::Maildir => "maildir",
-            Self::Mbox => "mbox",
-            Self::Pimdir => "pimdir",
-            Self::Smtp => "smtp",
-            Self::Sieve => "sieve",
-        }
-    }
-
-    /// Whether the IMAP arm of a unified command may run.
-    pub fn allows_imap(self) -> bool {
-        matches!(self, Self::Auto | Self::Imap)
-    }
-
-    /// Whether the JMAP arm of a unified command may run.
-    pub fn allows_jmap(self) -> bool {
-        matches!(self, Self::Auto | Self::Jmap)
-    }
-
-    /// Whether the Gmail arm of a unified command may run.
-    pub fn allows_gmail(self) -> bool {
-        matches!(self, Self::Auto | Self::Gmail)
-    }
-
-    /// Whether the Microsoft Graph arm of a unified command may run.
-    pub fn allows_msgraph(self) -> bool {
-        matches!(self, Self::Auto | Self::Msgraph)
-    }
-
-    /// Whether the Maildir arm of a unified command may run.
-    pub fn allows_maildir(self) -> bool {
-        matches!(self, Self::Auto | Self::Maildir)
-    }
-
-    /// Whether the mbox arm of a unified command may run.
-    pub fn allows_mbox(self) -> bool {
-        matches!(self, Self::Auto | Self::Mbox)
-    }
-
-    /// Whether the pimdir arm of a unified command may run.
-    pub fn allows_pimdir(self) -> bool {
-        matches!(self, Self::Auto | Self::Pimdir)
-    }
-
-    /// Whether the SMTP arm of a unified command may run.
-    pub fn allows_smtp(self) -> bool {
-        matches!(self, Self::Auto | Self::Smtp)
-    }
-
-    /// Whether the ManageSieve account-check arm may run.
-    pub fn allows_sieve(self) -> bool {
-        matches!(self, Self::Auto | Self::Sieve)
-    }
-}
-
-impl fmt::Display for Backend {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
+/// The parser of `--backend`: a backend's name, `None` for the hidden
+/// `auto`, which lets the command pick.
+pub fn backend_parser() -> impl TypedValueParser<Value = Option<BackendKind>> {
+    let names = BACKENDS.iter().map(|b| PossibleValue::new(b.name()));
+    let auto = PossibleValue::new("auto").hide(true);
+    let parser = PossibleValuesParser::new(names.chain([auto]));
+    parser.map(|name| name.parse::<BackendKind>().ok())
 }
 
 impl AccountConfig {
@@ -152,20 +64,25 @@ impl AccountConfig {
     /// caller being able to use `supported` alone.
     ///
     /// A `--backend` naming a block the account lacks is refused under
-    /// `capability-missing`, as the resolver refuses a verb the filter
+    /// `capability-missing`, as the routing refuses a verb the filter
     /// leaves unserved.
-    pub fn no_backend_error(&self, name: &str, backend: Backend, supported: &[Backend]) -> Error {
-        let unbuilt: Vec<Backend> = match backend {
-            Backend::Auto => {
+    pub fn no_backend_error(
+        &self,
+        name: &str,
+        backend: Option<BackendKind>,
+        supported: &[BackendKind],
+    ) -> Error {
+        let unbuilt: Vec<BackendKind> = match backend {
+            None => {
                 let configured = self.configured();
                 let usable = configured.iter().any(|b| supported.contains(b));
                 configured
                     .into_iter()
-                    .filter(|b| !usable && !Backend::COMPILED.contains(b))
+                    .filter(|b| !usable && !COMPILED.contains(b))
                     .collect()
             }
-            backend if !Backend::COMPILED.contains(&backend) => vec![backend],
-            _ => Vec::new(),
+            Some(backend) if !COMPILED.contains(&backend) => vec![backend],
+            Some(_) => Vec::new(),
         };
 
         if !unbuilt.is_empty() {
@@ -173,18 +90,18 @@ impl AccountConfig {
         }
 
         let (reason, missing) = match backend {
-            Backend::Auto => {
+            None => {
                 let supported: Vec<String> = supported.iter().map(|b| format!("`{b}`")).collect();
                 let supported = supported.join(", ");
                 let reason =
                     format!("Account `{name}` configures no supported backend ({supported})");
                 (reason, false)
             }
-            backend if !supported.contains(&backend) => {
+            Some(backend) if !supported.contains(&backend) => {
                 let reason = format!("Backend `{backend}` is not supported by this command");
                 (reason, false)
             }
-            backend => (format!("Account `{name}` has no `{backend}` block"), true),
+            Some(backend) => (format!("Account `{name}` has no `{backend}` block"), true),
         };
 
         if missing {
@@ -194,18 +111,19 @@ impl AccountConfig {
         }
     }
 
-    /// The backends whose block the account holds, compiled in or not.
-    pub(crate) fn configured(&self) -> Vec<Backend> {
+    /// The backends whose block the account holds, compiled in or not, in
+    /// the order of [`BACKENDS`].
+    pub(crate) fn configured(&self) -> Vec<BackendKind> {
         let blocks = [
-            (Backend::Imap, self.imap.is_some()),
-            (Backend::Jmap, self.jmap.is_some()),
-            (Backend::Gmail, self.gmail.is_some()),
-            (Backend::Msgraph, self.msgraph.is_some()),
-            (Backend::Maildir, self.maildir.is_some()),
-            (Backend::Mbox, self.mbox.is_some()),
-            (Backend::Pimdir, self.pimdir.is_some()),
-            (Backend::Smtp, self.smtp.is_some()),
-            (Backend::Sieve, self.sieve.is_some()),
+            (BackendKind::Imap, self.imap.is_some()),
+            (BackendKind::Jmap, self.jmap.is_some()),
+            (BackendKind::Gmail, self.gmail.is_some()),
+            (BackendKind::Msgraph, self.msgraph.is_some()),
+            (BackendKind::Maildir, self.maildir.is_some()),
+            (BackendKind::Mbox, self.mbox.is_some()),
+            (BackendKind::Pimdir, self.pimdir.is_some()),
+            (BackendKind::Smtp, self.smtp.is_some()),
+            (BackendKind::Sieve, self.sieve.is_some()),
         ];
 
         blocks
@@ -217,9 +135,9 @@ impl AccountConfig {
 
 /// The failure of a command needing `backends`, which this build leaves
 /// out, coded `backend-not-built` and naming their cargo features.
-fn backend_not_built(backends: &[Backend]) -> Error {
+fn backend_not_built(backends: &[BackendKind]) -> Error {
     let names: Vec<String> = backends.iter().map(|b| format!("`{b}`")).collect();
-    let features: Vec<&str> = backends.iter().map(|b| b.as_str()).collect();
+    let features: Vec<&str> = backends.iter().map(|b| b.name()).collect();
     let message = format!(
         "This build leaves out the {} backend, rebuild with `--features {}`",
         names.join(", "),
@@ -227,4 +145,39 @@ fn backend_not_built(backends: &[Backend]) -> Error {
     );
 
     CodedError::new(ErrorCode::BackendNotBuilt, message).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::{Arg, Command};
+    use io_pim_backends::BackendKind;
+
+    use crate::unified::backend::backend_parser;
+
+    /// Reads `--backend` as Himalaya's parser does.
+    fn parse(value: &str) -> Result<Option<BackendKind>, clap::Error> {
+        let arg = Arg::new("backend")
+            .long("backend")
+            .value_parser(backend_parser());
+        let matches = Command::new("himalaya").arg(arg).try_get_matches_from([
+            "himalaya",
+            "--backend",
+            value,
+        ])?;
+        Ok(matches
+            .get_one::<Option<BackendKind>>("backend")
+            .copied()
+            .flatten())
+    }
+
+    /// A name pins its backend, `auto` lets the command pick as an absent
+    /// flag does, and a name no backend of Himalaya has is refused.
+    #[test]
+    fn auto_reads_as_no_backend() {
+        assert_eq!(parse("sieve").unwrap(), Some(BackendKind::Sieve));
+        assert_eq!(parse("imap").unwrap(), Some(BackendKind::Imap));
+        assert_eq!(parse("auto").unwrap(), None);
+        assert!(parse("pop3").is_err());
+        assert!(parse("carddav").is_err());
+    }
 }

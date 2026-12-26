@@ -17,7 +17,40 @@ status: current
 - THEN the first two answer the failure object `Cannot start a session inside a session`, coded `usage-invalid`, and the third lists the inbox
 
 ### Requirement: A session connects once
-Every command SHALL run over a session holding one optional client per kind: a client SHALL be built the first time a command needs it and kept for the commands after it. A command that fails SHALL drop the client it ran on, so the next command builds it again; the failed command SHALL NOT be retried. A one-shot run SHALL use a fresh session for its single command.
+Every command SHALL run over a session holding the account, loaded from the configuration when a command needs it and kept until one fails, and two optional clients, one for the unified commands and one for the raw ones: a client SHALL be built the first time a command needs it and kept for the commands after it. Within a client, a backend's session SHALL open the first time a command reaches the backend and be kept for the commands after it, the unified client's SMTP one excepted, which SHALL be closed after each call. A call that fails SHALL close its backend's session, and a session the call left lost (a sent message's copy failing on IMAP, a filed copy's UID lookup, both reported without failing the command) SHALL be closed as well. A command that fails SHALL drop its client and forget the account ("A failure has the configuration read again"), so the next command connects again; the failed command SHALL NOT be retried. A one-shot run SHALL use a fresh session for its single command.
+
+When the run ends, at the end of a one-shot command or when the REPL or the MCP server stops, the session SHALL close every session its two clients keep, politely (`LOGOUT` on IMAP and ManageSieve, `QUIT` on SMTP, a silent server waited for 5 seconds at most), a failure logged at debug and never changing the run's outcome.
+
+#### Scenario: A REPL ending on EOF
+- GIVEN a piped session over an IMAP account
+- WHEN the lines `envelope list` and `envelope list` are read, then EOF
+- THEN one IMAP connection served both lines and the session sends `LOGOUT` on it before the process exits
+
+### Requirement: A failure has the configuration read again
+A command that fails, a partial outcome included, SHALL forget the account and every secret read by command, so the next command needing the account reads the configuration again: a password corrected in the file after a refused login is used without restarting the REPL or the MCP server. It SHALL close and drop the client it ran on, the raw one whole, every backend it connected included, and leave the other alone, on the configuration it was built from until a failure of its own: the mailbox a raw `imap select` selected outlives a failed unified command. A command refused before it ran (commands, "An unserved verb is refused before connecting") SHALL forget the account the same way and drop no client. The tools an MCP server lists, and the account it names, SHALL stay those of its start.
+
+#### Scenario: A corrected password
+- GIVEN an MCP server or a REPL whose IMAP block holds a wrong `password.raw`, a listing refused by the server
+- WHEN the file is corrected and the listing runs again, unified (`mailbox list`) or raw (`imap list`)
+- THEN it logs in with the corrected password and lists the mailboxes
+
+### Requirement: A session holds two clients
+A session SHALL hold one client for the unified commands and one for the raw ones, both over the account's `PimBackends` on an `App` of their own, so that the mailbox a raw command selects is the one the next raw command acts on, whatever a unified command selected in between. The raw client SHALL ignore `--backend`. A block that does not translate SHALL fail each raw command of its own backend, and no other.
+
+#### Scenario: A raw selection stays
+- GIVEN a REPL where `imap select Spam` ran, then `flag add -m Archive --flag seen 5`
+- WHEN `imap expunge Spam --no-select` runs
+- THEN `EXPUNGE` is sent on the connection where Spam is selected, Archive untouched
+
+#### Scenario: A unified failure
+- GIVEN a REPL where `imap select Spam` ran, then `flag add -m Nope --flag seen 5` failed
+- WHEN `imap expunge Spam --no-select` runs
+- THEN `EXPUNGE` is sent on the connection where Spam is selected
+
+#### Scenario: A failure on another backend
+- GIVEN a REPL where `imap select Spam` ran, then `smtp raw -- NOOP` failed to connect
+- WHEN `imap expunge Spam --no-select` runs
+- THEN it runs on a new IMAP connection, where no mailbox is selected, and fails, Spam untouched
 
 ### Requirement: A session never reads command input from stdin
 A command run inside the session that would read its input from stdin SHALL be refused with the code `stdin-taken`, its input given as a positional or a file path instead. A composer's body given nowhere SHALL be empty, as at a terminal.
@@ -55,7 +88,7 @@ A line asking for help or the version SHALL print clap's text on stdout in a tex
 - THEN stdout holds `himalaya <version>`, then the long version the command line prints for `himalaya envelope list --version`
 
 ### Requirement: A session can be kept alive
-`Session::keep_alive` SHALL send `NOOP` on the unified client's IMAP connection when the session holds one, and SHALL do nothing when the slot is empty or the backend keeps no connection. A keepalive that fails SHALL empty the slot, as a failed command does, so the next command builds the client again. No command of the grammar SHALL call it. `Session::is_connected` SHALL say whether the unified client is built, so a caller knows the next command connects first.
+`Session::keep_alive` SHALL keep alive every session the unified client's backends keep open (io-pim's `PimRun::keep`): `NOOP` on IMAP, nothing on a backend whose layer reconnects itself (JMAP, Gmail, Graph) or that keeps no session (SMTP, the local stores). It SHALL do nothing when the slot is empty. A keepalive that fails on any backend SHALL empty the slot and forget the account, so the next command builds the client again. No command of the grammar SHALL call it. `Session::is_connected` SHALL say whether the unified client is built, so a caller knows the next command connects first.
 
 #### Scenario: An idle IMAP connection
 - GIVEN a session whose unified client holds an IMAP connection

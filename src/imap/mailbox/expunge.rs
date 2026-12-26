@@ -6,16 +6,15 @@ use std::{fmt, num::NonZeroU32};
 
 use anyhow::Result;
 use clap::Parser;
-use io_imap::client::ImapClient as _;
-use io_imap::rfc3501::select::ImapMailboxSelectOptions;
+use io_imap::{client::ImapRun, rfc3501::select::ImapMailboxSelectOptions};
 use pimalaya_cli::printer::Printer;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::imap::{
-    client::ImapClient,
+    cli::ImapRaw,
     mailbox::arg::{MailboxNameArg, MailboxNoSelectFlag},
-    outcome,
+    output,
     utils::output_data,
 };
 
@@ -32,22 +31,26 @@ pub struct ImapMailboxExpungeCommand {
 
 impl ImapMailboxExpungeCommand {
     /// Selects the mailbox unless told not to, then expunges it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut ImapRaw<'_>) -> Result<()> {
         let mailbox = self.mailbox_name.inner.try_into()?;
 
         let result = (|| -> Result<_> {
             if !self.mailbox_no_select.inner {
-                client.select(mailbox, ImapMailboxSelectOptions::default())?;
+                client.app.imap_mailbox_select(
+                    client.session,
+                    mailbox,
+                    ImapMailboxSelectOptions::default(),
+                )?;
             }
 
-            let expunged = output_data("EXPUNGE", client.expunge()?);
+            let expunged = output_data("EXPUNGE", client.app.imap_mailbox_expunge(client.session)?);
 
             Ok(ImapMailboxExpungeOutput {
                 expunged: expunged.into_iter().map(NonZeroU32::get).collect(),
             })
         })();
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }
 

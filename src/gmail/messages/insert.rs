@@ -4,10 +4,13 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::messages::{GmailMessage, encode_raw, insert::GmailMessageInsert};
+use io_gmail::v1::{
+    client::GmailRun,
+    rest::messages::{GmailMessage, encode_raw},
+};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt, unified::message::arg::MessageArg};
+use crate::{gmail::raw::GmailRaw, unified::message::arg::MessageArg, utils::id::IdReceipt};
 
 /// Insert a Gmail message into the mailbox without sending
 /// (users.messages.insert).
@@ -22,7 +25,7 @@ pub struct GmailMessageInsertCommand {
 
 impl GmailMessageInsertCommand {
     /// Inserts the message without applying any delivery rule.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let raw = self.message.parse()?;
 
         let message = GmailMessage {
@@ -31,11 +34,9 @@ impl GmailMessageInsertCommand {
             ..Default::default()
         };
 
-        let out = {
-            let c = GmailMessageInsert::new(&client.auth, &client.user_id, &message, None, false)?;
-            client.run(c)?
-        };
-        let message = out.response;
+        let message = client
+            .app
+            .gmail_message_insert(client.session, &message, None, false)?;
 
         printer.out(IdReceipt {
             id: message.id,

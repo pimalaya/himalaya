@@ -1,65 +1,56 @@
 //! # ManageSieve client
 //!
-//! The wrapper around io-managesieve's blocking client every `sieve`
-//! subcommand receives.
+//! The `[sieve]` block as io-managesieve's binding
+//! ([`ManagesievePimConfig`]), whose session every `sieve` subcommand runs
+//! on.
 //!
-//! The library opens the whole session, so this layer only turns the
-//! `[sieve]` block into its arguments.
-
-use std::ops::{Deref, DerefMut};
+//! The library opens the whole session, so this layer only turns the block
+//! into the binding. ManageSieve has no tags: once a command fails
+//! mid-response, io-managesieve refuses every later one on the session, so
+//! a late reply never answers the next one.
 
 use anyhow::{Result, anyhow};
 use io_managesieve::{
-    client::{ManagesieveClientStd as Inner, ManagesieveClientStdConnectOptions},
-    session::ManagesieveSessionOpenOptions,
+    pim::ManagesievePimConfig,
+    session::{ManagesieveSessionOpenOptions, ManagesieveSessionTransport},
 };
-use io_sasl::mechanism::Sasl;
-use pimalaya_config::secret::SecretResolver;
+use pimalaya_config::secret::Secret;
 use url::Url;
 
-use crate::{
-    account::context::Account,
-    config::{AccountConfig, Config, proxy::ProxyConfig, sieve::SieveConfig},
-    server::parse_server,
-};
+use crate::{config::sieve::SieveConfig, utils::url::parse_server};
 
-/// ManageSieve client wrapping the inner stream for script management.
-pub struct SieveClient {
-    inner: Inner,
-}
+/// The binding of a `sieve` block and its SASL secret, none over a unix
+/// socket.
+///
+/// A bare `sieve://` server upgrades with STARTTLS unless the block says
+/// otherwise; the session offers the block's ALPN protocols, none when the
+/// list is empty.
+pub fn sieve_config(config: &SieveConfig) -> Result<(ManagesievePimConfig, Option<Secret>)> {
+    let server = parse_sieve_server(&config.server)?;
+    let sasl = config.sasl.as_ref().filter(|_| server.scheme() != "unix");
 
-impl SieveClient {
-    /// Opens the ManageSieve session through `resolver`, so a credential
-    /// command shared with IMAP and SMTP spawns once.
-    pub fn new(config: SieveConfig, resolver: &mut SecretResolver) -> Result<Self> {
-        let tls = config.tls.into_tls(config.alpn)?;
-        let server = parse_sieve_server(&config.server)?;
-        let sasl: Option<Sasl> = match config.sasl {
-            Some(_) if server.scheme() == "unix" => None,
-            Some(cfg) => {
-                let host = server.host_str().ok_or_else(|| {
-                    anyhow!("Cannot derive host from ManageSieve server `{server}`")
-                })?;
-                let port = server
-                    .port()
-                    .unwrap_or(Inner::default_port(server.scheme()));
-                Some(cfg.try_into_sasl(host, port, resolver)?)
-            }
-            None => None,
-        };
-        let opts = ManagesieveClientStdConnectOptions {
-            tls,
-            proxy: ProxyConfig::resolve(config.proxy, resolver)?,
-            sasl,
-            session: ManagesieveSessionOpenOptions {
-                starttls: config.starttls.unwrap_or(server.scheme() == "sieve"),
-                allow_cleartext_auth: config.allow_cleartext_auth,
-                ..Default::default()
-            },
-        };
-        let (inner, _capabilities) = Inner::connect(&server, opts)?;
-        Ok(Self { inner })
+    if sasl.is_some() && server.host_str().is_none() {
+        return Err(anyhow!(
+            "Cannot derive host from ManageSieve server `{server}`"
+        ));
     }
+
+    let (sasl, secret) = match sasl.map(|sasl| sasl.to_pim()) {
+        Some((sasl, secret)) => (Some(sasl), secret),
+        None => (None, None),
+    };
+
+    let config = ManagesievePimConfig {
+        transport: ManagesieveSessionTransport::from_url(&server)?,
+        session: ManagesieveSessionOpenOptions {
+            starttls: config.starttls.unwrap_or(server.scheme() == "sieve"),
+            allow_cleartext_auth: config.allow_cleartext_auth,
+            alpn: config.alpn.clone(),
+            ..Default::default()
+        },
+        sasl,
+    };
+    Ok((config, secret))
 }
 
 /// Parses a ManageSieve server string into a URL.
@@ -69,39 +60,6 @@ impl SieveClient {
 /// and SMTP do: ManageSieve registers one port and no implicit-TLS twin.
 pub fn parse_sieve_server(server: &str) -> Result<Url> {
     parse_server(server, "sieve", &["sieve", "sieves", "unix"])
-}
-
-impl Deref for SieveClient {
-    type Target = Inner;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl DerefMut for SieveClient {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
-    }
-}
-
-/// Opens the ManageSieve session of a resolved account, failing when it has
-/// no `[sieve]` block.
-pub fn build_sieve_client(
-    config: Config,
-    name: String,
-    mut account_config: AccountConfig,
-) -> Result<(Account, SieveClient)> {
-    let sieve_config = account_config
-        .sieve
-        .take()
-        .ok_or_else(|| anyhow!("Sieve config is missing for account `{name}`"))?;
-    let account = Account {
-        name: Some(name.to_string()),
-        ..Account::from(config).merge(Account::from(account_config))
-    };
-    let client = SieveClient::new(sieve_config, &mut SecretResolver::new())?;
-    Ok((account, client))
 }
 
 #[cfg(test)]

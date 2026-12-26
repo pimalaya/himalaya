@@ -16,7 +16,7 @@ use anyhow::{Context, bail};
 use clap::Parser;
 use pimalaya_cli::{clap::parsers::path_parser, session::check_stdin};
 
-use crate::{crlf, error::ErrorCode, mcp};
+use crate::{error::code::ErrorCode, mcp, utils::crlf};
 
 /// Trailing positional resolving to a raw RFC 5322 message.
 ///

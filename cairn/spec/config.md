@@ -81,22 +81,32 @@ An expansion that fails, an undefined variable being the case, SHALL leave the r
 
 A reader SHALL therefore receive an already-expanded path and SHALL NOT expand again: expansion at a call site holds only where somebody remembered it, which is how `maildir.root = "~/Mail"` came to open a literal `./~/Mail`.
 
-### Requirement: A credential command is spawned once per run
-A command backing a secret SHALL be spawned once per command run, however many blocks of the account name it, and its value SHALL be handed to every field naming it. A run that reaches IMAP, SMTP and ManageSieve therefore unlocks a `pass` or `gpg` entry once rather than three times.
+### Requirement: A credential command is spawned once per account
+A backend's secret SHALL be a pimalaya-config `Secret`, held by the backend's io-pim endpoint, and a command backing it SHALL be spawned once per session of an account, when the first session needing it opens, the value kept in the account's memo (io-pim's `PimMemo`, owned by Himalaya's `Session` alone and lent to the unified client and the raw clients) for every later session, unified or raw. Two backends naming one command SHALL share its value: a send over SMTP saving its copy over IMAP runs it once. A value an IMAP, SMTP or JMAP server refused SHALL be forgotten, so the next session spawns the command again, and a command that fails SHALL fail the command reaching the backend with its error. Any failed command SHALL forget every value of the memo, so the next command spawns them again.
 
-Two commands SHALL count as one only where the configuration wrote them identically: the shell-string form and the argv-array form are distinct even when they run the same program.
+A proxy password command SHALL go through the same memo, spawned when a command first reaches a backend naming it, its value shared with every backend and every account secret naming the same command, and forgotten with the others when a command fails. In the memo, two commands SHALL count as one only where the configuration wrote them identically: the shell-string form and the argv-array form are distinct even when they run the same program.
 
-The resolved value SHALL live no longer than the run that resolved it, and SHALL never be written to a config file, a log line or a cache.
+The resolved value SHALL live no longer than the client that resolved it, and SHALL never be written to a config file, a log line or a cache.
 
 #### Scenario: A send saving its copy
 - GIVEN an account whose IMAP and SMTP blocks name one password command
 - WHEN `message send` sends over SMTP and saves the copy over IMAP
-- THEN the command runs once, the SMTP transport connecting on the send with the value the IMAP session resolved
+- THEN the command runs once, when the first of the two sessions opens
+
+#### Scenario: A failed command in a REPL
+- GIVEN a REPL over an account whose password is a command
+- WHEN a command fails, then another command runs
+- THEN the password command runs again for the second command
+
+#### Scenario: A refused password
+- GIVEN an account whose IMAP and SMTP blocks name one password command, the IMAP server refusing the login
+- WHEN `account check` runs
+- THEN the command runs twice, once for each backend checked
 
 ### Requirement: A proxy is set per account and per backend
-An account's `proxy` SHALL apply to every network backend of that account (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) whose own block names no `proxy`, and a backend's own `proxy` SHALL win over it. With neither, the connection SHALL read the `all_proxy` and `https_proxy` environment variables, honouring `no_proxy`.
+An account's `proxy` SHALL apply to every network backend of that account (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph) whose own block names no `proxy`, and a backend's own `proxy` SHALL win over it. With neither, the connection SHALL read the `all_proxy` and `https_proxy` environment variables (`all_proxy` first, lowercase before uppercase, an empty value unset), honouring `no_proxy`; only the first variable set SHALL be read, and one that is not a proxy URL SHALL fail the connection, naming the variable and never its credentials, rather than connect around it.
 
-`proxy.url` SHALL take `socks5://`, `socks5h://` or `http://`. `proxy.username` and `proxy.password` SHALL override the URL's user info, the password being a secret like any credential; a password without a username SHALL be rejected.
+`proxy.url` SHALL take `socks5://`, `socks5h://` or `http://`, its user info percent-decoded; an `https://` proxy SHALL be refused, Himalaya speaking no TLS to a proxy. `proxy.username` and `proxy.password` SHALL override the URL's user info, the password being a secret like any credential; a password without a username SHALL be rejected. Credentials that could never authenticate SHALL be refused when the backend is built, the URL's and the overriding ones alike, the error never showing them: SOCKS5 ones outside 1 to 255 octets (RFC 1929), a username without a password included, and an HTTP username holding a colon (RFC 7617).
 
 ### Requirement: One TLS policy per account
 An account's `tls` table SHALL apply to every network backend of that account (IMAP, SMTP, ManageSieve, JMAP, Gmail, Microsoft Graph), field by field: each of `provider`, `rustls.crypto`, `cert` and `client` a backend's own `tls` leaves unset SHALL take the account's, and one it sets SHALL win. A certificate an account trusts is so trusted on every transport, a JMAP download host and an SMTP submission after IMAP alike. The account table SHALL take the keys a backend's does, unknown ones refused. A `cert`, `client.cert` or `client.key` file, the account's or a backend's, that cannot be opened SHALL fail the command before it connects, the message naming the file and its path.
@@ -130,7 +140,7 @@ Every table of the configuration SHALL refuse a key it does not know, the top le
 - THEN it loads, and the same keys outside a `tui` table are refused
 
 ### Requirement: A missing backend is named
-When no configured backend matches `--backend`, the error SHALL name the account and, under `auto`, the backends the command supports in this build; under a named backend, the missing block, or that the backend is unsupported.
+When no configured backend matches `--backend`, the error SHALL name the account and, when `--backend` is left out (or given the hidden `auto`), the backends the command supports in this build; under a named backend, the missing block, or that the backend is unsupported.
 
 ### Requirement: No m2dir store is read
 Himalaya SHALL NOT read m2dir stores: an `m2dir` block is an unknown key (*Unknown keys are refused*), and `m2dir` SHALL NOT be a `--backend` value, clap refusing it as any unknown value.

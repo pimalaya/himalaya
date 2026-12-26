@@ -7,19 +7,16 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
+use io_pim::mail::flag::PimFlagIana;
+use log::warn;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    client::Client,
     config::message::PostingStyle,
     unified::{
-        client::EmailClient,
-        email::flag::{Flag, FlagOp, IanaFlag},
         mailbox::arg::MailboxArg,
-        message::{
-            builder::{self, BuilderArgs, InlineAttachment, SourceArgs, SourceMode},
-            handler,
-        },
+        message::builder::{self, BuilderArgs, InlineAttachment, SourceArgs, SourceMode},
     },
 };
 
@@ -129,15 +126,11 @@ impl MessageForwardCommand {
     ///
     /// A server may refuse the `$Forwarded` keyword (RFC 5788), so the flag
     /// is best-effort and never fails a forward already sent.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
-    ) -> Result<()> {
-        let mailbox = self.mailbox.resolve(account);
-        let source = client.get_message(&mailbox, &self.id, false)?.0;
+    pub fn execute(self, printer: &mut impl Printer, opened: &mut Client) -> Result<()> {
+        let mailbox = self.mailbox.resolve(&opened.account);
+        let source = opened.message_get(&mailbox, &self.id)?;
 
+        let account = &opened.account;
         let (from, from_name) = account.resolve_from(self.from.as_deref());
         let template = printer.is_json() && !self.send && self.save.is_none();
         let signature_file = self.signature_file.as_deref().filter(|_| !template);
@@ -173,31 +166,20 @@ impl MessageForwardCommand {
             }),
         )?;
 
-        handler::route(
-            printer,
-            account,
-            client,
-            raw,
-            account.resolve_save(self.save.as_deref(), self.no_save, self.send),
-            self.send,
-        )?;
+        let routed = opened.route(printer, raw, self.save.as_deref(), self.no_save, self.send)?;
+        if let Some(output) = routed {
+            output.print(printer)?;
+        }
 
         if self.send {
-            let forwarded = Flag::from_iana(IanaFlag::Forwarded);
-            let stored =
-                client.store_flags(&mailbox, &[self.id.as_str()], &[forwarded], FlagOp::Add);
-            match stored {
-                Ok(outcome) => {
-                    for error in outcome.errors {
-                        log::warn!(
-                            "message sent, but flagging the source as forwarded failed: {error}"
-                        );
+            match opened.flag_add(&mailbox, &self.id, PimFlagIana::Forwarded) {
+                Ok(errors) => {
+                    for error in errors {
+                        warn!("message sent, but flagging the source as forwarded failed: {error}");
                     }
                 }
                 Err(err) => {
-                    log::warn!(
-                        "message sent, but flagging the source as forwarded failed: {err:#}"
-                    );
+                    warn!("message sent, but flagging the source as forwarded failed: {err:#}");
                 }
             }
         }

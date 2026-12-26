@@ -4,9 +4,10 @@
 
 use anyhow::Result;
 use clap::Parser;
+use io_msgraph::v1::client::MsgraphRun;
 use pimalaya_cli::printer::Printer;
 
-use crate::{msgraph::client::MsgraphClient, receipt::IdReceipt};
+use crate::{msgraph::raw::MsgraphRaw, utils::id::IdReceipt};
 
 /// Send an existing Microsoft Graph draft (`POST
 /// /me/messages/{id}/send`); Graph moves it to Sent Items.
@@ -19,8 +20,8 @@ pub struct MsgraphMessageSendDraftCommand {
 
 impl MsgraphMessageSendDraftCommand {
     /// Sends the draft.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphClient) -> Result<()> {
-        client.message_send(&self.id)?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut MsgraphRaw<'_>) -> Result<()> {
+        client.app.msgraph_message_send(client.session, &self.id)?;
         printer.out(IdReceipt {
             id: self.id,
             done: "Microsoft Graph draft successfully sent",

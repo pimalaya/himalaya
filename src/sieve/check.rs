@@ -6,12 +6,12 @@ use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_managesieve::client::ManagesieveRun;
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::sieve::{client::SieveClient, script::SieveScriptArg};
+use crate::sieve::{cli::SieveRaw, script::SieveScriptArg};
 
 /// Validate a Sieve script on the server without storing it.
 #[derive(Debug, Parser)]
@@ -22,8 +22,10 @@ pub struct SieveScriptCheckCommand {
 
 impl SieveScriptCheckCommand {
     /// Asks the server to validate the script without storing it.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        let warnings = client.check_script(self.script.read()?)?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveRaw) -> Result<()> {
+        let warnings = client
+            .app
+            .managesieve_script_check(client.session, &self.script.read()?)?;
 
         printer.out(SieveScriptOutput {
             name: None,
@@ -76,6 +78,8 @@ pub(crate) fn warning_lines(warnings: Option<impl ToString>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use crate::sieve::check::{SieveScriptOutput, warning_lines};
 
     /// The warnings print as a list, one per line the server sent, `[]`
@@ -87,10 +91,7 @@ mod tests {
             warnings: warning_lines(Some("line 2: unused\r\nline 5: odd\r\n")),
         };
         let json = serde_json::to_value(&output).unwrap();
-        assert_eq!(
-            json["warnings"],
-            serde_json::json!(["line 2: unused", "line 5: odd"])
-        );
+        assert_eq!(json["warnings"], json!(["line 2: unused", "line 5: odd"]));
 
         let none = warning_lines(None::<String>);
         assert!(none.is_empty());

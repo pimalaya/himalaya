@@ -1,18 +1,26 @@
 //! # ManageSieve deactivate
 //!
 //! The `sieve deactivate` command, an RFC 5804 `SETACTIVE` naming no
-//! script.
+//! script, and [`sieve_script_deactivate`], the coroutine it runs.
 
 use std::fmt;
 
 use anyhow::Result;
 use clap::Parser;
-use io_managesieve::client::ManagesieveClient as _;
+use io_free::{io::Io, run::Run};
+use io_managesieve::{
+    client::{ManagesieveSession, error::ManagesieveClientError},
+    coroutine::ManagesieveIo,
+    rfc5804::{
+        listscripts::{ManagesieveScript, managesieve_script_list},
+        setactive::managesieve_script_activate,
+    },
+};
 use pimalaya_cli::{printer::Printer, sanitize};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::sieve::client::SieveClient;
+use crate::sieve::cli::SieveRaw;
 
 /// Disable the currently active server-side Sieve script.
 ///
@@ -23,18 +31,40 @@ pub struct SieveScriptDeactivateCommand;
 
 impl SieveScriptDeactivateCommand {
     /// Reads which script is active, then leaves the account with none.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveClient) -> Result<()> {
-        let id = client
-            .list_scripts()?
-            .into_iter()
-            .find(|script| script.active)
-            .map(|script| script.name);
-
-        client.activate_script(None)?;
+    pub fn execute(self, printer: &mut impl Printer, client: &mut SieveRaw) -> Result<()> {
+        let session = &mut *client.session;
+        let id = client.app.run(|io| sieve_script_deactivate(io, session))?;
         printer.out(SieveDeactivateOutput { id })
     }
 }
 
+/// Runs `LISTSCRIPTS`, then `SETACTIVE ""` deactivating every script,
+/// returning the name of the script active before, if any.
+///
+/// Each command runs through the session's guard, so a lost connection
+/// refuses the next one unwritten.
+pub async fn sieve_script_deactivate<V: ManagesieveIo>(
+    io: Io<V>,
+    session: &mut ManagesieveSession,
+) -> Result<Option<String>, ManagesieveClientError> {
+    let handle = session.handle;
+    let scripts = session.guard(managesieve_script_list(io, handle)).await?;
+    let active = active_script(scripts);
+
+    session
+        .guard(managesieve_script_activate(io, handle, None))
+        .await?;
+
+    Ok(active)
+}
+
+/// The name of the active script among `scripts`, if any.
+fn active_script(scripts: Vec<ManagesieveScript>) -> Option<String> {
+    scripts
+        .into_iter()
+        .find(|script| script.active)
+        .map(|script| script.name)
+}
 /// The `sieve deactivate` output.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -58,75 +88,86 @@ impl fmt::Display for SieveDeactivateOutput {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
-        thread,
+    use std::{collections::VecDeque, pin::pin};
+
+    use io_free::{
+        buffer::{Handle, ReadBuffer},
+        io::Io,
+        pump::{Pump, PumpState},
     };
+    use io_managesieve::{
+        client::{ManagesieveSession, error::ManagesieveClientError},
+        coroutine::{Managesieve, ManagesieveOutput, ManagesieveYield},
+    };
+    use io_net::{NetAnswer, NetOutput, NetYield};
 
-    use pimalaya_cli::printer::CapturePrinter;
-    use serde_json::{Value, json};
+    use crate::sieve::deactivate::sieve_script_deactivate;
 
-    use crate::{config::sieve::SieveConfig, sieve::client::SieveClient};
+    /// Runs the coroutine by hand, each read answered with the next of
+    /// `replies`, returning its output and the commands it wrote.
+    fn deactivate(
+        replies: &[&str],
+    ) -> (Result<Option<String>, ManagesieveClientError>, Vec<String>) {
+        let mut session = ManagesieveSession {
+            handle: Handle(0),
+            lost: false,
+        };
+        let mut replies: VecDeque<&str> = replies.iter().copied().collect();
+        let mut written = Vec::new();
 
-    use super::SieveScriptDeactivateCommand;
+        let coroutine = pin!(sieve_script_deactivate(
+            Io::<Managesieve>::new(),
+            &mut session
+        ));
+        let mut pump = Pump::<Managesieve, _, _>::new(coroutine, ReadBuffer::new(4096, 65536));
 
-    /// Runs the command against a server listing `scripts`, returning
-    /// what it printed and the commands the server read.
-    fn deactivate(scripts: &'static str) -> (Value, Vec<String>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut out = stream;
-            let mut commands = Vec::new();
-            let greeting = "\"IMPLEMENTATION\" \"fake\"\r\n\"SIEVE\" \"fileinto\"\r\n\
-                            \"VERSION\" \"1.0\"\r\nOK\r\n";
-            out.write_all(greeting.as_bytes()).unwrap();
-
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap() > 0 {
-                let command = line.trim_end().to_owned();
-                line.clear();
-                let reply = match command.as_str() {
-                    "LISTSCRIPTS" => format!("{scripts}OK\r\n"),
-                    "CAPABILITY" => greeting.to_owned(),
-                    _ => String::from("OK\r\n"),
-                };
-                out.write_all(reply.as_bytes()).unwrap();
-                commands.push(command);
+        let output = loop {
+            match pump.resume() {
+                PumpState::Yielded {
+                    request: ManagesieveYield::Net(NetYield::Write(write)),
+                    answer,
+                } => {
+                    written.push(String::from_utf8(write.bytes).unwrap());
+                    answer.reply(ManagesieveOutput::Net(NetOutput::Write(Ok(()))));
+                }
+                PumpState::Yielded {
+                    request: ManagesieveYield::Net(NetYield::Read(read)),
+                    mut answer,
+                } => {
+                    let reply = replies.pop_front().expect("a read past the replies");
+                    let spare = answer.spare(read.handle).unwrap();
+                    spare[..reply.len()].copy_from_slice(reply.as_bytes());
+                    answer.filled(read.handle, reply.len());
+                }
+                PumpState::Yielded { .. } => panic!("a request past reads and writes"),
+                PumpState::Complete(output) => break output,
             }
-            commands
-        });
+        };
 
-        let toml = format!("server = \"sieve://{addr}\"\nstarttls = false");
-        let config: SieveConfig = toml::from_str(&toml).unwrap();
-        let mut secrets = pimalaya_config::secret::SecretResolver::new();
-        let mut client = SieveClient::new(config, &mut secrets).unwrap();
-        let mut printer = CapturePrinter::default();
-        SieveScriptDeactivateCommand
-            .execute(&mut printer, &mut client)
-            .unwrap();
-        drop(client);
-
-        (printer.into_single().unwrap(), server.join().unwrap())
+        assert!(replies.is_empty(), "replies never read: {replies:?}");
+        (output, written)
     }
 
-    /// The script active before is printed, then deactivated; with none
-    /// active the id is `null`.
+    /// The scripts are listed, then every one deactivated; the script
+    /// listed active is the result, `None` when none was.
     #[test]
-    fn the_script_active_before_is_printed() {
-        let (output, commands) = deactivate("\"spare\"\r\n\"main\" ACTIVE\r\n");
-        assert_eq!(output, json!({"id": "main"}));
-        let setactive = commands.iter().position(|c| c == "SETACTIVE \"\"");
-        let listscripts = commands.iter().position(|c| c == "LISTSCRIPTS");
-        assert!(
-            listscripts < setactive && setactive.is_some(),
-            "{commands:?}"
-        );
+    fn the_script_active_before_the_setactive_is_the_result() {
+        let listed = "\"spare\"\r\n\"main\" ACTIVE\r\nOK\r\n";
+        let (output, written) = deactivate(&[listed, "OK\r\n"]);
 
-        let (output, _) = deactivate("\"spare\"\r\n");
-        assert_eq!(output, json!({"id": null}));
+        assert_eq!(output.unwrap().as_deref(), Some("main"));
+        assert_eq!(written, ["LISTSCRIPTS\r\n", "SETACTIVE \"\"\r\n"]);
+
+        let (output, _) = deactivate(&["\"spare\"\r\nOK\r\n", "OK\r\n"]);
+        assert_eq!(output.unwrap(), None);
+    }
+
+    /// A refused listing deactivates nothing: no `SETACTIVE` is written.
+    #[test]
+    fn a_refused_listing_writes_no_setactive() {
+        let (output, written) = deactivate(&["NO \"listing refused\"\r\n"]);
+
+        assert!(output.is_err());
+        assert_eq!(written, ["LISTSCRIPTS\r\n"]);
     }
 }

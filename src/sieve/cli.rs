@@ -1,19 +1,21 @@
 //! # ManageSieve command
 //!
-//! The `sieve` command, dispatching onto its subcommands.
+//! The `sieve` command, dispatching onto its subcommands over the session
+//! the binding keeps.
 
 use anyhow::Result;
 use clap::Subcommand;
+use io_managesieve::client::ManagesieveSession;
 use pimalaya_cli::printer::Printer;
 
 use crate::{
-    account::context::Account,
+    app::App,
+    client::{Client, endpoint, opened},
     sieve::{
         activate::SieveScriptActivateCommand, capability::SieveCapabilityListCommand,
-        check::SieveScriptCheckCommand, client::SieveClient,
-        deactivate::SieveScriptDeactivateCommand, delete::SieveScriptDeleteCommand,
-        get::SieveScriptGetCommand, list::SieveScriptListCommand, outcome,
-        put::SieveScriptPutCommand, raw::SieveRawCommand, rename::SieveScriptRenameCommand,
+        check::SieveScriptCheckCommand, deactivate::SieveScriptDeactivateCommand,
+        delete::SieveScriptDeleteCommand, get::SieveScriptGetCommand, list::SieveScriptListCommand,
+        output, put::SieveScriptPutCommand, raw::SieveRawCommand, rename::SieveScriptRenameCommand,
     },
 };
 
@@ -47,14 +49,22 @@ pub enum SieveCommand {
     Raw(SieveRawCommand),
 }
 
+/// The ManageSieve session a subcommand speaks on: the binding's, and the
+/// App it runs on.
+pub struct SieveRaw<'a> {
+    /// The catalogue the session runs on.
+    pub app: &'a mut App<'static>,
+    /// The session the binding opened.
+    pub session: &'a mut ManagesieveSession,
+}
+
 impl SieveCommand {
-    /// Runs the subcommand against the account's ManageSieve session.
-    pub fn execute(
-        self,
-        printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut SieveClient,
-    ) -> Result<()> {
+    /// Runs the subcommand on the session the binding keeps.
+    pub fn execute(self, printer: &mut impl Printer, client: &mut Client) -> Result<()> {
+        let session = opened(endpoint!(client, Sieve)?)?;
+        let (account, app) = (&mut client.account, &mut client.app);
+        let client = &mut SieveRaw { app, session };
+
         let result = match self {
             Self::Capability(cmd) => cmd.execute(printer, account, client),
             Self::List(cmd) => cmd.execute(printer, account, client),
@@ -68,6 +78,6 @@ impl SieveCommand {
             Self::Raw(cmd) => cmd.execute(printer, client),
         };
 
-        outcome::print(printer, result)
+        output::print(printer, result)
     }
 }

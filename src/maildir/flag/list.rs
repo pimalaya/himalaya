@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
+    account::Account,
     unified::email::flag::{Flag, IanaFlag},
 };
 
@@ -78,7 +78,7 @@ mod tests {
     use pimalaya_cli::printer::CapturePrinter;
     use serde_json::json;
 
-    use crate::{account::context::Account, maildir::flag::list::MaildirFlagListCommand};
+    use crate::{account::Account, maildir::flag::list::MaildirFlagListCommand};
 
     /// A Maildir flag prints as every flag does, `{raw, iana}`, its letter
     /// as `raw`.

@@ -5,10 +5,10 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::send_as::{GmailSendAs, create::GmailSendAsCreate};
+use io_gmail::v1::{client::GmailRun, rest::settings::send_as::GmailSendAs};
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, utils::id::IdReceipt};
 
 /// Create a Gmail send-as alias (settings.sendAs.create).
 #[derive(Debug, Parser)]
@@ -32,7 +32,7 @@ pub struct GmailSettingsSendAsCreateCommand {
 
 impl GmailSettingsSendAsCreateCommand {
     /// Creates the send-as alias and reports its status.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let send_as = GmailSendAs {
             send_as_email: self.email.clone(),
             display_name: self.display_name,
@@ -42,11 +42,7 @@ impl GmailSettingsSendAsCreateCommand {
             ..Default::default()
         };
 
-        let out = {
-            let c = GmailSendAsCreate::new(&client.auth, &client.user_id, &send_as)?;
-            client.run(c)?
-        };
-        let created = out.response;
+        let created = client.app.gmail_send_as_create(client.session, &send_as)?;
 
         printer.out(IdReceipt {
             id: created.send_as_email,

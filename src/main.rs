@@ -6,15 +6,15 @@
 
 #![forbid(unsafe_code)]
 
-use std::process;
+use std::{path::Path, process};
 
 use anyhow::Result;
 use clap::CommandFactory;
 use himalaya::{
     cli::{self, Cli, Command},
     config::Config,
-    error::{self, ErrorCode},
-    session::{Session, SessionAccount},
+    error::{code::ErrorCode, report},
+    session::Session,
 };
 use pimalaya_cli::{
     clap::{args::LogFlags, meet_bare_invocation, parse},
@@ -23,7 +23,7 @@ use pimalaya_cli::{
     printer::StdoutPrinter,
     welcome::{is_wanted, shipped_sample},
 };
-use pimalaya_config::toml::{ConfigMissingError, TomlConfig};
+use pimalaya_config::toml::ConfigMissingError;
 use simd_cpu::SimdCpu;
 
 fn main() {
@@ -32,20 +32,16 @@ fn main() {
     let cli = parse::<Cli>();
     let mut printer = StdoutPrinter::new(&cli.json);
 
-    let account = SessionAccount {
-        config_paths: &cli.config.paths,
-        name: cli.account.name.as_deref(),
-        backend: cli.backend,
-    };
-
-    let result = execute(cli.cmd, &cli.log, account, &mut printer).map_err(error::coded);
+    let session = Session::new(&cli.config.paths, cli.account.name.as_deref(), cli.backend);
+    let result = execute(cli.cmd, &cli.log, session, &mut printer).map_err(report::coded);
 
     if let Err(err) = &result
         && let Some(missing) = err.downcast_ref::<ConfigMissingError>()
         && is_wanted(&printer)
     {
         let sample = shipped_sample("himalaya");
-        let welcome = cli::welcome(&missing.path, account.config_paths, sample.as_deref());
+        let path = Path::new(&missing.path);
+        let welcome = cli::welcome(path, &cli.config.paths, sample.as_deref());
         eprint!("{welcome}");
         process::exit(EXIT_FAILURE);
     }
@@ -57,13 +53,13 @@ fn main() {
 fn execute(
     cmd: Option<Command>,
     log: &LogFlags,
-    account: SessionAccount,
+    mut session: Session,
     printer: &mut StdoutPrinter,
 ) -> Result<()> {
     Logger::try_init(log)?;
 
     let Some(cmd) = cmd else {
-        let paths = account.config_paths;
+        let paths = session.source.config_paths;
         let missing = || {
             Config::load(paths)
                 .err()
@@ -72,14 +68,7 @@ fn execute(
         return meet_bare_invocation(&*printer, Cli::command(), missing);
     };
 
-    #[cfg_attr(
-        not(any(backend, feature = "smtp", feature = "sieve")),
-        allow(clippy::needless_update)
-    )]
-    let mut session = Session {
-        account,
-        ..Default::default()
-    };
-
-    cmd.execute(printer, &mut session)
+    let result = cmd.execute_stdout(printer, &mut session);
+    session.close();
+    result
 }

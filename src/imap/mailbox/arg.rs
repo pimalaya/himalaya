@@ -7,22 +7,6 @@ use clap::Parser;
 /// The mailbox an argument defaults to.
 const INBOX: &str = "INBOX";
 
-/// Optional positional naming a mailbox, `INBOX` by default.
-#[derive(Debug, Parser)]
-pub struct MailboxNameOptionalArg {
-    /// The name of the mailbox.
-    #[arg(name = "mailbox_name", value_name = "MAILBOX", default_value = INBOX)]
-    pub inner: String,
-}
-
-impl Default for MailboxNameOptionalArg {
-    fn default() -> Self {
-        Self {
-            inner: INBOX.into(),
-        }
-    }
-}
-
 /// Optional flag naming a mailbox, `INBOX` by default.
 #[derive(Debug, Parser)]
 pub struct MailboxNameOptionalFlag {

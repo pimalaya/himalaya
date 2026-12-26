@@ -5,12 +5,13 @@
 
 use anyhow::Result;
 use clap::Parser;
-use io_gmail::v1::rest::settings::filters::{
-    GmailFilter, GmailFilterAction, GmailFilterCriteria, create::GmailFilterCreate,
+use io_gmail::v1::{
+    client::GmailRun,
+    rest::settings::filters::{GmailFilter, GmailFilterAction, GmailFilterCriteria},
 };
 use pimalaya_cli::printer::Printer;
 
-use crate::{gmail::client::GmailClient, receipt::IdReceipt};
+use crate::{gmail::raw::GmailRaw, utils::id::IdReceipt};
 
 /// Create a Gmail filter (users.settings.filters.create).
 #[derive(Debug, Parser)]
@@ -46,7 +47,7 @@ pub struct GmailSettingsFilterCreateCommand {
 
 impl GmailSettingsFilterCreateCommand {
     /// Creates the filter and reports its new id.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut GmailRaw<'_>) -> Result<()> {
         let filter = GmailFilter {
             id: String::new(),
             criteria: Some(GmailFilterCriteria {
@@ -68,11 +69,7 @@ impl GmailSettingsFilterCreateCommand {
             }),
         };
 
-        let out = {
-            let c = GmailFilterCreate::new(&client.auth, &client.user_id, &filter)?;
-            client.run(c)?
-        };
-        let created = out.response;
+        let created = client.app.gmail_filter_create(client.session, &filter)?;
 
         printer.out(IdReceipt {
             id: created.id,

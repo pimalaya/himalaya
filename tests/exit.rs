@@ -11,6 +11,8 @@ use std::{
 };
 
 use serde_json::Value;
+#[cfg(feature = "maildir")]
+use serde_json::json;
 use tempfile::TempDir;
 
 /// Runs the binary with `args` in `home`, its stdin closed.
@@ -83,7 +85,16 @@ fn a_failed_account_check_prints_its_report_and_exits_3() {
     let stdout = text(&output.stdout);
 
     assert_eq!(output.status.code(), Some(3), "{stdout}");
-    let json: Value = serde_json::from_str(&stdout).unwrap();
+    let lines = Vec::from_iter(stdout.lines());
+    assert_eq!(lines.len(), 2, "{stdout}");
+
+    let event: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(event["event"], "backend-checked", "{event}");
+    assert_eq!(event["account"], "a", "{event}");
+    assert_eq!(event["backend"], "maildir", "{event}");
+    assert_eq!(event["ok"], false, "{event}");
+
+    let json: Value = serde_json::from_str(lines[1]).unwrap();
     let backends = &json["accounts"][0]["backends"];
     assert_eq!(backends[0]["backend"], "maildir", "{json}");
     assert_eq!(backends[0]["ok"], false, "{json}");
@@ -112,7 +123,7 @@ fn a_write_with_an_unknown_id_prints_its_errors_and_exits_3() {
 
     let output = run(home.path(), &["--json", "-c", config, "envelope", "list"]);
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(json["errors"], serde_json::json!([]), "{json}");
+    assert_eq!(json["errors"], json!([]), "{json}");
     let id = json["envelopes"][0]["id"].as_str().unwrap().to_owned();
 
     let args = [

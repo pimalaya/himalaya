@@ -14,12 +14,14 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    error::{ErrorCode, ItemError, partial_when, write_item_errors},
+    error::{
+        code::ErrorCode,
+        item::{ItemError, partial_when, write_item_errors},
+    },
     jmap::{
-        backend::not_found_errors,
-        client::JmapClient,
+        cli::JmapRaw,
         email::query::email_of,
-        raw::{self, JmapRawList},
+        raw::{self, JmapRawList, not_found_errors},
     },
     unified::message::read::sanitize_body,
 };
@@ -42,7 +44,7 @@ pub struct JmapEmailReadCommand {
 impl JmapEmailReadCommand {
     /// Fetches the emails with their bodies and prints them, then the
     /// error of each id not found.
-    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapClient) -> Result<()> {
+    pub fn execute(self, printer: &mut impl Printer, client: &mut JmapRaw<'_>) -> Result<()> {
         let mut args = Map::new();
         let fetch = match self.html {
             true => "fetchHTMLBodyValues",
@@ -177,7 +179,7 @@ mod tests {
     };
 
     fn email(subject: &str, body: &str) -> JmapEmail {
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "id": "E1",
             "from": [{"name": "Mallory\u{1b}]0;pwn\u{7}", "email": "m@x.org"}],
             "subject": subject,

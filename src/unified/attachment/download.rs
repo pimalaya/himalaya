@@ -12,7 +12,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use base64_codec::codec::Base64Codec;
 use clap::Parser;
+use io_pim_backends::BackendKind;
 use mime::tree::{cst::MimeCst, entity::MimeEntity};
 use pimalaya_cli::{
     error::{CodedError, usage_error},
@@ -24,13 +26,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    account::context::Account,
-    base64,
-    error::ErrorCode,
+    account::Account,
+    error::code::ErrorCode,
     mcp,
     unified::{
         attachment::list::{self, AttachmentListOutput},
-        client::EmailClient,
         mailbox::arg::MailboxArg,
         message::part::{self, PartRole},
     },
@@ -93,19 +93,19 @@ impl AttachmentDownloadCommand {
         Ok(self.attachment_ids.first().filter(|_| self.stdout).cloned())
     }
 
-    /// Fetches the message, writes the wanted parts and lists what
-    /// landed where.
-    pub fn execute(
+    /// Writes the wanted parts of the message read from `mailbox`
+    /// (`AttachmentCommand::execute`) and lists what landed where.
+    pub fn print(
         self,
         printer: &mut impl Printer,
-        account: &mut Account,
-        client: &mut EmailClient,
+        account: &Account,
+        name: &str,
+        backend: Option<BackendKind>,
+        mailbox: String,
+        raw: &[u8],
     ) -> Result<()> {
         let part_id = self.stdout_part_id()?;
-
-        let mailbox = self.mailbox.resolve(account);
-        let raw = client.get_message(&mailbox, &self.message_id, false)?.0;
-        let message = part::parse(&raw)?;
+        let message = part::parse(raw)?;
 
         if let Some(id) = part_id {
             let Some(part) = PartBytes::bounded(&message, &id, mcp::max_attachment_size())? else {
@@ -158,11 +158,9 @@ impl AttachmentDownloadCommand {
             written.push(attachment);
         }
 
-        let resolution = client.resolution();
-
         let attachments = AttachmentListOutput {
-            account: resolution.account.clone(),
-            backend: resolution.storage,
+            account: name.to_string(),
+            backend,
             mailbox,
             message: self.message_id,
             attachments: written,
@@ -253,12 +251,15 @@ impl PartBytes {
     }
 
     fn encode(id: String, part: &MimeEntity, bytes: Vec<u8>) -> Self {
+        let mut data = Vec::new();
+        Base64Codec::default().encode_vec(&bytes, &mut data);
+
         Self {
             id,
             mime: part::mime(part),
             filename: part::filename(part),
             size: bytes.len() as u64,
-            data: base64::encode(&bytes),
+            data: String::from_utf8(data).unwrap_or_default(),
             bytes,
         }
     }
@@ -364,7 +365,7 @@ mod tests {
     use pimalaya_cli::error::code_of;
 
     use super::{AttachmentDownloadCommand, PartBytes, create_unique_file, sanitize};
-    use crate::{error::ErrorCode, unified::message::part};
+    use crate::{error::code::ErrorCode, unified::message::part};
 
     const MIXED: &[u8] = b"Content-Type: multipart/mixed; boundary=\"b\"\r\n\
         \r\n\
