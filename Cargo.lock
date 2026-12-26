@@ -851,8 +851,7 @@ dependencies = [
 [[package]]
 name = "ical-rs"
 version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87c99e9e61b28da43ab66a0c676ba4678b3060cd4ba6690e6295f5e0085b6496"
+source = "git+https://github.com/pimalaya/ical?branch=master#bf3b89ad5d0e56772aacb75f304a7a9c4b590b79"
 dependencies = [
  "jiff",
  "jiff-tzdb",
@@ -1021,7 +1020,7 @@ dependencies = [
 [[package]]
 name = "io-jmap"
 version = "0.11.1"
-source = "git+https://github.com/pimalaya/io-jmap?branch=master#7e92390910ea5f386f48f6b2342563e10756ec6e"
+source = "git+https://github.com/pimalaya/io-jmap?branch=master#4fa4f4e23ec3608a25d03d1488a703b221e8cdc8"
 dependencies = [
  "base64-codec",
  "blake3",
@@ -1043,7 +1042,7 @@ dependencies = [
 [[package]]
 name = "io-maildir"
 version = "0.5.0"
-source = "git+https://github.com/pimalaya/io-maildir?branch=master#da410f30f5742d1ea76eb4443ccf105385837c7f"
+source = "git+https://github.com/pimalaya/io-maildir?branch=master#de0ee3606fa61630e5925734454c52277e017b6f"
 dependencies = [
  "io-env",
  "io-free",
@@ -1074,7 +1073,7 @@ dependencies = [
 [[package]]
 name = "io-mbox"
 version = "0.2.0"
-source = "git+https://github.com/pimalaya/io-mbox?branch=master#2d71988abd265db50f4f02a8ec7b503c6df0d1d1"
+source = "git+https://github.com/pimalaya/io-mbox?branch=master#8cab3544a9ab2524862b6729eb7337d42a303eba"
 dependencies = [
  "io-free",
  "io-fs",
@@ -1186,7 +1185,7 @@ dependencies = [
 [[package]]
 name = "io-pim-backends"
 version = "0.1.0"
-source = "git+https://github.com/pimalaya/io-pim-backends?branch=master#54b2bcb4a81c92846d7b1d23f1f1d7b8570ac53c"
+source = "git+https://github.com/pimalaya/io-pim-backends?branch=master#c187c388d1ac413a2e88e1266ae9c576f69bbc09"
 dependencies = [
  "io-free",
  "io-gmail",
@@ -1204,7 +1203,7 @@ dependencies = [
 [[package]]
 name = "io-pimdir"
 version = "1.0.0"
-source = "git+https://github.com/pimalaya/io-pimdir?branch=master#a2340967e823d3ca7caf1b2c0a22814f646afffa"
+source = "git+https://github.com/pimalaya/io-pimdir?branch=master#335cc1a69a3fb73528c62a9b7eaf7f9326f34c8c"
 dependencies = [
  "blake3",
  "chrono",

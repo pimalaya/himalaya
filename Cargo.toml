@@ -93,6 +93,7 @@ url = { version = "2.5", default-features = false, optional = true }
 
 [patch.crates-io]
 base64-codec = { git = "https://github.com/pimalaya/base64-codec", branch = "master" }
+ical-rs = { git = "https://github.com/pimalaya/ical", branch = "master" }
 io-env = { git = "https://github.com/io-free/io-env", branch = "master" }
 io-env-std = { git = "https://github.com/io-free/io-env-std", branch = "master" }
 io-free = { git = "https://github.com/io-free/io-free", branch = "master" }
