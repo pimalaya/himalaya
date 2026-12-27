@@ -10,6 +10,7 @@
 pub mod add;
 pub mod arg;
 pub mod builder;
+pub mod char_reference;
 pub mod cli;
 pub mod compose;
 pub mod copy;

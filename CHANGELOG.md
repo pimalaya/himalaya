@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed an IMAP session of `repl` or `mcp` running commands after one lost its connection, a timeout included, where a late answer could land in the next command's result: the host refuses them, and the session builds the client again.
 - Fixed JMAP filling the session's `downloadUrl` and `uploadUrl` with the server's ids unencoded, a `/`, `?` or `#` in a blob id changing the resource fetched.
 - Fixed two runs saving the same mbox cache at once possibly installing a torn cache or removing each other's temporary file.
+- Fixed `message reply` and `message forward` quoting an HTML-only message with its character references undecoded (`We&#8217;re`, `caf&eacute;`): the quote reads `We’re`, `café`, as it did in v2.2.1.
 
 ### Security
 
