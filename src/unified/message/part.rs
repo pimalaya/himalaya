@@ -19,7 +19,10 @@ use pimalaya_cli::error::CodedError;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{error::code::ErrorCode, unified::message::header};
+use crate::{
+    error::code::ErrorCode,
+    unified::message::{char_reference, header},
+};
 
 /// The deepest a part may sit, the top-level part being at depth 1.
 pub const MAX_DEPTH: usize = 8;
@@ -474,7 +477,7 @@ pub fn body_text(message: &MimeCst) -> String {
 }
 
 /// Reads HTML as plain text: markup, `head`, `style` and `script` dropped,
-/// block elements broken into lines, common entities decoded.
+/// block elements broken into lines, character references decoded.
 fn html_to_text(html: &str) -> String {
     const BREAKS: &[&str] = &[
         "br",
@@ -533,18 +536,9 @@ fn html_to_text(html: &str) -> String {
         out.push_str(rest);
     }
 
-    let out = out
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&");
-
     let mut text = String::new();
     let mut blank = 0;
-    for line in out.lines().map(str::trim_end) {
+    for line in char_reference::decode(&out).lines().map(str::trim_end) {
         blank = if line.trim().is_empty() { blank + 1 } else { 0 };
         if blank < 2 {
             text.push_str(line);
@@ -764,6 +758,19 @@ mod tests {
         let message = parse(raw).unwrap();
 
         assert_eq!(body_text(&message), "Café & tea\n\nat noon\nsharp");
+    }
+
+    #[test]
+    fn an_html_body_is_quoted_with_its_character_references_decoded() {
+        let raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n\
+            <p>We&#8217;re sorry, your caf&eacute; order can&rsquo;t ship &ndash; \
+            it&#x2019;s on hold.</p><p>Total: 12&nbsp;&euro; &amp; &lt;tax&gt;</p>\r\n";
+        let message = parse(raw).unwrap();
+
+        assert_eq!(
+            body_text(&message),
+            "We’re sorry, your café order can’t ship – it’s on hold.\n\nTotal: 12 € & <tax>"
+        );
     }
 
     #[test]
